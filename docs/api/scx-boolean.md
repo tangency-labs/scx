@@ -5,7 +5,7 @@
 
 **Purpose:** The Boolean of two finished bodies: union, subtraction and intersection (research 72 §5, as ruled in §12.4 rows 3 and 4).
 
-**Layer:** 9 · **Path:** `scx_boolean` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 152 (152 with a doc comment)
+**Layer:** 9 · **Path:** `scx_boolean` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 153 (153 with a doc comment)
 
 ### Entry-point functions
 
@@ -83,6 +83,7 @@
 | `scx_boolean::CutRefusal` | `enum CutRefusal` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | Why curves were refused for a face. |
 | `scx_boolean::CutRegion` | `struct CutRegion` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | A region the curves bound: a face of the imprinted body, and a point inside it. |
 | `scx_boolean::CutUnsupported` | `enum CutUnsupported` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | Why a curve is not imprinted yet. |
+| `scx_boolean::CutVertex` | `struct CutVertex` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | What a vertex the curves made lies on. A curve is named by its place in the list given to `imprint_curves`, as `CutRefusal` names it. |
 | `scx_boolean::DroppedRefusal` | `enum DroppedRefusal` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | Why dropped curves are refused. |
 | `scx_boolean::DroppedUnsupported` | `enum DroppedUnsupported` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | What dropped curves do not answer yet. |
 | `scx_boolean::Faces` | `enum Faces<'r>` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | The faces a selection keeps beyond its boundary (the faces between a solid and a void cell, which every selection keeps). |
@@ -203,6 +204,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_boolean::CutRefusal` | `CutRefusal` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 | `scx_boolean::CutRegion` | `CutRegion` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 | `scx_boolean::CutUnsupported` | `CutUnsupported` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::CutVertex` | `CutVertex` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 | `scx_boolean::DroppedRefusal` | `DroppedRefusal` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 | `scx_boolean::DroppedUnsupported` | `DroppedUnsupported` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 | `scx_boolean::Faces` | `Faces` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |

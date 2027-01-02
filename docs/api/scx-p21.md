@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure.
 
-**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 259 (259 with a doc comment)
+**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 269 (269 with a doc comment)
 
 ### Entry-point functions
 
@@ -18,14 +18,14 @@
 | `scx_p21::parse_as` | `fn parse_as(text: &str, options: &ParseOptions, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` as `options` say, telling `progress` how far it is. |
 | `scx_p21::parse_with` | `fn parse_with(text: &str, limits: Limits, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` under `limits`, telling `progress` how far it is. |
 | `scx_p21::part42::read::made_from` | `fn made_from(e: &Instance) -> Option<u64>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The one curve or surface (entity id) that the curve or surface `e` is trimmed from, offset from, a copy of or swept by. `None` for any other. |
-| `scx_p21::part42::write::axis1` | `fn axis1(w: &mut Writer, a: &Axis1) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | An `AXIS1_PLACEMENT` in millimetres. |
+| `scx_p21::part42::write::axis1` | `fn axis1(w: &mut Writer, a: &Axis1) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | An `AXIS1_PLACEMENT`, its origin in millimetres. |
 | `scx_p21::part42::write::bspline_curve_on` | `fn bspline_curve_on(w: &mut Writer, b: &BSplineCurve, points: Vec<u64>) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | The B-spline curve `b` on the `CARTESIAN_POINT`s `points`, those of `b.points` in their order: for a caller that writes the points itself, a few at a time. `curve` writes the same. |
 | `scx_p21::part42::write::curve` | `fn curve(w: &mut Writer, c: &Curve) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A 3D curve. |
 | `scx_p21::part42::write::direction` | `fn direction(w: &mut Writer, d: P3) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `DIRECTION` in model space, its ratios as given. |
 | `scx_p21::part42::write::operator` | `fn operator(w: &mut Writer, o: &Operator) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `CARTESIAN_TRANSFORMATION_OPERATOR_3D` (`_NON_UNIFORM` where it has a second or third scale), with an empty name and description: a replica's transformation, or an assembly relationship's. |
 | `scx_p21::part42::write::pcurve` | `fn pcurve(w: &mut Writer, pc: &Pcurve) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `PCURVE`: its surface, a `DEFINITIONAL_REPRESENTATION` of its 2D curve in the 2D parameter-space context, and the pcurve. |
-| `scx_p21::part42::write::placement` | `fn placement(w: &mut Writer, p: &Placement) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | An `AXIS2_PLACEMENT_3D` in millimetres. |
-| `scx_p21::part42::write::point` | `fn point(w: &mut Writer, p: P3) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `CARTESIAN_POINT` in millimetres. |
+| `scx_p21::part42::write::placement` | `fn placement(w: &mut Writer, p: &Placement) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | An `AXIS2_PLACEMENT_3D`, its origin in millimetres. |
+| `scx_p21::part42::write::point` | `fn point(w: &mut Writer, p: P3) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `CARTESIAN_POINT` at `p`, in millimetres. |
 | `scx_p21::part42::write::surface` | `fn surface(w: &mut Writer, sf: &Surface) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A surface. |
 | `scx_p21::product::body_kind` | `fn body_kind(name: &str) -> Option<BodyKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of body an entity type names, if it is one a representation lists as a body. That of an instance, which may be of several types, is `body_of`'s. |
 | `scx_p21::product::body_of` | `fn body_of(e: &Instance) -> Option<BodyKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of body the instance `e` is, if it is one a representation lists as a body. |
@@ -119,6 +119,11 @@
 | `scx_p21::Warning` | `enum Warning` | [error.rs](../../crates/scx-p21/src/error.rs) | Something a successful read passed over or normalised, for the caller to report. |
 | `scx_p21::Writer` | `struct Writer` | [write.rs](../../crates/scx-p21/src/write.rs) | A DATA section under construction. |
 | `Writer::new` | `fn new() -> Self` | [write.rs](../../crates/scx-p21/src/write.rs) | An empty section. |
+| `Writer::in_unit` | `fn in_unit(unit: LengthUnit) -> Self` | [write.rs](../../crates/scx-p21/src/write.rs) | An empty section whose lengths are stated in `unit`. |
+| `Writer::length_unit` | `const fn length_unit(&self) -> LengthUnit` | [write.rs](../../crates/scx-p21/src/write.rs) | The unit lengths are stated in. |
+| `Writer::length` | `fn length(&self, mm: f64) -> f64` | [write.rs](../../crates/scx-p21/src/write.rs) | The length `mm`, millimetres, in the unit lengths are stated in. |
+| `Writer::area` | `fn area(&self, mm2: f64) -> f64` | [write.rs](../../crates/scx-p21/src/write.rs) | The area `mm2`, square millimetres, in the square of that unit. |
+| `Writer::volume` | `fn volume(&self, mm3: f64) -> f64` | [write.rs](../../crates/scx-p21/src/write.rs) | The volume `mm3`, cubic millimetres, in the cube of that unit. |
 | `Writer::add` | `fn add(&mut self, e: Instance) -> Result<u64, P21Error>` | [write.rs](../../crates/scx-p21/src/write.rs) | Add `e`, or return the id of an earlier instance with the same text. |
 | `Writer::add_distinct` | `fn add_distinct(&mut self, e: Instance) -> Result<u64, P21Error>` | [write.rs](../../crates/scx-p21/src/write.rs) | Add `e` as an instance of its own, even when an earlier one has the same text (topology: two faces on one surface are two faces). |
 | `Writer::add_distinct_with` | `fn add_distinct_with(&mut self, e: Instance, stopped: impl Fn() -> bool) -> Result<u64, P21Error>` | [write.rs](../../crates/scx-p21/src/write.rs) | `Self::add_distinct` checking for a stop before formatting, after every 4096 entries of a parameter list and before committing the instance. Cancellation consumes no id. |
@@ -225,6 +230,11 @@
 | `Context::uncertainty` | `fn uncertainty(&self, length: f64) -> Uncertainty` | [units.rs](../../crates/scx-p21/src/units.rs) | The distance uncertainty in millimetres. |
 | `Context::units` | `fn units(&self, assume: Option<Units>) -> Result<(Units, MissingUnits), UnitsFault>` | [units.rs](../../crates/scx-p21/src/units.rs) | The units to read the context's numbers in. |
 | `Context::length_factor` | `fn length_factor(&self, assume: Option<Units>) -> Result<f64, UnitsFault>` | [units.rs](../../crates/scx-p21/src/units.rs) | The length factor of `Self::units`, also where only the plane angle unit is at fault. |
+| `scx_p21::units::LengthUnit` | `enum LengthUnit` | [units.rs](../../crates/scx-p21/src/units.rs) | A length unit a file can be written in (`Writer::in_unit`). Millimetres are what the kernel holds. |
+| `LengthUnit::ALL` | `const ALL: [Self; 5]` | [units.rs](../../crates/scx-p21/src/units.rs) | Every unit, in the order a list shows them. |
+| `LengthUnit::mm` | `const fn mm(self) -> f64` | [units.rs](../../crates/scx-p21/src/units.rs) | How many millimetres one of it is. |
+| `LengthUnit::symbol` | `const fn symbol(self) -> &'static str` | [units.rs](../../crates/scx-p21/src/units.rs) | Its symbol: `mm`, `cm`, `m`, `in` or `ft`. |
+| `LengthUnit::from_symbol` | `fn from_symbol(symbol: &str) -> Option<Self>` | [units.rs](../../crates/scx-p21/src/units.rs) | The unit with this symbol. |
 | `scx_p21::units::MissingUnits` | `struct MissingUnits` | [units.rs](../../crates/scx-p21/src/units.rs) | Which of a context's two units (an error names the ones at fault). |
 | `MissingUnits::any` | `const fn any(self) -> bool` | [units.rs](../../crates/scx-p21/src/units.rs) | Whether anything is named. |
 | `MissingUnits::describe` | `const fn describe(self) -> &'static str` | [units.rs](../../crates/scx-p21/src/units.rs) | "length unit", "plane angle unit" or "length unit or plane angle unit". |
@@ -302,7 +312,7 @@
 | `scx_p21::part42` | [mod.rs](../../crates/scx-p21/src/part42/mod.rs) | ISO 10303-42 ("Part 42") geometry: the curves and surfaces of a STEP file as plain data (`geom`), read from an exchange structure (`read`) and written into one (`write`). |
 | `scx_p21::part42::geom` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | ISO 10303-42 geometry as plain data: the curves and surfaces a file defines, exactly as it defines them, with lengths in millimetres and angles in radians. |
 | `scx_p21::part42::read` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | ISO 10303-42 geometry entities read into the plain data of `super::geom`, from a parsed `Exchange` in one representation context's `Units`. |
-| `scx_p21::part42::write` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | ISO 10303-42 curves and surfaces of `super::geom` written into a `Writer`, so that `super::read::Reader` reads back the same values bit for bit. |
+| `scx_p21::part42::write` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | ISO 10303-42 curves and surfaces of `super::geom` written into a `Writer`, so that `super::read::Reader` reads back the same values, bit for bit in millimetres. |
 | `scx_p21::product` | [product.rs](../../crates/scx-p21/src/product.rs) | The product structure of a STEP file as plain data: the products and their definitions (ISO 10303-41), the shape representations with their items and contexts (ISO 10303-43), the relationships between representations with or without a transformation and the assembly occurrences (ISO 10303-44), and the colours the presentation styles give items (ISO 10303-46). |
 | `scx_p21::protocol` | [protocol.rs](../../crates/scx-p21/src/protocol.rs) | Which application protocol a STEP file declares in its `FILE_SCHEMA`: AP203, AP214, or AP242 and its edition. |
 | `scx_p21::sections` | [sections.rs](../../crates/scx-p21/src/sections.rs) | The DATA sections of an exchange, read as one id space. |

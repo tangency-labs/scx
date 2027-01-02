@@ -5,17 +5,16 @@
 
 **Purpose:** solidcorex layer 0b: loose profile data and loose sketch planes (docs/07 §11, PF1589).
 
-**Layer:** 1 · **Path:** `scx_profile` · **Depends on:** [`scx-num`](scx-num.md) · **Public items:** 55 (55 with a doc comment)
+**Layer:** 1 · **Path:** `scx_profile` · **Depends on:** [`scx-num`](scx-num.md) · **Public items:** 54 (54 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_profile::casteljau_part` | `fn casteljau_part<T: Copy>(pts: &[T], s0: f64, s1: f64, lerp: impl Fn(T, T, f64) -> T) -> Vec<T>` | [seg.rs](../../crates/scx-profile/src/seg.rs) | The controls of the Bézier `pts` over `[s0, s1]` of its parameter, for controls of any type (`lerp` their affine step: points, or a rational curve's homogeneous controls), by de Casteljau's algorithm: split at `s0` and keep the right, split that at the remaining fraction and keep the left. |
 | `scx_profile::check_coordinates` | `fn check_coordinates(values: impl IntoIterator<Item = f64>, max_abs: f64) -> Result<(), ProfileError>` | [check.rs](../../crates/scx-profile/src/check.rs) | Every value finite and at most `max_abs` in size: `Seg2::check`'s rule for coordinates, which a section applies to its planes and contacts too. |
 | `scx_profile::cubic_cleanup_chord` | `fn cubic_cleanup_chord(points: [Point2; 4], tolerance: f64, others: &[Vec<Seg2>]) -> bool` | [check.rs](../../crates/scx-profile/src/check.rs) | Whether a short or reversing cubic over `points` may be replaced by its chord: it is suspect (a handle pointing back along the chord or the middle leg, or a handle shorter than `tolerance`), its control hulls are proved within `tolerance` of the chord (10 halvings), and every segment of `others` is proved clear of the chord's box grown by `tolerance` by its control box. |
-| `scx_profile::simple_loops` | `fn simple_loops<K: Clone, T: Clone>(segs: Vec<(K, Seg2, T)>, same: impl Fn(&K, &K) -> bool) -> Vec<(Loop2, Vec<T>)>` | [seg.rs](../../crates/scx-profile/src/seg.rs) | A closed loop, each segment with a key for where it starts and data to carry, split where it passes a point twice (`same` keys for two of its segments) into loops that pass every point once (the pin's `simple_loops_with_data`; for no data use `()`). |
-| `scx_profile::sub_bezier` | `fn sub_bezier(pts: &[Point2], s0: f64, s1: f64) -> Vec<Point2>` | [seg.rs](../../crates/scx-profile/src/seg.rs) | The control points of the polynomial Bézier `pts` over `[s0, s1]` of its parameter, by de Casteljau's algorithm (`casteljau_part`). |
+| `scx_profile::simple_loops` | `fn simple_loops<K, T>(segs: Vec<(K, Seg2, T)>, same: impl Fn(&K, &K) -> bool) -> Vec<(Loop2, Vec<T>)>` | [seg.rs](../../crates/scx-profile/src/seg.rs) | A closed loop, each segment with a key for where it starts and data to carry, split where it passes a point twice (`same` keys for two of its segments) into loops that pass every point once (the pin's `simple_loops_with_data`; for no data use `()`). |
+| `scx_profile::sub_bezier` | `fn sub_bezier(pts: &[Point2], s0: f64, s1: f64) -> Vec<Point2>` | [seg.rs](../../crates/scx-profile/src/seg.rs) | The control points of the polynomial Bézier `pts` over `[s0, s1]` of its parameter, by de Casteljau's algorithm (`part_by`): an end of the curve, at 0 or 1, stays as it is. |
 
 ### Types
 
@@ -101,7 +100,6 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_profile::Region2` | `Region2` | [loose.rs](../../crates/scx-profile/src/loose.rs) | [lib.rs](../../crates/scx-profile/src/lib.rs) |
 | `scx_profile::Seg2` | `Seg2` | [seg.rs](../../crates/scx-profile/src/seg.rs) | [lib.rs](../../crates/scx-profile/src/lib.rs) |
 | `scx_profile::SketchPlane` | `SketchPlane` | [loose.rs](../../crates/scx-profile/src/loose.rs) | [lib.rs](../../crates/scx-profile/src/lib.rs) |
-| `scx_profile::casteljau_part` | `casteljau_part` | [seg.rs](../../crates/scx-profile/src/seg.rs) | [lib.rs](../../crates/scx-profile/src/lib.rs) |
 | `scx_profile::check_coordinates` | `check_coordinates` | [check.rs](../../crates/scx-profile/src/check.rs) | [lib.rs](../../crates/scx-profile/src/lib.rs) |
 | `scx_profile::cubic_cleanup_chord` | `cubic_cleanup_chord` | [check.rs](../../crates/scx-profile/src/check.rs) | [lib.rs](../../crates/scx-profile/src/lib.rs) |
 | `scx_profile::simple_loops` | `simple_loops` | [seg.rs](../../crates/scx-profile/src/seg.rs) | [lib.rs](../../crates/scx-profile/src/lib.rs) |

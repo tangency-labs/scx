@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor).
 
-**Layer:** 1 · **Path:** `scx_algo` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 707 (707 with a doc comment)
+**Layer:** 1 · **Path:** `scx_algo` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 708 (708 with a doc comment)
 
 ### Entry-point functions
 
@@ -116,6 +116,7 @@
 | `scx_algo::krawczyk::start_minus_y` | `fn start_minus_y<T: KNumber, const N: usize>(start: [T; N], y: &[[f64; N]; N], g: &[T; N]) -> [T; N]` | [krawczyk.rs](../../crates/scx-algo/src/krawczyk.rs) | `start_i − Σ_j y_ij g_j`, each term subtracted from `start_i` in `j`'s order: the first sum of Krawczyk's operator (`k_operator` from `mid`; the feet's tube from 0, `−Y G`). |
 | `scx_algo::local_solve_nd::jacobian` | `fn jacobian<const N: usize, E, F>(f: &mut F, x: [f64; N], domain: &[ParamDomain; N]) -> Result<[[f64; N]; N], SolveError<E>>` | [local_solve_nd.rs](../../crates/scx-algo/src/local_solve_nd.rs) | Finite-difference Jacobian of `f` at `x`, by central differences of step `SM_EFF_ZERO_SQRT * (1 + \|x_j\|)` clamped into `domain`'s intervals (`SmEvalNFunctionsObject::ComputeJacobian`): `jacobiani = dF_i/dx_j`, each parameter perturbed in a copy of `x` in turn, low end first. |
 | `scx_algo::ode::step` | `fn step<const N: usize, E, F>(y: &[f64; N], dydx: &[f64; N], x: f64, htry: f64, accuracy: f64, scale: [f64; N], mut f: F) -> Result<OdeStep<N>, SolveError<E>>` | [ode.rs](../../crates/scx-algo/src/ode.rs) | `RungeKutta5thOrderStep`: one adaptive step of `htry` from `x`, where the values are `y` and their derivatives `dydx`, retried smaller until its embedded error estimate, relative to `scale` (each component floored at `EFF_ZERO`), is within `accuracy`. |
+| `scx_algo::point_grid::groups_within` | `fn groups_within<E>(points: &[Point3], reach: f64, mut go_on: impl FnMut() -> Result<(), E>) -> Result<Vec<usize>, E>` | [point_grid.rs](../../crates/scx-algo/src/point_grid.rs) | Which points lie close together: for each point the index of the first point of its group. |
 | `scx_algo::polynomial::solve_cubic` | `fn solve_cubic(coefficients: &[f64; 4], zero_tol: f64) -> Roots` | [polynomial.rs](../../crates/scx-algo/src/polynomial.rs) | Solves `A x^3 + B x^2 + C x + D = 0` with `coefficients = [D, C, B, A]`. |
 | `scx_algo::polynomial::solve_quadratic` | `fn solve_quadratic(coefficients: &[f64; 3], zero_tol: f64) -> Roots` | [polynomial.rs](../../crates/scx-algo/src/polynomial.rs) | Solves `A x^2 + B x + C = 0` with `coefficients = [C, B, A]`. |
 | `scx_algo::polynomial::solve_quartic` | `fn solve_quartic(coefficients: &[f64; 5], zero_tol: f64) -> Roots` | [polynomial.rs](../../crates/scx-algo/src/polynomial.rs) | Solves `A x^4 + B x^3 + C x^2 + D x + E = 0` with `coefficients = [E, D, C, B, A]`. |

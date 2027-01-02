@@ -5,7 +5,7 @@
 
 **Purpose:** Stitching sheets into one body (74 §4.3, ST1 to ST3).
 
-**Layer:** 8 · **Path:** `scx_stitch` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-surface`](scx-surface.md) · **Public items:** 57 (57 with a doc comment)
+**Layer:** 8 · **Path:** `scx_stitch` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-surface`](scx-surface.md) · **Public items:** 60 (60 with a doc comment)
 
 ### Entry-point functions
 
@@ -20,11 +20,11 @@
 | `scx_stitch::open_edges` | `fn open_edges(body: &Brep) -> Vec<EdgeId>` | [single.rs](../../crates/scx-stitch/src/single.rs) | The body's open edges: the curve edges used by exactly one face use, in id order. |
 | `scx_stitch::rebase` | `fn rebase(body: &Brep, to: Resolution, cx: &mut Cx<'_>) -> Result<Rebased, StitchError>` | [rebase.rs](../../crates/scx-stitch/src/rebase.rs) | `body` moved to resolution `to` (see the module). |
 | `scx_stitch::rebase_preview` | `fn rebase_preview(body: &Brep, to: Resolution, cx: &mut Cx<'_>) -> Result<RebasePreview, StitchError>` | [preview.rs](../../crates/scx-stitch/src/preview.rs) | What a `rebase` of `body` to `to` would hold as under the resolution (see the module). Reads the body only; `cx.doc` is not read. |
-| `scx_stitch::sew` | `fn sew(body: &Brep, want: Want, cx: &mut Cx<'_>) -> Result<Sewn, StitchError>` | [single.rs](../../crates/scx-stitch/src/single.rs) | A body's open edges stitched, by `stitch`'s rules (74 §4.3 step 7). |
-| `scx_stitch::sew_within` | `fn sew_within(body: &Brep, gap: Length, want: Want, cx: &mut Cx<'_>) -> Result<Sewn, StitchError>` | [single.rs](../../crates/scx-stitch/src/single.rs) | `sew` within `gap`: open edges and their vertices reach at least `gap`, so ends and open edges of different pieces that far apart are one (RP5's sew, 75 §7). |
-| `scx_stitch::stitch` | `fn stitch(sheets: &[&Brep], want: Want, cx: &mut Cx<'_>) -> Result<Stitched, StitchError>` | [stitch.rs](../../crates/scx-stitch/src/stitch.rs) | The sheets stitched into one body (74 §4.3). |
-| `scx_stitch::stitch_along` | `fn stitch_along(sheets: &[&Brep], seams: &[Seam], gap: Length, want: Want, cx: &mut Cx<'_>) -> Result<Stitched, StitchError>` | [stitch.rs](../../crates/scx-stitch/src/stitch.rs) | `stitch_within` along `seams` alone: two sheets are joined only where they were one body before, whatever else of them lies within `gap`. |
-| `scx_stitch::stitch_within` | `fn stitch_within(sheets: &[&Brep], gap: Length, want: Want, cx: &mut Cx<'_>) -> Result<Stitched, StitchError>` | [stitch.rs](../../crates/scx-stitch/src/stitch.rs) | `stitch` within `gap`: every open edge of a sheet and every vertex on one reach at least `gap`, so ends and open edges of different sheets that far apart are one, as `sew_within` sews one body's pieces. |
+| `scx_stitch::sew` | `fn sew(body: &Brep, want: impl Into<Wanted>, cx: &mut Cx<'_>) -> Result<Sewn, StitchError>` | [single.rs](../../crates/scx-stitch/src/single.rs) | A body's open edges stitched, by `stitch`'s rules (74 §4.3 step 7). |
+| `scx_stitch::sew_within` | `fn sew_within(body: &Brep, gap: Length, want: impl Into<Wanted>, cx: &mut Cx<'_>) -> Result<Sewn, StitchError>` | [single.rs](../../crates/scx-stitch/src/single.rs) | `sew` within `gap`: open edges and their vertices reach at least `gap`, so ends and open edges of different pieces that far apart are one (RP5's sew, 75 §7). |
+| `scx_stitch::stitch` | `fn stitch(sheets: &[&Brep], want: impl Into<Wanted>, cx: &mut Cx<'_>) -> Result<Stitched, StitchError>` | [stitch.rs](../../crates/scx-stitch/src/stitch.rs) | The sheets stitched into one body (74 §4.3). |
+| `scx_stitch::stitch_along` | `fn stitch_along(sheets: &[&Brep], seams: &[Seam], gap: Length, want: impl Into<Wanted>, cx: &mut Cx<'_>) -> Result<Stitched, StitchError>` | [stitch.rs](../../crates/scx-stitch/src/stitch.rs) | `stitch_within` along `seams` alone: two sheets are joined only where they were one body before, whatever else of them lies within `gap`. |
+| `scx_stitch::stitch_within` | `fn stitch_within(sheets: &[&Brep], gap: Length, want: impl Into<Wanted>, cx: &mut Cx<'_>) -> Result<Stitched, StitchError>` | [stitch.rs](../../crates/scx-stitch/src/stitch.rs) | `stitch` within `gap`: every open edge of a sheet and every vertex on one reach at least `gap`, so ends and open edges of different sheets that far apart are one, as `sew_within` sews one body's pieces. |
 
 ### Types
 
@@ -45,6 +45,7 @@
 | `scx_stitch::NoItems` | `enum NoItems` | [report.rs](../../crates/scx-stitch/src/report.rs) | A stitch has no items to skip: it finishes whole or fails. An edge it leaves open is not a skipped item but a fact about the result, so it is in `StitchReport::left`. |
 | `scx_stitch::NotOneLine` | `enum NotOneLine` | [merge.rs](../../crates/scx-stitch/src/merge.rs) | Why two lines that meet are not made one curve. |
 | `scx_stitch::NotOneSurface` | `enum NotOneSurface` | [merge.rs](../../crates/scx-stitch/src/merge.rs) | Why two faces are not proved to lie on one surface. |
+| `scx_stitch::OneSided` | `enum OneSided` | [report.rs](../../crates/scx-stitch/src/report.rs) | What a stitch does where the joints it is to make would close a one-sided ring, such as a Moebius band: sheets joined round a ring with half a turn in it. |
 | `scx_stitch::PastResolution` | `struct PastResolution` | [rebase.rs](../../crates/scx-stitch/src/rebase.rs) | An entity whose accuracy is past the resolution it lives under. |
 | `scx_stitch::RebasePreview` | `struct RebasePreview` | [preview.rs](../../crates/scx-stitch/src/preview.rs) | What a rebase to a coarser resolution would hold as under it (`rebase_preview`). |
 | `RebasePreview::is_empty` | `fn is_empty(&self) -> bool` | [preview.rs](../../crates/scx-stitch/src/preview.rs) | Whether nothing would fall under the new resolution. |
@@ -70,6 +71,8 @@
 | `scx_stitch::Stitched` | `struct Stitched` | [report.rs](../../crates/scx-stitch/src/report.rs) | A finished stitch: the body with its lineage and report, and what the stitch joined. |
 | `scx_stitch::Touching` | `struct Touching` | [touch.rs](../../crates/scx-stitch/src/touch.rs) | A body whose self-touching copies `join_touching` joined. |
 | `scx_stitch::Want` | `enum Want` | [report.rs](../../crates/scx-stitch/src/report.rs) | What the caller wants of the stitch. |
+| `Want::one_sided` | `const fn one_sided(self, one_sided: OneSided) -> Wanted` | [report.rs](../../crates/scx-stitch/src/report.rs) | This, with `one_sided` for a ring that the joints would close one-sided. `Want::Solid` and `Want::AsSaved` are refused for such a ring whatever is asked. |
+| `scx_stitch::Wanted` | `struct Wanted` | [report.rs](../../crates/scx-stitch/src/report.rs) | What a stitch is asked for in full: a `Want`, and what to do about a one-sided ring. A `Want` alone is one with `OneSided::AsBefore`. |
 
 ### Errors
 
@@ -97,6 +100,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_stitch::NoItems` | `NoItems` | [report.rs](../../crates/scx-stitch/src/report.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::NotOneLine` | `NotOneLine` | [merge.rs](../../crates/scx-stitch/src/merge.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::NotOneSurface` | `NotOneSurface` | [merge.rs](../../crates/scx-stitch/src/merge.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
+| `scx_stitch::OneSided` | `OneSided` | [report.rs](../../crates/scx-stitch/src/report.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::PastResolution` | `PastResolution` | [rebase.rs](../../crates/scx-stitch/src/rebase.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::RebasePreview` | `RebasePreview` | [preview.rs](../../crates/scx-stitch/src/preview.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::RebaseReport` | `RebaseReport` | [rebase.rs](../../crates/scx-stitch/src/rebase.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
@@ -115,6 +119,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_stitch::Stitched` | `Stitched` | [report.rs](../../crates/scx-stitch/src/report.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::Touching` | `Touching` | [touch.rs](../../crates/scx-stitch/src/touch.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::Want` | `Want` | [report.rs](../../crates/scx-stitch/src/report.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
+| `scx_stitch::Wanted` | `Wanted` | [report.rs](../../crates/scx-stitch/src/report.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::alongside` | `alongside` | [alongside.rs](../../crates/scx-stitch/src/alongside.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::ends_off` | `ends_off` | [stitch.rs](../../crates/scx-stitch/src/stitch.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |
 | `scx_stitch::gather` | `gather` | [single.rs](../../crates/scx-stitch/src/single.rs) | [lib.rs](../../crates/scx-stitch/src/lib.rs) |

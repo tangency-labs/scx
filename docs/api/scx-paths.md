@@ -5,7 +5,7 @@
 
 **Purpose:** Path features: space paths, sweeps along points or a helix, lofts to a point and projection onto a face (research 88 PT41; research 89).
 
-**Layer:** 12 · **Path:** `scx_paths` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-profile`](scx-profile.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 126 (126 with a doc comment)
+**Layer:** 12 · **Path:** `scx_paths` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-profile`](scx-profile.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 128 (128 with a doc comment)
 
 ### Entry-point functions
 
@@ -35,6 +35,7 @@
 | `scx_paths::project_onto_face` | `fn project_onto_face(body: &Brep, face_at: Point3, frame: &Frame, segs: &[Segment], direction: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Projection, ProjectCause>` | [project.rs](../../crates/scx-paths/src/project.rs) | The curves `segs` of `frame`'s plane projected along `direction` (from them toward the face) onto the face of `body` holding `face_at`, each image cut to the face (see the module). |
 | `scx_paths::runs_square_to` | `fn runs_square_to(path: &[PathSeg], normal: UnitVec3, samples: usize, tol: f64) -> bool` | [space_path.rs](../../crates/scx-paths/src/space_path.rs) | Whether `path` runs square to `normal` all the way, read at `samples + 1` evenly spaced places of every segment (`PathSeg::along`): its direction of travel there is within `tol` (the sine of the angle) of square to the normal. |
 | `scx_paths::slid_off` | `fn slid_off(t: UnitVec3, normal: UnitVec3, amount: f64) -> Option<UnitVec3>` | [lean_wall.rs](../../crates/scx-paths/src/lean_wall.rs) | The direction `t` turned the least that moves it `amount` along the part of `normal` square to it: away from the normal for a positive amount, towards it for a negative one (a point under the wall turns by a negative amount). |
+| `scx_paths::smooth_chain` | `fn smooth_chain(points: &[Point3], ways: &[Vec3], arms: Arms) -> Option<Vec<Point3>>` | [smooth_chain.rs](../../crates/scx-paths/src/smooth_chain.rs) | The controls of a chain of cubic Béziers through `points`, in order, three to a piece and the last point, that passes each point along its one of `ways`. |
 | `scx_paths::sweep_helix` | `fn sweep_helix(profile: &Region, plane: &Frame, axis_origin: Point3, axis: Vec3, helix: &Helix<'_>, cx: &mut Cx<'_>) -> Result<Made<ScrewFaces>, HelixCause>` | [helix.rs](../../crates/scx-paths/src/helix.rs) | Sweeps `profile`, drawn in `plane`, along a helix about `axis` through `axis_origin`: `helix.turns` right-handed turns about the axis, rising `helix.pitch` per turn, the profile keeping its attitude to the axis as a screw motion does, one wall per profile segment. |
 | `scx_paths::sweep_helix_mesh` | `fn sweep_helix_mesh(plane: &Frame, polygon: &[Point2], axis_origin: Point3, axis: Vec3, pitch: f64, turns: f64, stations: usize, doc: &Document) -> Result<scx_mesh::TriMesh, HelixCause>` | [helix.rs](../../crates/scx-paths/src/helix.rs) | A screw sweep of the convex `polygon` (in `plane`'s coordinates) about `axis` through `axis_origin` as a closed triangle mesh, wound outward: `stations` sections a turn, flat end caps. |
 | `scx_paths::sweep_point_path` | `fn sweep_point_path(region: &Region, plane: &Frame, path: &PointPath, frame: &PathFrame, cx: &mut Cx<'_>, budget: &mut Budget) -> Result<Made<PathSwept>, PathSweepCause>` | [path_sweep.rs](../../crates/scx-paths/src/path_sweep.rs) | The planar `region` of `plane` swept along `path` by `frame` (module docs). |
@@ -53,6 +54,7 @@
 | `scx_paths::ArcPath` | `struct ArcPath` | [path_shape.rs](../../crates/scx-paths/src/path_shape.rs) | A path of arcs about one axis: the first's centre, its unit axis (the way the path turns, right-handed) and the total turn. |
 | `scx_paths::ArcTable` | `struct ArcTable` | [space_path.rs](../../crates/scx-paths/src/space_path.rs) | A span's arc-length table (`SpaceBezier::arc_table`): the length before each of its `LENGTH_PIECES` equal pieces of parameter, and the whole length last. |
 | `ArcTable::whole` | `fn whole(&self) -> f64` | [space_path.rs](../../crates/scx-paths/src/space_path.rs) | The span's whole length. |
+| `scx_paths::Arms` | `enum Arms` | [smooth_chain.rs](../../crates/scx-paths/src/smooth_chain.rs) | How long the arms of the pieces that meet at a point are. |
 | `scx_paths::ChordCopy` | `struct ChordCopy` | [chord_step.rs](../../crates/scx-paths/src/chord_step.rs) | One copy along the path (`chord_copies`). |
 | `scx_paths::ChordRun` | `struct ChordRun` | [chord_step.rs](../../crates/scx-paths/src/chord_step.rs) | What `chord_copies` lays along the path. |
 | `scx_paths::Fold` | `struct Fold` | [fold.rs](../../crates/scx-paths/src/fold.rs) | A piece of path that bends tighter than the profile reaches: the swept walls fold through themselves on the side towards its centre of curvature. |
@@ -173,6 +175,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_paths::ApexLoft` | `ApexLoft` | [helix.rs](../../crates/scx-paths/src/helix.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
 | `scx_paths::ArcPath` | `ArcPath` | [path_shape.rs](../../crates/scx-paths/src/path_shape.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
 | `scx_paths::ArcTable` | `ArcTable` | [space_path.rs](../../crates/scx-paths/src/space_path.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
+| `scx_paths::Arms` | `Arms` | [smooth_chain.rs](../../crates/scx-paths/src/smooth_chain.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
 | `scx_paths::BISECTIONS` | `BISECTIONS` | [chord_step.rs](../../crates/scx-paths/src/chord_step.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
 | `scx_paths::Caused` | `Caused` | [error.rs](../../crates/scx-paths/src/error.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
 | `scx_paths::ChordCopy` | `ChordCopy` | [chord_step.rs](../../crates/scx-paths/src/chord_step.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
@@ -232,6 +235,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_paths::project_onto_face` | `project_onto_face` | [project.rs](../../crates/scx-paths/src/project.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
 | `scx_paths::runs_square_to` | `runs_square_to` | [space_path.rs](../../crates/scx-paths/src/space_path.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
 | `scx_paths::slid_off` | `slid_off` | [lean_wall.rs](../../crates/scx-paths/src/lean_wall.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
+| `scx_paths::smooth_chain` | `smooth_chain` | [smooth_chain.rs](../../crates/scx-paths/src/smooth_chain.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
 | `scx_paths::sweep_helix` | `sweep_helix` | [helix.rs](../../crates/scx-paths/src/helix.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
 | `scx_paths::sweep_helix_mesh` | `sweep_helix_mesh` | [helix.rs](../../crates/scx-paths/src/helix.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
 | `scx_paths::sweep_point_path` | `sweep_point_path` | [path_sweep.rs](../../crates/scx-paths/src/path_sweep.rs) | [lib.rs](../../crates/scx-paths/src/lib.rs) |
