@@ -14,12 +14,13 @@
 //! oblique wall's piece reaches past the plane by the wall's slant where the hull reads only
 //! rounding (PF3608: two lofted bands on one oblique section), so callers take the tighter.
 
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::hull::Hulls;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
 /// The plane of the net's rim row where `axis` (the index across) is at its least (`high`
 /// false) or greatest: through its first point, normal the row's Newell normal (the
@@ -122,4 +123,53 @@ fn length(z: Vec3) -> Ivl {
         + Ivl::from(z.y) * Ivl::from(z.y)
         + Ivl::from(z.z) * Ivl::from(z.z))
     .sqrt()
+}
+
+/// `gap` and what `uv` runs past the end of `net` (`run_on`), rounded up; `None` where that is
+/// no bound.
+#[must_use]
+pub fn strayed(net: &NurbsSurface<3>, gap: f64, uv: &Extent2d) -> Option<f64> {
+    let gap = (Ivl::from(gap) + run_on(net, uv)?).hi;
+    (gap.is_finite() && gap >= 0.0).then_some(gap)
+}
+
+/// How far a point of `net` over `uv` may lie from the net's points over the part of `uv` on
+/// its domain: 0 where the box is on the domain, or past it only along a direction with a
+/// period (the points there are the net's on another copy). Past an end with no period the
+/// end pieces run on; a point there is reached from the nearest one on the domain along `u`,
+/// then along `v`, each step at most the box's width past the end times the most of that
+/// partial over it. `None` where the box misses the domain or a partial is not enclosed.
+fn run_on(net: &NurbsSurface<3>, uv: &Extent2d) -> Option<Ivl> {
+    let d = net.domain();
+    let read = |axis: ParamAxis, e: Extent1d, d: Extent1d| {
+        // on some copy: the whole domain holds every one
+        if net.period(axis).is_some() {
+            Some((d, d))
+        } else {
+            e.intersect(d).map(|on| (e, on))
+        }
+    };
+    let (u, u_on) = read(ParamAxis::U, uv.x_interval(), d.x_interval())?;
+    let (v, v_on) = read(ParamAxis::V, uv.y_interval(), d.y_interval())?;
+    let ivl = |e: Extent1d| Ivl::new(e.min(), e.max());
+    let mut gap = Ivl::from(0.0);
+    for (axis, e, on) in [(ParamAxis::U, u, u_on), (ParamAxis::V, v, v_on)] {
+        let mut most = Ivl::from(0.0);
+        for (from, to) in [(e.min(), on.min()), (on.max(), e.max())] {
+            if from >= to {
+                continue;
+            }
+            let past = Ivl::new(from, to);
+            let (b, along) = match axis {
+                ParamAxis::U => ([past, ivl(v)], (1, 0)),
+                ParamAxis::V => ([ivl(u_on), past], (0, 1)),
+            };
+            let jet = net.partials_over_continued::<1>(b, 0, About::Middle).ok()?;
+            let s = jet.get(along.0, along.1)?;
+            let step = (Ivl::from(to) - Ivl::from(from)) * Vec3::new(s[0], s[1], s[2]).norm();
+            most = Ivl::from(most.hi.max(step.hi));
+        }
+        gap = gap + most;
+    }
+    Some(gap)
 }

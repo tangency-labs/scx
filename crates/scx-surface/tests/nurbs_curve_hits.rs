@@ -1312,3 +1312,67 @@ fn a_leg_ending_on_a_wraps_narrow_end_ends_its_search() {
     );
     assert!(budget.used() < 200_000, "{}", budget.used());
 }
+
+/// The corner of a weld whose beads differ by about 0.01 mm, as the wrap builds it: ruled from the
+/// corner's line, where it falls from height 5 to `5 - d`, to a quarter turn on the floor. The top
+/// edge of each bead leaves one end of that short side square to it, along the other's axis, and
+/// the net lies wholly on the far side of the plane through that end: they meet there and nowhere
+/// else. Beside the corner the foot of the edge stays the corner for every box along the short
+/// side, and the search ended undecided in them.
+#[test]
+fn an_edge_leaving_a_wraps_short_side_meets_it_at_their_corner() {
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for d in [0.01, 0.010_001, 0.0101, 0.011, 0.013, 0.015, 0.1, 1.0] {
+        let (h, m, l) = (5.0, 5.0 - 0.5 * d, 5.0 - d);
+        let top = [[0.0, 0.0, h], [0.0, 0.0, m], [0.0, 0.0, l]];
+        let toe = [[0.0, -h, 0.0], [-m, -m, 0.0], [-l, 0.0, 0.0]];
+        for turned in [false, true] {
+            for upside in [false, true] {
+                let row = |mut r: [[f64; 3]; 3]| {
+                    if turned {
+                        r.reverse();
+                    }
+                    r
+                };
+                let mut rows = [row(top), row(toe)];
+                if upside {
+                    rows.reverse();
+                }
+                let w = [1.0, FRAC_1_SQRT_2, 1.0];
+                let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+                let net = Net::new(2, 3, rows.concat()).unwrap();
+                let weights = Net::new(2, 3, [w, w].concat()).unwrap();
+                let wrap = Surface::from(NurbsSurface::new(u, v, net, Some(weights)).unwrap());
+                for (from, along) in [(top[0], Vec3::X), (top[2], Vec3::Y)] {
+                    let from = Point3::new(from[0], from[1], from[2]);
+                    for back in [false, true] {
+                        let (a, step) = if back {
+                            (from + along * 18.0, along * -18.0)
+                        } else {
+                            (from, along * 18.0)
+                        };
+                        let c = Curve::Line(Line::new(a, step).unwrap());
+                        let over = Extent1d::new(0.0, 1.0).unwrap();
+                        let what = format!("{d} {turned} {upside} {along:?} {back}");
+                        let mut budget = Budget::new(300_000);
+                        let got = intersect_curve(
+                            &c,
+                            &over,
+                            &wrap,
+                            &se,
+                            Resolution::DEFAULT,
+                            &mut budget,
+                            &Stop::new(),
+                        );
+                        let got = points(&got.unwrap_or_else(|e| panic!("{what}: {e:?}")));
+                        let [(_, p, _)] = &got[..] else {
+                            panic!("{what}: {got:?}")
+                        };
+                        assert!(p.distance(from) <= 1e-9, "{what}: {p:?}");
+                    }
+                }
+            }
+        }
+    }
+}

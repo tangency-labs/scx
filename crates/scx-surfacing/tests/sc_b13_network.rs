@@ -41,7 +41,7 @@ fn side(curve: Curve, lo: f64, hi: f64, order: EndOrder) -> BoundaryCurve {
     BoundaryCurve {
         source: CurveSource::Side(PatchSide::new(curve, Extent1d::new(lo, hi).unwrap())),
         order,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -78,7 +78,7 @@ fn a_three_sided_loop_with_a_tangent_corner_is_its_flat_face() {
     let apex = BoundaryCurve {
         source: CurveSource::Point(p(10.0, 8.0, 0.0)),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     };
     let back = line(p(10.0, 8.0, 0.0), p(0.0, 0.0, 0.0));
     let up = line(p(10.0, 0.0, 0.0), p(10.0, 8.0, 0.0));
@@ -158,7 +158,7 @@ fn g2_matches_a_cylinder_across_its_edge() {
                 edge: rim,
             },
             order,
-            strength: 1.0,
+            strength: None,
         };
         let top = line(p(shear, 3.0, 12.0), p(10.0 + shear, 3.0, 12.0));
         built(&[edge, top], &[])

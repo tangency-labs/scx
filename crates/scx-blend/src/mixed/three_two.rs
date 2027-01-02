@@ -355,7 +355,7 @@ struct Made {
 /// [`CornerError::Trim`] where a rail does not reach its new end;
 /// [`CornerError::Pcurve`] for a pcurve on an analytic face;
 /// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn corner(
     body: &Brep,
     plan: &Plan,
@@ -872,14 +872,7 @@ fn conic_piece(c: &Curve, t0: f64, t1: f64) -> Option<Vec<algebra::V4>> {
 /// A NURBS curve over `over` as its Bezier pieces on `[0, 1]`, end weights 1 ([`exact_crv`]).
 pub(super) fn nurbs_pieces(c: &scx_nurbs::NurbsCurve<3>, over: Extent1d) -> Option<Crv> {
     let (a, b) = (over.min(), over.max());
-    let dom = c.domain();
-    let mut part = c.clone();
-    if a > dom.min() {
-        part = part.split(a).ok()?.1;
-    }
-    if b < part.domain().max() {
-        part = part.split(b).ok()?.0;
-    }
+    let mut part = c.trimmed(over.intersect(c.domain())?).ok()?;
     let p = part.degree();
     let knots = part.knots().to_vec();
     let inner: Vec<f64> = {
@@ -2264,7 +2257,7 @@ pub(crate) fn splits_buildable(
 /// [`ThreeTwoStep::Crossing`] where a crossing is missing, [`ThreeTwoStep::Section`] or
 /// [`ThreeTwoStep::Fill`] where a rib or the patch is not made, [`CornerError::Trim`] and
 /// [`CornerError::Pcurve`].
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn after(
     body: &Brep,
     plan: &Plan,

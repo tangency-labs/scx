@@ -54,12 +54,11 @@ impl JointRun {
     #[must_use]
     pub fn part(&self, piece: [Point3; 2], tol: f64) -> RunPart {
         let [start, end] = self.path;
-        let along = end - start;
-        let len2 = along.length_squared();
+        let len2 = (end - start).length_squared();
         if !(len2.is_finite() && len2 > 0.0) {
             return RunPart::Nothing;
         }
-        let [s, e] = piece.map(|p| ((p - start).dot(along) / len2).clamp(0.0, 1.0));
+        let [s, e] = piece.map(|p| scx_num::line::nearest_on_segment(p, start, end).1);
         let [s, e] = if s <= e { [s, e] } else { [e, s] };
         // First: on a run shorter than twice `tol` every place is within it of both ends.
         let has_length = s < e;

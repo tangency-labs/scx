@@ -31,6 +31,7 @@ use scx_brep::{Brep, Changes, EdgeId, EdgeShape, UseGeom, VertexId};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
@@ -139,25 +140,11 @@ fn plan(body: &Brep, v: VertexId, limit: f64) -> Result<Option<Move>, CentreCaus
         return Ok(None);
     }
     let zone = body.resolution().zone().mm();
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for end in &ends {
-        let Some(&p) = end.points.first() else {
-            continue;
-        };
-        for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
-            let m = mid(c);
-            if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
-                *l = l.min(m);
-                *h = h.max(m);
-            }
-        }
-    }
-    let centre = Point3::new(
-        0.5 * (lo[0] + hi[0]),
-        0.5 * (lo[1] + hi[1]),
-        0.5 * (lo[2] + hi[2]),
-    );
-    let spread = hypot(hypot(hi[0] - lo[0], hi[1] - lo[1]), hi[2] - lo[2]);
+    let first = (ends.iter().filter_map(|end| end.points.first()))
+        .map(|p| Point3::new(mid(p.x), mid(p.y), mid(p.z)));
+    let held = Extent3d::hull(first).ok_or_else(|| not_finite.clone())?;
+    let centre = held.mid();
+    let spread = hypot(hypot(held.x_length(), held.y_length()), held.z_length());
     let mut gap = 0.0_f64;
     let mut widest = zone;
     for end in &ends {

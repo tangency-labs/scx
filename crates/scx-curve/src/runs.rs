@@ -218,7 +218,7 @@ impl Gap {
 
     /// Whether it is proved greater than the reach all along.
     fn past(&self, reach: f64) -> bool {
-        self.squared.lo > square(Ivl::from(reach)).hi
+        self.squared.lo > Ivl::from(reach).square_ulp().hi
     }
 
     /// To a point on the segment or arc, from coordinates square to one another and their
@@ -226,7 +226,7 @@ impl Gap {
     fn of(parts: &[[Ivl; 2]]) -> Self {
         let zero = Ivl::from(0.0);
         let (squared, half_slope) = parts.iter().fold((zero, zero), |(s, h), &[x, dx]| {
-            (s.add_ulp(square(x)), h.add_ulp(x.mul_ulp(dx)))
+            (s.add_ulp(x.square_ulp()), h.add_ulp(x.mul_ulp(dx)))
         });
         Self {
             squared,
@@ -239,7 +239,7 @@ impl Gap {
 /// What the distance does over a piece, where at each of its points it is one of `gaps` if it
 /// is within the reach.
 fn goes(gaps: &[Gap], reach: f64) -> Option<Goes> {
-    let r2 = square(Ivl::from(reach));
+    let r2 = Ivl::from(reach).square_ulp();
     let near = || gaps.iter().filter(|g| !g.past(reach));
     if near().next().is_none() {
         Some(Goes::Past)
@@ -304,7 +304,11 @@ impl Segment {
                 Vec3::new(-d.z, zero, d.x),
                 Vec3::new(d.y, -d.x, zero),
             ],
-            d2: square(d.x).add_ulp(square(d.y)).add_ulp(square(d.z)),
+            d2: d
+                .x
+                .square_ulp()
+                .add_ulp(d.y.square_ulp())
+                .add_ulp(d.z.square_ulp()),
             over,
         })
     }
@@ -322,7 +326,7 @@ impl Segment {
             squared: across
                 .squared
                 .div_ulp(self.d2)
-                .add_ulp(square(past).mul_ulp(self.d2)),
+                .add_ulp(past.square_ulp().mul_ulp(self.d2)),
             half_slope: across
                 .half_slope
                 .div_ulp(self.d2)
@@ -364,7 +368,7 @@ impl Arc {
         };
         let [a, b] = semi;
         let (less, more) = (a.min(b), a.max(b));
-        let radius = square(Ivl::from(less)).div_ulp(Ivl::from(more)).lo;
+        let radius = Ivl::from(less).square_ulp().div_ulp(Ivl::from(more)).lo;
         if !(less > 0.0 && reach < radius) {
             return None;
         }
@@ -504,9 +508,11 @@ impl Arc {
         let rho = d
             .add_ulp(Ivl::from(gamma(32) * (x.mag() + y.mag() + z.mag() + a + b)))
             .div_ulp(Ivl::from(a.min(b)));
-        let bound = Ivl::from(2.0).mul_ulp(rho).add_ulp(square(rho)).hi;
-        let g = square(x.div_ulp(Ivl::from(a)))
-            .add_ulp(square(y.div_ulp(Ivl::from(b))))
+        let bound = Ivl::from(2.0).mul_ulp(rho).add_ulp(rho.square_ulp()).hi;
+        let g = x
+            .div_ulp(Ivl::from(a))
+            .square_ulp()
+            .add_ulp(y.div_ulp(Ivl::from(b)).square_ulp())
             .sub_ulp(Ivl::from(1.0));
         g.mig() > bound || z.mig() * (1.0 - gamma(32)) > d.hi
     }
@@ -515,12 +521,6 @@ impl Arc {
 /// An upper bound on the length of a vector in a plane.
 fn length(x: f64, y: f64) -> f64 {
     sqrt(x * x + y * y) * (1.0 + gamma(4)) + f64::MIN_POSITIVE
-}
-
-/// The squares of an interval's numbers, rounded one ulp outward and none below 0.
-fn square(x: Ivl) -> Ivl {
-    let (least, most) = (Ivl::from(x.mig()), Ivl::from(x.mag()));
-    Ivl::new(least.mul_ulp(least).lo.max(0.0), most.mul_ulp(most).hi)
 }
 
 /// `v·n`, enclosed.

@@ -98,24 +98,32 @@ impl Ended {
         Some(self.piece(f)? == *self.of.get(&e)?)
     }
 
-    /// Which of `pieces` each line is; `None` for a line that is in several.
+    /// Which of `pieces` each line is; `None` for a line that is in several. A unit is paid for each
+    /// edge before it is looked up; nothing where no round was told.
+    ///
+    /// # Errors
+    ///
+    /// Stopped or exhausted.
     pub(super) fn among<'e>(
         &self,
         pieces: impl Iterator<Item = &'e [EdgeId]>,
-    ) -> BTreeMap<usize, Option<usize>> {
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<BTreeMap<usize, Option<usize>>, OffsetError> {
         let mut out: BTreeMap<usize, Option<usize>> = BTreeMap::new();
         if self.own.is_empty() {
-            return out;
+            return Ok(out);
         }
         for (i, piece) in pieces.enumerate() {
-            for line in piece.iter().filter_map(|e| self.of.get(e)) {
+            for e in piece {
+                pay((budget, stop))?;
+                let Some(line) = self.of.get(e) else { continue };
                 let at = out.entry(*line).or_insert(Some(i));
                 if *at != Some(i) {
                     *at = None;
                 }
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -220,8 +228,11 @@ fn is_seam_of(edge: &Edge<'_>, faces: [FaceId; 2]) -> bool {
 
 /// The end of `now`, the seam `was` after the move, that is `v`'s. The seam may be written the other
 /// way round now; its ends are paired so that it still runs the way it ran, less than a right angle
-/// off from end to end, which carrying it along does not change. `None` for a seam that closes on
-/// itself, or that lies square to where it lay.
+/// off from end to end. Moving it along, or longer or shorter, does not change that. A move that turns
+/// a seam by more than a right angle would exchange its ends, which is not noticed here. A straight seam
+/// of a wall that moves along its own normals keeps its direction; for a curved one it is taken to hold,
+/// not proved. `None` for a seam that closes on itself, or
+/// that lies square to where it lay.
 fn same_end(
     body: &Brep,
     was: &Edge<'_>,
@@ -396,7 +407,7 @@ mod tests {
     fn the_work_is_paid_and_grows_with_the_rounds() {
         let doc = Document::default();
         let mut plain = PlainCx::new();
-        let mut used = Vec::new();
+        let (mut used, go) = (Vec::new(), Stop::new());
         for holes in [2, 8] {
             let both = bars(holes, &mut plain.cx(&doc));
             let rounds = carried(&both.0, &both.1);
@@ -416,6 +427,20 @@ mod tests {
             let (told, spent) = read(&both, &none, &rounds, u64::MAX, &stop);
             assert!(matches!(told, Err(OffsetError::Stopped)));
             assert_eq!(spent, 0);
+            let ended = read(&both, &none, &rounds, u64::MAX, &Stop::new())
+                .0
+                .unwrap();
+            let edges: Vec<EdgeId> = ended.of.keys().copied().collect();
+            let most = edges.len() as u64;
+            let ask = |limit, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let got = ended.among([edges.as_slice()].into_iter(), (&mut budget, stop));
+                (got, budget.used())
+            };
+            let (at, spent) = ask(most, &go);
+            assert_eq!((at.unwrap().len(), spent), (rounds.len(), most));
+            assert!(matches!(ask(most - 1, &go).0, Err(OffsetError::Exhausted)));
+            assert!(matches!(ask(most, &stop), (Err(OffsetError::Stopped), 0)));
             used.push(all);
         }
         assert_eq!(used[1], 4 * used[0], "{used:?}");

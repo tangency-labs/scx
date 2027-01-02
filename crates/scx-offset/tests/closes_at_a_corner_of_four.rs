@@ -17,7 +17,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, Offset, OffsetError, direct, offset_faces};
+use scx_offset::{Join, Offset, OffsetError, PastEnd, direct, offset_faces, offset_faces_with};
 use scx_planar::{Region, Segment};
 
 fn mm(x: f64) -> Length {
@@ -364,6 +364,9 @@ fn a_film_that_a_move_leaves_is_filled_on_record() {
 /// corner back past the valley's end, and the column's side too. The raw offset is then turned
 /// round over the valley, 0.44 of stock that lies in the column given: no body with a face that
 /// looks the other way than the one it came of. The volume is of the four planes, by the same rule.
+///
+/// So it was before a move stopped at the end of the face beside it, and a saved feature keeps it. The third plane meets `b`
+/// alone, which ends at the valley: a new move stops on the plane of `b`, and just that stock, over it and under `a`, stays.
 #[test]
 fn a_corner_that_runs_past_the_next_leaves_nothing_turned_round() {
     // Each plane `z = gx x + gy y + up`.
@@ -413,17 +416,19 @@ fn a_corner_that_runs_past_the_next_leaves_nothing_turned_round() {
     let body = made.unwrap().body;
     let third = on_plane(&body, Vec3::new(-c[0], -c[1], 1.0));
     let ask = [(third, mm(-0.4))];
-    let made = with_cx(Proofs::Prove, |cx| {
-        offset_faces(&body, &ask, Join::Extend, cx)
-    });
-    match made {
-        Err(e) => assert!(e.to_string().contains("topology"), "{e}"),
-        Ok(made) => {
-            let (mut s, mut n) = (Scratch::new(), Budget::unlimited());
-            let rel = RelAccuracy::new(1e-12).unwrap();
-            let v = volume(&made.body, rel, &mut s, &mut n, &Stop::new()).unwrap();
-            assert!((v.value - 14_188.836_972_130).abs() < 1e-6, "{}", v.value);
-        }
+    let to = [c[0], c[1], -0.4 * hypot(hypot(c[0], c[1]), 1.0)];
+    let left = crate::roof_with_a_valley::stays(b, to, &[a, c, d]);
+    assert!((left - 0.436_644_471).abs() < 1e-8, "{left}");
+    for (past, stays) in [(PastEnd::AsBefore, 0.0), (PastEnd::Stop, left)] {
+        let made = with_cx(Proofs::Prove, |cx| {
+            offset_faces_with(&body, &ask, Join::Extend, past, cx)
+        });
+        let made = made.unwrap();
+        let (mut s, mut n) = (Scratch::new(), Budget::unlimited());
+        let rel = RelAccuracy::new(1e-12).unwrap();
+        let v = volume(&made.body, rel, &mut s, &mut n, &Stop::new()).unwrap();
+        let want = 14_188.836_972_130 + stays;
+        assert!((v.value - want).abs() < 1e-6, "{past:?}: {}", v.value);
     }
 }
 

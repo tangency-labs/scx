@@ -346,6 +346,10 @@ impl Reading<'_> {
     /// collapsed, its vertices joined, its face dropped and each of its pairs made one edge
     /// ([`Joins::merged`](super::Joins)), each noted ([`Note::SliverDropped`]). `wrong` is what
     /// [`Self::left_by_loops`] says of the file.
+    ///
+    /// A search that `budget` or `stop` ends keeps the face, as one that proves nothing does. The
+    /// budget stays spent and the stop set, and the caller says so once all are asked: in
+    /// [`Self::chained_slivers`], or by itself where it reads as 0.8.0 did, which does not ask that.
     pub(super) fn slivers(
         &mut self,
         body: &FileFaces,
@@ -472,7 +476,8 @@ impl Reading<'_> {
             // vertex being too far beside its end: the two edges would look like a wall, and the
             // face between them would go without a finding.
             // 0.8.0 took both for the whole curve.
-            if self.asm.over_the_gap(&curve, [s, t], [from, to]) {
+            let over = (self.asm).over_the_gap(&curve, [s, t], [from, to], budget, stop);
+            if over.ok()? {
                 return None;
             }
             if s == hi && t == lo && !self.body.source.is_as_in_0_8() {
@@ -882,6 +887,8 @@ impl Reading<'_> {
         let (basis, _) = crate::geom::untrimmed(&read);
         let mut rec = crate::geom::Recognize {
             accuracy: scx_num::units::Accuracy::ZERO,
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget,
             stop,

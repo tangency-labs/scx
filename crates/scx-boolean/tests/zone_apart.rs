@@ -216,8 +216,10 @@ fn a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run() {
                     // (`rounding_of_copies`, PF1179). Either answer is right there, joined
                     // or apart, never a top joined in part; each run of the two tops' rims
                     // reads one verdict (PF605 step 1), so every order builds.
-                    let tie =
-                        (s - ZONE).abs() <= rounding_of_copies(size_of(&[&slab, &low, &high])).mm();
+                    // Two flat tops are told apart from the resolution less twice that rounding on
+                    // (`least_apart_along`, #3964), so a step short of it by that much is a tie too.
+                    let copies = rounding_of_copies(size_of(&[&slab, &low, &high])).mm();
+                    let tie = (s - ZONE).abs() <= 2.0 * copies;
                     let slack = match (k, z < 1.0 || tie) {
                         (_, false) => 0.0,
                         (0, true) => 4.0 * s,

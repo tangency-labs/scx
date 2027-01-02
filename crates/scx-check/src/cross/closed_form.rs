@@ -4,9 +4,7 @@
 
 use std::borrow::Cow;
 
-use scx_brep::Entity;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
@@ -23,6 +21,7 @@ use crate::clearance::Limit;
 use crate::error::CheckError;
 use crate::findings::{Undecided, Why};
 use crate::gaps::Found;
+use crate::pair_debt::PairDebt;
 
 /// A closed form asked of other surfaces than the faces' own, with the two, and how far a net is
 /// off its own at most where they are not one surface.
@@ -352,7 +351,7 @@ fn on_own_surfaces(
         && analytic::ring_rod_sides_sampled(a.surface(), &ea, &sb, &eb_on, reach, res, how)
     {
         out.owed
-            .extend([ia, ib].map(|f| (Entity::Face(f), Owed::RingRodSide)));
+            .extend([ia, ib].map(|f| (f, PairDebt::RingRodSide)));
     }
     Ok(match met {
         // Partly one surface (an extrusion partly in a plane): the traced answer reads

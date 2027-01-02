@@ -348,7 +348,9 @@ impl<'s> Corner<'s> {
         for (_, ha) in &qa {
             for (_, hb) in &qb {
                 let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
-                let q = m[0] * sq(x[0]) + Ivl::from(2.0) * m[1] * x[0] * x[1] + m[2] * sq(x[1]);
+                let q = m[0] * x[0].square()
+                    + Ivl::from(2.0) * m[1] * x[0] * x[1]
+                    + m[2] * x[1].square();
                 worst = worst.max(0.5 * q.mag());
             }
         }
@@ -738,7 +740,9 @@ impl Corner<'_> {
                 let (ga, gb) = (na.quads.get(*ia)?.grad, nb.quads.get(*ib)?.grad);
                 let l = linear_term(ga, gb, x);
                 let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
-                let q = m[0] * sq(x[0]) + Ivl::from(2.0) * m[1] * x[0] * x[1] + m[2] * sq(x[1]);
+                let q = m[0] * x[0].square()
+                    + Ivl::from(2.0) * m[1] * x[0] * x[1]
+                    + m[2] * x[1].square();
                 let (lead, against) = if l.lo > 0.0 {
                     (l.lo, -q.lo)
                 } else if l.hi < 0.0 {
@@ -1114,15 +1118,6 @@ fn linear_term(ga: Vec2, gb: Vec2, x: [Ivl; 2]) -> Ivl {
     // The gradients' rounding, a few ulps of their size.
     let round = 64.0 * f64::EPSILON * (ga.length() + gb.length());
     l + Ivl::new(-round, round)
-}
-
-/// The square of an interval, never below zero.
-fn sq(x: Ivl) -> Ivl {
-    if x.lo <= 0.0 && x.hi >= 0.0 {
-        Ivl::new(0.0, x.mag() * x.mag())
-    } else {
-        x * x
-    }
 }
 
 /// The uv box of quadrant `q` of `net` that holds every point of the surface within `r` of

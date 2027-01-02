@@ -43,10 +43,11 @@
 //! check it; in scx that is the reader in the `scx-cadir` crate, "the reader" in these pages.
 //! So the model stays a value a test can write directly.
 //!
-//! The model can hold more than scx reads. At this version scx's reader refuses, by name, a face or
-//! an edge on a carrier [`SurfaceCarrier::Defined`], [`CurveCarrier::Form`] or `NurbsWeighted`;
-//! what these pages say of a reader that falls back to the net is the format's rule for one that
-//! reads them.
+//! The model can hold more than scx reads. At this version scx's reader takes a face on a carrier
+//! [`SurfaceCarrier::Defined`] by its net, and an edge on a [`CurveCarrier::Form`] by its, and says
+//! for each that the rest was left out and why. One definition is read: a ball patch is the sphere it
+//! states, where the net is shown to lie on it. Points multiplied by their weights
+//! (`NurbsWeighted`) are divided by them.
 //!
 //! A surface that is more than its net, a round, an offset, a screw wall, holds both, and what the
 //! writer says of the distance between them ([`definition`]).

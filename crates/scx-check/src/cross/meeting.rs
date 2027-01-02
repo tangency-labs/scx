@@ -21,7 +21,8 @@ use scx_surface::Surface;
 
 use super::{
     AskedNets, Bound, Bounds, Corner, Halt, Joints, KeptFace, NarrowEnds, Read, Rim, Touching,
-    apart_shells, band, bounds, cone, corner, corners_in, halt, pair_box, records_near_in, whole,
+    apart_shells, band, bounds, cone, corner, corners_in, halt, pair_box, records_near_in,
+    round_axis, whole,
 };
 use crate::clearance::{Extent, Limit};
 use crate::error::CheckError;
@@ -81,6 +82,9 @@ pub(super) struct Kept<'n, 'b> {
     /// Each face's bounds over the narrow ends it tries ([`narrow::ends`](super::narrow::ends)),
     /// kept for its other pairs at any room (row PF3955).
     pub(super) narrows: NarrowEnds,
+    /// Each net read about a circle's axis ([`round_axis`], row PF12382), kept for the face's other
+    /// pairs.
+    pub(super) turned: round_axis::Kept,
 }
 
 impl<'n, 'b: 'n> Kept<'n, 'b> {
@@ -99,6 +103,7 @@ impl<'n, 'b: 'n> Kept<'n, 'b> {
             boxes: band::KeptBoxes::default(),
             edges: BTreeMap::new(),
             narrows: NarrowEnds::default(),
+            turned: round_axis::Kept::default(),
         }
     }
 }

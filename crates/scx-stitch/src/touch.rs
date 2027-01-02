@@ -30,8 +30,9 @@
 //!    ([`Curve::coincident_within`](scx_curve::Curve::coincident_within), a few hull reads),
 //!    else by both directed [`curve_curve_gap`]s. A pair with a stretch proved farther
 //!    ([`Curve::proved_beyond`](scx_curve::Curve::proved_beyond)) is none, unsearched. An
-//!    edge with two or more possible partners, or a gap the search cannot decide, leaves the
-//!    body as it is.
+//!    edge with two or more possible partners, or a gap that rounding leaves open about the
+//!    coincidence, leaves the body as it is. A budget that ends before a gap is decided is
+//!    [`StitchError::Exhausted`].
 //! 3. Only classes at the ends of copies are merged, so vertices that merely touch (two
 //!    cubes saved meeting at a corner) stay apart, and no edge may have both ends in one
 //!    merged class.
@@ -447,7 +448,7 @@ enum Copy {
     /// Both directed gaps within the pair's coincidence; the larger upper bound.
     Yes(f64),
     No,
-    /// A gap the search left straddling the coincidence.
+    /// A gap the search left straddling the coincidence, on all the budget it could use.
     Undecided,
 }
 
@@ -502,6 +503,11 @@ fn copies(
                 why: Short::Stopped,
                 ..
             }) => return Err(StitchError::Cancelled),
+            // The budget is this join's own: told here or nowhere.
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(e.into()),
             Err(GapError::Undecided { reached, .. }) => reached,
             Err(_) => {
                 return Err(StitchError::Defect(StitchDefect::Query {

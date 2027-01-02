@@ -2,9 +2,15 @@
 //! Two dense solvers for small systems that are not square: every solution of `A x = b`
 //! ([`affine_solutions`], elimination with complete pivoting) and the least squares solution
 //! of an overdetermined one ([`least_squares`], Householder QR; [`triangular_factor`] its
-//! triangle, for several over one matrix). The two solves follow solidcore's
+//! triangle, for several over one matrix; [`shortest_solution`] the shortest solution of an
+//! underdetermined one by the same factors). The first two solves follow solidcore's
 //! (`blend_setback.rs`, `affine_solutions` and `least_squares`). The square solves are
-//! [`crate::matrix`]'s.
+//! [`crate::matrix`]'s, and [`cholesky_factor`] is the factor of a symmetric positive definite
+//! matrix.
+
+use core::fmt;
+
+use scx_base::error::ErrorKind;
 
 use crate::limits::fits;
 use crate::matrix::Matrix;
@@ -117,6 +123,102 @@ pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineS
         .then_some(AffineSolutions { origin, directions })
 }
 
+/// Puts the lower triangle `L` of `A = L Lᵀ` in the place of the lower triangle of `a`, the
+/// symmetric `A` of `n` rows, row after row; what is above the diagonal is not read and stays.
+/// Each entry loses its products in the order of the columns. No pivoting, which a positive
+/// definite matrix does not need.
+///
+/// # Errors
+///
+/// [`CholeskyError::Shape`] where `a` is not `n` by `n`, and [`CholeskyError::NotDefinite`]
+/// where a pivot is not positive and finite, so `A` is not positive definite (or too near to
+/// it for the rounding). `a` has no meaning after an error.
+pub fn cholesky_factor(a: &mut [f64], n: usize) -> Result<(), CholeskyError> {
+    let shape = CholeskyError::Shape {
+        size: n,
+        entries: a.len(),
+    };
+    if n.checked_mul(n) != Some(a.len()) {
+        return Err(shape);
+    }
+    // none of the splits below fails in a slice of `n` by `n`, so the shape is the error there too
+    for i in 0..n {
+        let Some((done, rest)) = a.split_at_mut_checked(i * n) else {
+            return Err(shape);
+        };
+        for (j, row) in done.chunks_exact(n).enumerate() {
+            let (Some((left, [x, ..])), Some((above, [d, ..]))) =
+                (rest.split_at_mut_checked(j), row.split_at_checked(j))
+            else {
+                return Err(shape);
+            };
+            *x = left.iter().zip(above).fold(*x, |v, (l, m)| v - l * m) / d;
+        }
+        let Some((left, [x, ..])) = rest.split_at_mut_checked(i) else {
+            return Err(shape);
+        };
+        let pivot = left.iter().fold(*x, |v, l| v - l * l);
+        if !(pivot > 0.0 && pivot.is_finite()) {
+            return Err(CholeskyError::NotDefinite { row: i });
+        }
+        *x = pivot.sqrt();
+    }
+    Ok(())
+}
+
+/// Why a matrix has no Cholesky factor ([`cholesky_factor`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CholeskyError {
+    /// The slice does not hold `size` by `size` entries: a mistake in the call, whatever the
+    /// entries are.
+    Shape {
+        /// The rows asked.
+        size: usize,
+        /// The entries given.
+        entries: usize,
+    },
+    /// A pivot is not positive and finite: the matrix is not positive definite, or too near to
+    /// it for the rounding.
+    NotDefinite {
+        /// The row whose pivot failed.
+        row: usize,
+    },
+}
+
+impl CholeskyError {
+    /// The cause's kind (research 62 §10): a refused request.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Refused
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Shape { .. } => "cholesky_shape",
+            Self::NotDefinite { .. } => "cholesky_not_definite",
+        }
+    }
+}
+
+impl fmt::Display for CholeskyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Shape { size, entries } => {
+                write!(f, "{entries} entries are not a matrix of {size} by {size}")
+            }
+            Self::NotDefinite { row } => write!(
+                f,
+                "the matrix is not positive definite: row {row}'s pivot is not positive and finite"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CholeskyError {}
+
 /// The `x` at which `|A x - b|` is least, by Householder QR: `None` for fewer rows than
 /// columns, for a `b` not as long as `A` has rows, where a value of `A`, `b` or `x` is not
 /// finite, and where `A`'s columns are dependent (a diagonal entry of the triangle at most
@@ -174,6 +276,54 @@ pub fn triangular_factor(a: &Matrix) -> Option<Matrix> {
         out
     };
     Matrix::from_row_major(n, n, out).ok()
+}
+
+/// The shortest solution of `Aᵀ x = b`, with the triangle it was found by ([`shortest_solution`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shortest {
+    /// The triangle `R` of `A`, as [`triangular_factor`] gives it.
+    pub triangle: Matrix,
+    /// The shortest `x`. `None` where a diagonal entry of `R` is 0 or a value of `x` is not finite.
+    pub solution: Option<Vec<f64>>,
+}
+
+/// The `x` of least length with `Aᵀ x = b`, by the Householder factors `A = Q R`: `Rᵀ z = b`, and
+/// `x = Q z`. `Q` is applied as the reflections it was found as, so `x` is, but for the rounding of
+/// the factors, the shortest solution of equations within rounding of those given, also where they
+/// almost repeat each other. `None` where [`triangular_factor`] gives none, for a `b` not as long as
+/// `A` has columns, and where a value of `b` is not finite. The entries may have any size, as in
+/// [`least_squares`].
+#[must_use]
+pub fn shortest_solution(a: &Matrix, b: &[f64]) -> Option<Shortest> {
+    let (m, n) = (a.num_rows(), a.num_columns());
+    if m < n || n == 0 || b.len() != n || !finite(b) {
+        return None;
+    }
+    let plain = in_products_range(a.as_slice());
+    if !plain && !finite(a.as_slice()) {
+        return None;
+    }
+    let mut system = Reduction::new(columns_of(a, &[]), m, n);
+    if plain
+        && system.reflect()?
+        && let Some(x) = system.shortest(b)
+    {
+        let triangle = Matrix::from_row_major(n, n, system.triangle(|x| x)?).ok()?;
+        let solution = finite(&x).then_some(x);
+        return Some(Shortest { triangle, solution });
+    }
+    let mut system = system.widened();
+    system.reflect()?;
+    let out = system.triangle(Wide::double)?;
+    if !finite(&out) {
+        return None;
+    }
+    let triangle = Matrix::from_row_major(n, n, out).ok()?;
+    let x = system.shortest(b);
+    let solution = x
+        .map(|x| x.into_iter().map(Wide::double).collect::<Vec<_>>())
+        .filter(|x| finite(x));
+    Some(Shortest { triangle, solution })
 }
 
 /// The columns of `a` one after the other, and `last` after them.
@@ -532,6 +682,47 @@ impl<T: Reduced> Reduction<T> {
         x
     }
 
+    /// The shortest `x` whose products with the columns as they were are `b`, after
+    /// [`Self::reflect`]: `None` where a diagonal entry is 0 or a value leaves the numbers' range.
+    fn shortest(&self, b: &[f64]) -> Option<Vec<T>> {
+        let mut x: Vec<T> = b.iter().map(|&b| T::from(b)).collect();
+        x.resize(self.height, T::ZERO);
+        let columns = || self.columns.chunks_exact(self.height).take(self.count);
+        // `Rᵀ z = b`, from the first
+        for (i, (column, &d)) in columns().zip(&self.diagonal).enumerate() {
+            let (before, here) = x.split_at_mut_checked(i)?;
+            let here = here.first_mut()?;
+            let mut value = *here;
+            for (&r, &z) in column.iter().zip(&*before) {
+                let product = r * z;
+                if !(r.is_zero() || z.is_zero() || product.holds()) {
+                    return None;
+                }
+                value = value - product;
+            }
+            let z = value / d;
+            if d.is_zero() || !(value.is_zero() || z.holds()) || !z.products_hold() {
+                return None;
+            }
+            *here = z;
+        }
+        // `x = Q z`: the reflections from the last to the first
+        for (k, column) in columns().enumerate().rev() {
+            let v = column.get(k..)?;
+            let mut mirror = Mirror {
+                to: T::ZERO,
+                square: v.iter().map(|&v| v * v).sum(),
+                smallest: T::ONE,
+                others: 0,
+            };
+            // (of `x` no least size is known, so its values are looked at)
+            if !reflect_others(&mut mirror, v, &mut x, k, T::ZERO)? {
+                return None;
+            }
+        }
+        Some(x)
+    }
+
     /// The triangle that [`Self::reflect`] left, square, by rows, zero below its diagonal.
     fn triangle(&self, double: impl Fn(T) -> f64) -> Option<Vec<f64>> {
         let n = self.count;
@@ -602,6 +793,7 @@ fn finite(x: &[f64]) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+    use crate::fmath;
     use crate::rational::scale_by_pow2;
 
     fn matrix(rows: usize, cols: usize, data: &[f64]) -> Matrix {
@@ -613,6 +805,80 @@ mod tests {
             .chunks(a.num_columns())
             .map(|r| r.iter().zip(x).map(|(a, b)| a * b).sum())
             .collect()
+    }
+
+    /// `L Lᵀ` of a lower triangle of whole numbers gives the triangle back with no rounding, and
+    /// what was above the diagonal is still there.
+    #[test]
+    fn a_cholesky_factor_is_the_triangle_the_matrix_was_made_of() {
+        for n in 0..7usize {
+            let triangle = |i: usize, j: usize| match i.cmp(&j) {
+                core::cmp::Ordering::Less => 0.0,
+                core::cmp::Ordering::Equal => (i + 1) as f64,
+                core::cmp::Ordering::Greater => (i * 5 + j * 3) as f64 % 7.0 - 3.0,
+            };
+            let above = |i: usize, j: usize| (100 * i + j) as f64;
+            let mut a = vec![0.0; n * n];
+            for i in 0..n {
+                for j in 0..n {
+                    a[i * n + j] = if j > i {
+                        above(i, j)
+                    } else {
+                        (0..n).map(|k| triangle(i, k) * triangle(j, k)).sum()
+                    };
+                }
+            }
+            assert_eq!(cholesky_factor(&mut a, n), Ok(()), "{n}");
+            for i in 0..n {
+                for j in 0..n {
+                    let want = if j > i { above(i, j) } else { triangle(i, j) };
+                    assert_eq!(a[i * n + j], want, "{n}: {i} {j}");
+                }
+            }
+        }
+    }
+
+    /// A pivot that is zero, negative, NaN or infinite, in the first row or after it.
+    #[test]
+    fn a_matrix_with_no_cholesky_factor_is_refused() {
+        let refused = |row| Err(CholeskyError::NotDefinite { row });
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(cholesky_factor(&mut [bad], 1), refused(0), "{bad}");
+            let mut last = [1.0, 0.0, 0.0, bad];
+            assert_eq!(cholesky_factor(&mut last, 2), refused(1), "{bad}");
+        }
+        // singular, and indefinite with a positive diagonal
+        assert_eq!(cholesky_factor(&mut [1.0, 1.0, 1.0, 1.0], 2), refused(1));
+        assert_eq!(cholesky_factor(&mut [1.0, 2.0, 2.0, 1.0], 2), refused(1));
+        // an entry beside the diagonal that is no number, or whose square overflows
+        for bad in [f64::NAN, f64::INFINITY, 1.0e200] {
+            let mut beside = [1.0, bad, bad, 1.0];
+            assert_eq!(cholesky_factor(&mut beside, 2), refused(1), "{bad}");
+        }
+    }
+
+    /// A slice of another size is an error of its own, also where its entries have no factor,
+    /// and where `n * n` is past `usize` and would wrap to the slice's length.
+    #[test]
+    fn a_slice_that_is_not_n_by_n_has_the_wrong_shape() {
+        let half = 1 << (usize::BITS / 2);
+        for (entries, n) in [
+            (1, 0),
+            (0, 1),
+            (3, 2),
+            (5, 2),
+            (0, half),
+            (0, usize::MAX),
+            (1, usize::MAX),
+        ] {
+            for value in [1.0, -1.0, f64::NAN] {
+                let found = cholesky_factor(&mut vec![value; entries], n);
+                let want = CholeskyError::Shape { size: n, entries };
+                assert_eq!(found, Err(want), "{entries} {n} {value}");
+            }
+        }
+        // no rows and no entries agree
+        assert_eq!(cholesky_factor(&mut [], 0), Ok(()));
     }
 
     /// Two independent equations and their sum in four unknowns: a rank of 2, so two
@@ -903,5 +1169,59 @@ mod tests {
         for a in [&[f64::MAX; 2][..], &[1.0, f64::MAX, 1.0, f64::MAX]] {
             assert_eq!(triangular_factor(&matrix(2, a.len() / 2, a)), None);
         }
+    }
+
+    #[test]
+    fn the_shortest_solution_is_the_same_at_any_size() {
+        // `x + 2 y + 2 z = 9` and `2 x + y - 2 z = 0`: the shortest is (1, 2, 2)
+        let a = matrix(3, 2, &[1.0, 2.0, 2.0, 1.0, 2.0, -2.0]);
+        let b = [9.0, 0.0];
+        let want = [1.0, 2.0, 2.0];
+        let found = shortest_solution(&a, &b).expect("factors");
+        assert_eq!(Some(found.triangle), triangular_factor(&a));
+        let x = found.solution.expect("a solution");
+        for (x, want) in x.iter().zip(want) {
+            assert!((x - want).abs() < 1e-14, "{x} {want}");
+        }
+        // the coefficients and the sums by powers of two, in doubles and past their products
+        for (by, of) in [
+            (300, 0),
+            (-340, 0),
+            (-600, 0),
+            (700, 0),
+            (0, 800),
+            (-500, -900),
+        ] {
+            let (by, of) = (fmath::powi(2.0, by), fmath::powi(2.0, of));
+            let scaled: Vec<f64> = a.as_slice().iter().map(|a| a * by).collect();
+            let found = shortest_solution(&matrix(3, 2, &scaled), &b.map(|b| b * of));
+            let scaled = found.expect("factors").solution.expect("a solution");
+            for (got, x) in scaled.iter().zip(&x) {
+                // (a value below the doubles' range may be lost to 0)
+                let want = x * (of / by);
+                assert!(
+                    (got - want).abs() <= want.abs() * 1e-15,
+                    "{by} {of}: {got} {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_shortest_solution_without_full_rank() {
+        let found = shortest_solution(&matrix(3, 2, &[1.0, 0.0, 2.0, 0.0, 3.0, 0.0]), &[1.0, 1.0]);
+        assert_eq!(found.expect("factors").solution, None);
+        assert_eq!(
+            shortest_solution(&matrix(1, 2, &[1.0, 2.0]), &[1.0, 1.0]),
+            None
+        );
+        assert_eq!(
+            shortest_solution(&matrix(2, 1, &[1.0, 2.0]), &[1.0, 1.0]),
+            None
+        );
+        assert_eq!(
+            shortest_solution(&matrix(2, 1, &[1.0, 2.0]), &[f64::NAN]),
+            None
+        );
     }
 }

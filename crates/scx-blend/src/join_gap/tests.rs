@@ -713,7 +713,7 @@ fn a_net_wall_is_passed_without_reading_its_rungs() {
 
     let up = Vec3::Z;
     let flat = Surface::Plane(Plane::new(
-        Frame::new(scx_num::vector3d::Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
+        Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
     ));
     let round = Surface::Cylinder(
         Cylinder::new(Frame::WORLD, Length::from_mm(5.0), Sense::Forward).unwrap(),

@@ -57,6 +57,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Definition, Surface, net_revolution_proved};
@@ -240,7 +241,7 @@ impl<'a> Turned<'a> {
             let (first, mut loose) = at.next()?;
             let (mut last, mut ahead, mut back) = (first, 0.0_f64, 0.0_f64);
             for (a, by) in at {
-                let step = (a - last + PI).rem_euclid(TAU) - PI;
+                let step = wrap_angle(a - last);
                 loose += 2.0 * by;
                 if step.is_nan() || step.abs() >= PI - loose - lean {
                     return None;

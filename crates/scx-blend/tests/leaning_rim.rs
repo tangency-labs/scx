@@ -7,8 +7,7 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
-    clippy::cast_precision_loss,
-    clippy::too_many_lines
+    clippy::cast_precision_loss
 )]
 
 use core::f64::consts::PI;

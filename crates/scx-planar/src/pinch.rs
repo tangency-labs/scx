@@ -472,15 +472,8 @@ pub(crate) fn closed_gap(p: Point2, s: &Segment) -> Option<(f64, f64)> {
     let d = |a: Point2, b: Point2| scx_num::fmath::hypot(b.x - a.x, b.y - a.y);
     match *s {
         Segment::Line { start, end } => {
-            let (dx, dy) = (end.x - start.x, end.y - start.y);
-            let len2 = dx * dx + dy * dy;
-            let t = if len2 > 0.0 {
-                (((p.x - start.x) * dx + (p.y - start.y) * dy) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let foot = Point2::new(start.x + t * dx, start.y + t * dy);
-            Some((d(foot, p), mag(start).max(mag(end))))
+            let gap = scx_num::line::distance_to_segment_2d(p, start, end);
+            Some((gap, mag(start).max(mag(end))))
         }
         Segment::Circle { centre, radius, .. } => {
             Some(((d(centre, p) - radius).abs(), mag(centre) + radius))

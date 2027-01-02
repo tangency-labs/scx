@@ -5,7 +5,8 @@
 //! The grown face is one face on one surface, so no pair of faces of the sheet shows it: the
 //! surface is asked whether it comes back to one place at two parameters, one of them in the
 //! extension. The box of the grown face's parameters is cut into cells, the old face's own box a
-//! cell where the face is its surface's whole box, and each pair of cells is
+//! cell where the face is its surface's whole box, each cut in 8 round a surface that closes on
+//! itself, and each pair of cells is
 //!
 //! - **left out**, where both are the old face (as it was), or either is off the grown face;
 //! - **clear**, where their images are apart, or, for two cells that touch, where the surface is
@@ -160,7 +161,7 @@ impl<'a> Grown<'a> {
             None => vec![to],
         };
         let itself = Itself::new(&s, to, res.zone().mm(), budget, stop)?;
-        let found = itself.verdict(&cells, &mut faces, budget, stop);
+        let found = itself.verdict(&itself.cut_round(&cells), &mut faces, budget, stop);
         found.map_err(|e| match e {
             ItselfError::Halted(h) => h.into(),
             ItselfError::NoBox => super::LocalDefect::NoBox.into(),

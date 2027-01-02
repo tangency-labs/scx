@@ -29,6 +29,7 @@ use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -505,7 +506,7 @@ fn different_beads_round_a_corner_weld_far_from_the_origin() {
     for off in [0.0, 1e3, 1e4, 1e6] {
         let mut edit = part.edit();
         let by = Vec3::new(off, -0.7 * off, 0.4 * off);
-        let by = scx_num::math::Affine::translation(by);
+        let by = Affine::translation(by);
         edit.transform(&by, &doc()).unwrap();
         let put = edit.finish(&doc()).unwrap().0;
         for beads in [[(e[0], L), (e[1], 4.0)], [(e[1], 4.0), (e[0], L)]] {
@@ -1806,5 +1807,101 @@ fn matching_the_places_is_paid_for_and_stops() {
             matches!(stopped, BeadsError::Stopped),
             "{takes}: {stopped:?}"
         );
+    }
+}
+
+/// Beads of legs 5 and 4 round a square outside corner, on the part as it lies and turned to 24
+/// other places: always the same weld. Read off a turned part the corner is 90 degrees or a
+/// rounding past it, and the blend between the two beads does not take another shape for that.
+#[test]
+fn beads_of_different_legs_wrap_alike_however_the_part_lies() {
+    let part = outside(90.0);
+    let e = joints(&part, 90.0, false);
+    let js = [(e[0], L), (e[1], 4.0)];
+    let size = |part: &Brep| {
+        let ws = try_welds(part, &js, 0.0).unwrap();
+        let [w] = &ws[..] else {
+            panic!("{} welds", ws.len())
+        };
+        assert_eq!(class(w.body()), Class::Solid);
+        volume(w.body())
+    };
+    let want = size(&part);
+    for n in 1..=24 {
+        let turn = Affine::rotation(
+            Point3::new(1.0, 2.0, -3.0),
+            Vec3::new(0.3, -1.0, 0.8),
+            0.12 * f64::from(n),
+        )
+        .unwrap();
+        let mut edit = part.edit();
+        edit.transform(&turn, &doc()).unwrap();
+        // the turned part keeps its edges' ids
+        near(size(&edit.finish(&doc()).unwrap().0), want);
+    }
+}
+
+/// The blend of a flat bead's triangle of legs `a` into that of legs `b` over a quarter turn about
+/// the corner's line: its toe on the floor is the rational quadratic of `(a, 0)`, `(m, m)`,
+/// `(0, b)` with `m` the mean and the middle weight `cos 45`, its height on the line that of `a`,
+/// `m`, `b`, and the volume `1/6` of the integral of `height (x dy - y dx)`.
+fn blended_corner(a: f64, b: f64) -> f64 {
+    let m = 0.5 * (a + b);
+    let at = |t: f64| {
+        let k = [
+            (1.0 - t) * (1.0 - t),
+            2.0 * t * (1.0 - t) * core::f64::consts::FRAC_1_SQRT_2,
+            t * t,
+        ];
+        let w = k[0] + k[1] + k[2];
+        [
+            (a * k[0] + m * k[1]) / w,
+            (m * k[1] + b * k[2]) / w,
+            (a * k[0] + m * k[1] + b * k[2]) / w,
+        ]
+    };
+    let n = 100_000;
+    (0..n)
+        .map(|i| {
+            let [p, q] = [0.0, 1.0].map(|k| at((f64::from(i) + k) / f64::from(n)));
+            (p[0] * q[1] - p[1] * q[0]) * 0.5 * (p[2] + q[2]) / 6.0
+        })
+        .sum()
+}
+
+/// Two beads whose legs differ by just more than the fit of 0.01 mm blend into one another round a
+/// square corner, in either order, as the part lies and turned. The corner piece's face then ends
+/// on a side as short as that difference, and the join of the pieces was refused there.
+#[test]
+fn beads_of_nearly_the_same_legs_blend_round_a_square_corner() {
+    let part = outside(90.0);
+    let e = joints(&part, 90.0, false);
+    let turned = |axis: Vec3, by: f64| {
+        let turn = Affine::rotation(Point3::new(1.0, 2.0, -3.0), axis, by).unwrap();
+        let mut edit = part.edit();
+        edit.transform(&turn, &doc()).unwrap();
+        // the turned part keeps its edges' ids
+        edit.finish(&doc()).unwrap().0
+    };
+    let places = [
+        part.clone(),
+        turned(Vec3::Z, 0.6131),
+        turned(Vec3::new(0.3, -1.0, 0.8), 1.32),
+    ];
+    for gap in [0.01, 0.010_001, 0.0101, 0.011, 0.015] {
+        let (a, b) = (L, L - gap);
+        let want = WALL * (a * a + b * b) / 2.0 + blended_corner(a, b);
+        for (i, part) in places.iter().enumerate() {
+            for js in [[(e[0], a), (e[1], b)], [(e[1], b), (e[0], a)]] {
+                let what = format!("{gap} at place {i}, {js:?}");
+                let ws = try_welds(part, &js, 0.0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let [w] = &ws[..] else {
+                    panic!("{what}: {} welds", ws.len())
+                };
+                assert_eq!(class(w.body()), Class::Solid, "{what}");
+                let got = volume(w.body());
+                assert!((got - want).abs() < 1e-9 * want, "{what}: {got} {want}");
+            }
+        }
     }
 }

@@ -36,6 +36,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::eft;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, norm3_upper, round_up};
 use scx_num::math::{Affine, EFF_ZERO, EFF_ZERO_SQRT, PI};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -2334,17 +2335,8 @@ fn knot_samples(s: &NurbsSurface<3>, axis: ParamAxis) -> Vec<f64> {
 /// the line cannot be made.
 fn degenerate(s: &NurbsSurface<3>, axis: ParamAxis, across: f64) -> bool {
     s.iso(other(axis), across).map_or(true, |c| {
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for q in c.points() {
-            for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(q) {
-                *l = l.min(x);
-                *h = h.max(x);
-            }
-        }
-        let m = lo.iter().chain(&hi).fold(0.0_f64, |m, x| m.max(x.abs()));
-        let tol = EFF_ZERO * (1.0 + m);
-        // (no control point: every comparison is with an infinity, and fails)
-        lo.iter().zip(&hi).all(|(l, h)| h - l <= tol)
+        Extent3d::hull(c.points().iter().map(|&p| Point3::from(p)))
+            .is_some_and(|b| b.is_point_sized(EFF_ZERO * (1.0 + b.max_dimension())))
     })
 }
 

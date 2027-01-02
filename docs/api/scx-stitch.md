@@ -30,7 +30,7 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_stitch::Covered` | `struct Covered` | [merge.rs](../../crates/scx-stitch/src/merge.rs) | A face `merge_faces` moved onto another face's surface that is not a plane. |
+| `scx_stitch::Covered` | `struct Covered` | [merge.rs](../../crates/scx-stitch/src/merge.rs) | A face `merge_faces` moved onto another face's surface, the two not both planes. |
 | `scx_stitch::EdgePending` | `enum EdgePending` | [error.rs](../../crates/scx-stitch/src/error.rs) | The part of the edge stage a proved join or split waits on. |
 | `EdgePending::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-stitch/src/error.rs) | A stable name. |
 | `scx_stitch::Identified` | `struct Identified` | [report.rs](../../crates/scx-stitch/src/report.rs) | A vertex of the result that stands for vertices of two or more sheets. |

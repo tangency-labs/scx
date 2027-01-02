@@ -296,19 +296,30 @@ fn picked<'a>(body: &'a Brep, edge: EdgeId, leave: &Leave) -> Option<(Edge<'a>, 
     Some((edge, faces))
 }
 
-/// One constant-radius round, with its own supports throughout and one leave.
-pub(super) fn at_end(
+/// The corners passed by one constant-radius round with its own supports throughout: each with
+/// the end of the run it is at and the plane that bounds the run there. One leave, or one at each
+/// end (a flat whose rail passes the side of the block at one end while the rail on the cone
+/// passes the groove at the other). None where a leave is no such corner.
+pub(super) fn at_ends(
     body: &Brep,
     plan: &Plan,
     run: &Run,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Across, usize, EndCut)>, InsertError> {
+) -> Result<Vec<(Across, usize, EndCut)>, InsertError> {
+    let none = Vec::new();
     let [one] = plan.chains() else {
-        return Ok(None);
+        return Ok(none);
     };
-    let [Overflow::Leaves { leave, .. }] = plan.overflows() else {
-        return Ok(None);
+    let leaves = match plan.overflows() {
+        [Overflow::Leaves { leave, .. }] => vec![leave],
+        [
+            Overflow::Leaves { leave: a, .. },
+            Overflow::Leaves { leave: b, .. },
+        ] if a.end() != b.end() => {
+            vec![a, b]
+        }
+        _ => return Ok(none),
     };
     if one.bend() != Bend::Convex
         || one.chain().is_closed()
@@ -316,57 +327,54 @@ pub(super) fn at_end(
         || run.blend().section() != Section::Circle
         || !matches!(run.blend().size(), Size::Constant(_))
     {
-        return Ok(None);
+        return Ok(none);
     }
-    let Some(across) = across(body, run.lead(), leave, budget, stop)? else {
-        return Ok(None);
-    };
-    let cut = || {
-        let Surface::Plane(p) = body.face(across.plane)?.surface() else {
-            return None;
+    let mut corners = Vec::new();
+    for leave in leaves {
+        let Some(across) = across(body, run.lead(), leave, budget, stop)? else {
+            return Ok(none);
         };
-        let middle = body.edge(run.lead())?.middle()?;
-        EndCut::new(core::slice::from_ref(p.frame()), middle)
-    };
-    Ok(cut().map(|cut| (across, leave.end(), cut)))
+        let cut = || {
+            let Surface::Plane(p) = body.face(across.plane)?.surface() else {
+                return None;
+            };
+            let middle = body.edge(run.lead())?.middle()?;
+            EndCut::new(core::slice::from_ref(p.frame()), middle)
+        };
+        let Some(cut) = cut() else {
+            return Ok(none);
+        };
+        corners.push((across, leave.end(), cut));
+    }
+    Ok(corners)
 }
 
-/// Carry the net on over the trace's own spans, marching on as for an open
+/// Carry the net on over the trace's own spans at each corner, marching on as for an open
 /// end if necessary. Stop at the first span whose far arc clears the plane.
 /// This sizes the net only. The split still has to cut away its end section.
 pub(super) fn run_on(
     body: &Brep,
     run: &Run,
-    (across, end, cut): (Across, usize, EndCut),
+    corners: &[(Across, usize, EndCut)],
     piece: &mut super::Piece,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Run>, InsertError> {
-    let on = past(
-        body,
-        [run, run],
-        (end, &cut, Some(across)),
-        piece,
-        tol,
-        budget,
-        stop,
-    )?;
-    // At the other end the last rail can finish right on the cylinder.
-    // Leave room to section it there too, clear of the net's last corner.
-    let other = 1 - end;
-    if let Some(cut) = across.other_cut(body, run, other)
-        && let Some(longer) = past(
-            body,
-            [on.as_ref().unwrap_or(run), run],
-            (other, &cut, None),
-            piece,
-            tol,
-            budget,
-            stop,
-        )?
-    {
-        return Ok(Some(longer));
+    let mut on: Option<Run> = None;
+    for (across, end, cut) in corners {
+        // At the other end the last rail can finish right on the cylinder.
+        // Leave room to section it there too, clear of the net's last corner.
+        let other = 1 - end;
+        let there = across.other_cut(body, run, other);
+        let there = there.as_ref().map(|cut| (other, cut, None));
+        for at in [Some((*end, cut, Some(*across))), there]
+            .into_iter()
+            .flatten()
+        {
+            let runs = [on.as_ref().unwrap_or(run), run];
+            on = past(body, runs, at, piece, tol, budget, stop)?.or(on);
+        }
     }
     Ok(on)
 }

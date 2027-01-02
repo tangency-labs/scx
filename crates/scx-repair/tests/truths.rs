@@ -30,7 +30,7 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId,
     ShellRecord, UseGeom, VertexId, VertexRecord,
 };
-use scx_check::{Finding, Findings, Scope};
+use scx_check::{Finding, Findings, Scope, Undecided};
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -887,6 +887,10 @@ fn finding_key(f: &Finding) -> String {
 /// before (the pocket within the edge's reach), by kind and entities. The moved edge's
 /// overlap is 0.15e-3 into the opening against 0.2e-3 clear of it before, both within its
 /// reach (`0.72e-3`).
+///
+/// The left riser's ends are one at half its height, 10.0004, so the back top's left edge climbs from there at
+/// `y = 5` to 10.0008 at `y = 10` and is at 10.0006 at `y = 7.5`: on the opening's upper corner. The two loops
+/// touch there, and the check says it cannot tell them apart.
 #[test]
 fn a_riser_beside_a_pocket_heals_with_no_new_full_finding() {
     let step = 8e-4;
@@ -911,7 +915,18 @@ fn a_riser_beside_a_pocket_heals_with_no_new_full_finding() {
     );
     assert_eq!(tally(&done), (2, 5, 1));
     let after = full(&done.body);
-    assert!(after.undecided.is_empty(), "{:?}", after.undecided);
+    let [Undecided::LoopContact { edges, .. }] = after.undecided[..] else {
+        panic!("{:?}", after.undecided);
+    };
+    let [long, side] = edges.map(|e| {
+        let ends = done.body.edge(e).unwrap().ends();
+        ends.map(|v| done.body.vertex(v).unwrap().point())
+    });
+    let corner = p(0.0, 7.5, 10.0006);
+    assert!(side.iter().any(|q| q.distance(corner) < 1e-12), "{side:?}");
+    let way = (long[1] - long[0]).normalized().unwrap().as_vec();
+    let off = (corner - long[0]).cross(way).length();
+    assert!(off < 1e-12 && long[0].distance(long[1]) > 4.9, "{long:?}");
     let now: BTreeSet<String> = after.list.iter().map(finding_key).collect();
     assert!(now.is_subset(&was), "{now:?} {was:?}");
     // The two edges over the pocket's opening; the riser's two vertex pairs are healed.

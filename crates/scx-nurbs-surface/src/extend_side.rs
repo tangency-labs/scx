@@ -373,7 +373,6 @@ impl<const D: usize> NurbsSurface<D> {
 
 /// [`NurbsSurface::extended_side`] at `u = u_min`, to `par < u_min` (the pin's `extend_rec`,
 /// its `start` branch).
-#[allow(clippy::too_many_lines)] // one algorithm, as the pin's
 fn extend_start<const D: usize>(
     a: &NurbsSurface<D>,
     par: f64,

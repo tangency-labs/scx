@@ -165,17 +165,26 @@ impl Reshape {
             }
         }
         for f in &self.flips {
-            // The wall's edge at the second end now ends at the first (`p`); the other face's
-            // edge at the first end, at the second (`q`).
-            for (edge, from, to) in [
-                (f.wall_edges[1], f.ends[1], f.ends[0]),
-                (f.across_edges[0], f.ends[0], f.ends[1]),
-            ] {
-                if e == edge {
-                    for v in &mut out {
-                        if *v == from {
-                            *v = to;
-                        }
+            out = f.leaves(e, out);
+        }
+        out
+    }
+}
+
+impl Flip {
+    /// The ends edge `e` has once this edge has flipped, its old ones `ends`.
+    pub(super) fn leaves(&self, e: EdgeId, ends: [VertexId; 2]) -> [VertexId; 2] {
+        let mut out = ends;
+        // The wall's edge at the second end now ends at the first (`p`); the other face's
+        // edge at the first end, at the second (`q`).
+        for (edge, from, to) in [
+            (self.wall_edges[1], self.ends[1], self.ends[0]),
+            (self.across_edges[0], self.ends[0], self.ends[1]),
+        ] {
+            if e == edge {
+                for v in &mut out {
+                    if *v == from {
+                        *v = to;
                     }
                 }
             }
@@ -783,15 +792,24 @@ impl Work<'_, '_> {
     /// # Errors
     ///
     /// The stop, or the budget spent; a face the body lacks.
-    fn flat_side(&mut self, f: FaceId) -> Result<Option<(PlaneAt, f64)>, LocalError> {
+    pub(super) fn flat_side(&mut self, f: FaceId) -> Result<Option<(PlaneAt, f64)>, LocalError> {
         let s = self.surface_of(f)?.clone();
-        let Surface::Nurbs(net) = &s else {
-            return Ok(plane(&s).map(|p| (p, 0.0)));
+        self.by_a_plane(&s)
+    }
+
+    /// [`Self::flat_side`] of the surface `s`.
+    ///
+    /// # Errors
+    ///
+    /// The stop, or the budget spent.
+    pub(super) fn by_a_plane(&mut self, s: &Surface) -> Result<Option<(PlaneAt, f64)>, LocalError> {
+        let Surface::Nurbs(net) = s else {
+            return Ok(plane(s).map(|p| (p, 0.0)));
         };
         for _ in 0..net.points().points().len() {
             crate::seams::turn(self.budget, self.stop)?;
         }
-        let flat = Implicit::planar(&s, &net.domain()).and_then(|i| i.plane());
+        let flat = Implicit::planar(s, &net.domain()).and_then(|i| i.plane());
         Ok(flat.map(|(at, n, off)| ((at, n), off)))
     }
 
@@ -1314,6 +1332,8 @@ impl Work<'_, '_> {
             }
             *s = (s.0, keep, gone);
         }
+        // Of two that share an end the later one may be none ([`super::in_turn`]).
+        self.in_turn(vertices, &mut flips)?;
         // An end shared by two flips, or by a flip and a squeeze, has more changes than one
         // edge: those stay as they are (and refuse as before).
         let mut uses: BTreeMap<VertexId, usize> = BTreeMap::new();
@@ -1530,7 +1550,7 @@ impl Work<'_, '_> {
             sides: around.sides,
             p,
             q,
-            curve: Some((curve, run, taken)),
+            curve: Some((curve, run, taken.map(|t| *t))),
             stop: None,
         }))
     }

@@ -77,7 +77,7 @@ use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, Ve
 use scx_curve::circle_gap::one_circle;
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Recorded};
+use scx_num::cert::{Cert, Claim, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -905,16 +905,7 @@ pub(crate) fn farther(rec: &Recorded, by: Length) -> Option<Recorded> {
     };
     Some(Recorded {
         acc: Accuracy::new(more(rec.acc.length()))?,
-        basis: match rec.basis {
-            Basis::Certified(c) => Basis::Certified(moved(c)),
-            Basis::Unproven(c) => Basis::Unproven(moved(c)),
-            basis @ (Basis::Measured
-            | Basis::Stated
-            | Basis::Sampled { .. }
-            | Basis::Deferred { .. }
-            | Basis::Decided { .. }
-            | Basis::Several(_)) => basis,
-        },
+        basis: rec.basis.map_cert(moved),
     })
 }
 

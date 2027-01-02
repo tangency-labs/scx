@@ -97,11 +97,20 @@
 //! curve and at every inner knot of the curve (`mapped`), so the certificate never places a node
 //! by the line between two others. A surface not proved within the zone after the most points
 //! is [`PatchRefusal::PastTolerance`].
+//!
+//! **It runs on.** A surface can meet every curve and still turn back on itself between them: that
+//! one is [`PatchRefusal::SurfaceTurnsBack`] (issue #4531), on every way here to a network's
+//! surface. It is no proof of a sound sheet: one that runs through itself without turning back is
+//! returned, as is one that turns exactly on a knot line where it may have a crease. And a smooth
+//! bend that isn't told from a turn within 1/4096 of a patch may be refused too.
+//! [`gordon_or_flat`] and [`gordon_across_or_flat`] leave a flat surface to a caller that unfolds
+//! it.
 
 use scx_brep::Document;
 use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Hull3d;
 use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
 use scx_num::units::{Accuracy, Length};
@@ -120,7 +129,7 @@ use super::across::{
     AcrossFace, BREAK_GAP, Fields, MAX_SPANS, Mesh, Place, SAMPLES, creased_corner, held_edges,
     network_holds, strength_out_of_range,
 };
-use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
+use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds, surface_turns_back};
 use super::monotone::Monotone;
 use super::pace::{self, Across, Paced, Run};
 use super::weighted::{self, Weighted};
@@ -147,6 +156,10 @@ const REFIT_FIRST: usize = 8;
 const MAX_LEAVES: usize = 4096;
 /// The relative agreement of the weights' ratios on the exact path.
 const WEIGHT_AGREEMENT: f64 = 1e-10;
+/// Knots of two parts this close are one ([`knots_met`]): 16 roundings of a parameter near 1. A
+/// knot is a curve's own or a mean of common parameters, themselves means of the curves'
+/// crossings, so two ways to one knot differ by a few roundings. No distance is bounded by it.
+const KNOT_ROUNDING: f64 = 16.0 * f64::EPSILON;
 /// The samples a curve's points are taken at for the network's size, less one.
 const SIZE_SAMPLES: usize = 16;
 /// The most Gauss-Newton steps of a closest pair.
@@ -157,7 +170,8 @@ const CLOSEST_HALVINGS: usize = 40;
 /// How a Gordon surface was built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GordonFit {
-    /// From the curves' own forms: each is the surface's iso-curve.
+    /// From the curves' own forms, their knots joined where they are a rounding apart: each is the
+    /// surface's iso-curve within its reported bound, and not the same at every parameter.
     Exact,
     /// From the curves refitted through `points` samples a span between crossings.
     Refitted {
@@ -199,21 +213,50 @@ pub struct GordonFaces {
 /// partway (module docs, "One curve across"), a pair of curves not crossing exactly once
 /// within the zone (or running together), crossings out of order, a curve
 /// whose ends meet or an interval not finite or past its curve, and a surface not proved
-/// within the zone after the refit's most points ([`PatchRefusal::PastTolerance`]);
+/// within the zone after the refit's most points ([`PatchRefusal::PastTolerance`]), or one that
+/// turns back on itself ([`PatchRefusal::SurfaceTurnsBack`]);
 /// [`PatchError::Unsupported`] for a curve with no exact NURBS form, or rational curves whose
 /// net's weights are not all positive; [`PatchError::Compatible`] where the forms cannot be
 /// made compatible exactly; [`PatchError::Exhausted`] and [`PatchError::Stopped`] from the
-/// crossing search and the certificates; [`PatchError::Make`] where the face's constructor
-/// refuses. Per-curve refusals count the u-curves first, then the v-curves.
+/// crossing search, the certificates and the look for a turn; [`PatchError::Make`] where the
+/// face's constructor refuses. Per-curve refusals count the u-curves first, then the v-curves.
 pub fn gordon(
     us: &[PatchSide],
     vs: &[PatchSide],
     cx: &mut Cx<'_>,
 ) -> Result<Made<GordonFaces>, PatchError> {
     let mut budget = cx.budget();
-    let made = gordon_within(us, vs, cx, &mut budget);
+    let made = gordon_within(us, vs, Turned::Refused, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     made
+}
+
+/// [`gordon`], but a surface planar to the resolution's zone ([`NurbsSurface::is_planar`]) is
+/// returned though it turns back on itself. The caller has to unfold it or refuse it: ask
+/// [`NurbsSurface::planar_fold`] and put the plane region inside the outer curves in its place, or
+/// where there is none ask [`surface_turns_back`] and hand out no surface that does.
+///
+/// # Errors
+///
+/// [`gordon`]'s, [`PatchRefusal::SurfaceTurnsBack`] only for a surface that is not planar.
+pub fn gordon_or_flat(
+    us: &[PatchSide],
+    vs: &[PatchSide],
+    cx: &mut Cx<'_>,
+) -> Result<Made<GordonFaces>, PatchError> {
+    let mut budget = cx.budget();
+    let made = gordon_within(us, vs, Turned::FlatKept, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// What becomes of a surface that turns back on itself ([`runs_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turned {
+    /// It is refused.
+    Refused,
+    /// It is refused unless it is planar to the zone.
+    FlatKept,
 }
 
 /// [`gordon`] under the caller's `budget`.
@@ -221,6 +264,7 @@ pub fn gordon(
 fn gordon_within(
     us: &[PatchSide],
     vs: &[PatchSide],
+    turned: Turned,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<GordonFaces>, PatchError> {
@@ -229,15 +273,15 @@ fn gordon_within(
     let sizes = MIN_CURVES..=MAX_CURVES;
     match (us, vs) {
         ([one], sections) if sizes.contains(&sections.len()) => {
-            return lone(sections, one, true, cx, budget);
+            return lone(sections, one, true, turned, cx, budget);
         }
         (sections, [one]) if sizes.contains(&sections.len()) => {
-            return lone(sections, one, false, cx, budget);
+            return lone(sections, one, false, turned, cx, budget);
         }
         _ => {}
     }
     let (net, accuracy) = network_of(us, vs, [MIN_CURVES; 2], *doc, budget, stop)?;
-    let (made, fit) = surface_face(&net, accuracy, None, cx, budget, stop)?;
+    let (made, fit) = surface_face(&net, accuracy, None, turned, cx, budget, stop)?;
     Ok(Made {
         body: made.body,
         faces: GordonFaces {
@@ -303,6 +347,7 @@ fn lone(
     sections: &[PatchSide],
     one: &PatchSide,
     swapped: bool,
+    turned: Turned,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<GordonFaces>, PatchError> {
@@ -378,6 +423,7 @@ fn lone(
     // the curve across is constant along the sections, so a pace they share is none of it; weights
     // they share would scale its bulge
     run_by_length(&mut strands, over, zone, budget, stop)?;
+    joints_met(&mut strands, budget, stop)?;
     let accuracy = accuracy_of(strands.iter().chain([&across]), doc)?;
     let u0 = lone_mean(&strands);
     // The sections' parameters that matter: their ends and the crossing, where it is inside.
@@ -434,7 +480,7 @@ fn lone(
         // end and the curve across their other ends). Left so, `V - T` carries the curve's sag
         // along the patch to it, and sections met only to rounding leave a side that long.
         let surface = met_ends(
-            across_one(&rows, &across.work, &v_at, u0)?,
+            across_one(&rows, &across.work, &v_at, u0, budget, stop)?,
             &strands,
             [u0 != 0.0, u0 != 1.0],
             zone,
@@ -478,6 +524,7 @@ fn lone(
         .ok_or(defect("the one curve's bound"))?;
     let section_bounds = bounds.get(..m).ok_or(defect("the sections' bounds"))?;
     let section_bounds = as_given(section_bounds, &order);
+    runs_on(&surface, turned, zone, budget, stop)?;
     let domain = surface.domain();
     let made = face(&held(surface), &Bound::Box(domain), cx)?;
     let (us, vs) = if swapped {
@@ -505,6 +552,8 @@ fn across_one(
     across: &NurbsCurve<4>,
     v_at: &[f64],
     u0: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<NurbsSurface<3>, PatchError> {
     let mut scaled_rows = Vec::with_capacity(rows.len());
     for (c, &v) in rows.iter().zip(v_at) {
@@ -528,7 +577,8 @@ fn across_one(
         let net = Net::new(2, row.len(), points).map_err(PatchError::Surface)?;
         NurbsSurface::new(ku, c.knot_vector().clone(), net, None).map_err(PatchError::Surface)
     };
-    summed(&[l1, flat(across)?, flat(&t)?])
+    let parts = vec![l1, flat(across)?, flat(&t)?];
+    summed(parts, budget, stop)
 }
 
 /// A Gordon surface held against the faces beside its first and last u-curve: the face, each
@@ -569,7 +619,25 @@ pub fn gordon_across(
     cx: &mut Cx<'_>,
 ) -> Result<Made<HeldGordonFaces>, PatchError> {
     let mut budget = cx.budget();
-    let made = gordon_across_within(us, vs, across, cx, &mut budget);
+    let made = gordon_across_within(us, vs, across, Turned::Refused, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`gordon_across`], but a surface planar to the resolution's zone is returned though it turns
+/// back on itself. The caller has to unfold it or refuse it, as with [`gordon_or_flat`].
+///
+/// # Errors
+///
+/// [`gordon_across`]'s, [`PatchRefusal::SurfaceTurnsBack`] only for a surface that is not planar.
+pub fn gordon_across_or_flat(
+    us: &[PatchSide],
+    vs: &[PatchSide],
+    across: [[Option<AcrossFace<'_>>; 2]; 2],
+    cx: &mut Cx<'_>,
+) -> Result<Made<HeldGordonFaces>, PatchError> {
+    let mut budget = cx.budget();
+    let made = gordon_across_within(us, vs, across, Turned::FlatKept, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     made
 }
@@ -580,6 +648,7 @@ fn gordon_across_within(
     us: &[PatchSide],
     vs: &[PatchSide],
     across: [[Option<AcrossFace<'_>>; 2]; 2],
+    turned: Turned,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<HeldGordonFaces>, PatchError> {
@@ -621,7 +690,7 @@ fn gordon_across_within(
     let (net, accuracy) = network_of(us, vs, [1, 1], *doc, budget, stop)?;
     // Each face goes with its curve to the end the curve is placed at.
     let across = placed_across(&net, across)?;
-    let (made, fit) = held_face(&net, accuracy, across, held, cx, budget, stop)
+    let (made, fit) = held_face(&net, accuracy, across, held, turned, cx, budget, stop)
         .map_err(|e| as_numbered(e, &net.order))?;
     Ok(Made {
         body: made.body,
@@ -732,6 +801,7 @@ fn as_numbered(e: PatchError, order: &[Vec<usize>; 2]) -> PatchError {
             | PatchRefusal::Neighbours { .. }
             | PatchRefusal::Neighbour(_)
             | PatchRefusal::StrengthOutOfRange { .. }
+            | PatchRefusal::SurfaceTurnsBack { .. }
             | PatchRefusal::PastTolerance { .. }
             | PatchRefusal::Domain(_)
             | PatchRefusal::CornerDerivative { .. }
@@ -810,6 +880,7 @@ fn held_face(
     accuracy: Accuracy,
     across: [[Option<AcrossFace<'_>>; 2]; 2],
     held: bool,
+    turned: Turned,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -842,7 +913,15 @@ fn held_face(
         size: net.size()?,
         zone: cx.doc.resolution().zone().mm(),
     };
-    surface_face(net, accuracy, held.then_some(&holds), cx, budget, stop)
+    surface_face(
+        net,
+        accuracy,
+        held.then_some(&holds),
+        turned,
+        cx,
+        budget,
+        stop,
+    )
 }
 
 /// What a held network holds: the faces beside the first and last curve of each family
@@ -864,7 +943,7 @@ impl Holds<'_> {
             .and_then(|f| f.get(e))
             .copied()
             .flatten()
-            .map_or(1.0, |a| a.strength)
+            .map_or(1.0, |a| a.factor())
     }
 
     /// Family `family`'s held curve at end `e`: `Some(true)` held to G2, `Some(false)` to
@@ -893,7 +972,7 @@ impl Holds<'_> {
     fn at_one(&self) -> Self {
         let mut across = self.across;
         for a in across.iter_mut().flatten().flatten() {
-            a.strength = 1.0;
+            a.strength = Some(1.0);
         }
         Self {
             across,
@@ -991,7 +1070,7 @@ fn places(
             .and_then(|x| x.get(e))
             .copied()
             .flatten()
-            .map_or(1.0, |a| a.strength)
+            .map_or(1.0, |a| a.factor())
     };
     Ok([
         places_of(&net.vs, &net.v_at, [strength(0, 0), strength(0, 1)])?,
@@ -1036,6 +1115,7 @@ fn surface_face(
     net: &Network,
     accuracy: Accuracy,
     holds: Option<&Holds<'_>>,
+    turned: Turned,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1056,6 +1136,8 @@ fn surface_face(
             check_folds(&surface, &checks, &mut at_one, FOLD_EXTRA_CELLS, stop)?;
         }
     }
+    let zone = cx.doc.resolution().zone().mm();
+    runs_on(&surface, turned, zone, budget, stop)?;
     let [u_order, v_order] = &net.order;
     let vs_bounds = bounds.get(m..).ok_or(defect("the v-curves' bounds"))?;
     let vs_bounds = as_given(vs_bounds, v_order);
@@ -1070,6 +1152,29 @@ fn surface_face(
         },
         fit,
     ))
+}
+
+/// Refuses a surface that turns back on itself ([`surface_turns_back`]): it runs through every curve and
+/// is no sheet a part can have. A flat one is not asked where the caller unfolds it
+/// ([`Turned::FlatKept`]).
+fn runs_on(
+    surface: &NurbsSurface<3>,
+    turned: Turned,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
+    if turned == Turned::FlatKept {
+        // its weights, its points twice and its thickness over them, and its knots' ends
+        pace::pay(budget, stop, 4 * surface.points().points().len())?;
+        if surface.is_planar(zone) {
+            return Ok(());
+        }
+    }
+    match surface_turns_back(surface, budget, stop)? {
+        Some(uv) => Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv })),
+        None => Ok(()),
+    }
 }
 
 /// The network's surface, exact where the crossings allow and no strength is other than 1
@@ -1272,6 +1377,7 @@ pub(super) fn loft_strands(
         })
         .collect::<Result<_, PatchError>>()?;
     run_by_length(&mut strands, Across::Lines, zone, budget, stop)?;
+    joints_met(&mut strands, budget, stop)?;
     let shares: Vec<f64> = (0..=LOFT_SAMPLES)
         .map(|i| i as f64 / LOFT_SAMPLES as f64)
         .collect();
@@ -1503,6 +1609,28 @@ fn run_by_length(
     Ok(())
 }
 
+/// [`scx_nurbs::one_knot_for_one_place`] on curves that run by their length, for [`BREAK_GAP`] as a
+/// share of the curve: a share is a length over the whole length, each with the rounding of the
+/// coordinates it is summed from (a few `1e-15` of an edge 147 long, 200 from the origin). That is
+/// 1e-10 on a curve 100 long, so two joints drawn apart stay two.
+///
+/// Only the form that is blended changes. A curve that runs by its length moves by no more than its
+/// knot, as a share of its length: 1e-7 on a curve 1e5 long, and that for each curve after the first
+/// in a chain. The sheet is proved against the curves as given, so its bounds hold the move.
+pub(super) fn one_knot_for_one_place(
+    family: &mut [&mut NurbsCurve<4>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
+    scx_nurbs::one_knot_for_one_place(family, BREAK_GAP, &mut |n| pace::pay(budget, stop, n))
+}
+
+/// [`one_knot_for_one_place`] on the forms of `family` that are blended.
+fn joints_met(family: &mut [Strand], budget: &mut Budget, stop: &Stop) -> Result<(), PatchError> {
+    let mut works: Vec<_> = family.iter_mut().map(|s| &mut s.work).collect();
+    one_knot_for_one_place(&mut works, budget, stop)
+}
+
 /// What a sheet through `strands` is certified to: the zone, half of it with one that is a refit.
 fn accuracy_of<'s>(
     strands: impl IntoIterator<Item = &'s Strand>,
@@ -1731,6 +1859,8 @@ fn network(
         run_by_length(&mut us, over_u, zone, budget, stop)?;
         run_by_length(&mut vs, over_v, zone, budget, stop)?;
     }
+    joints_met(&mut us, budget, stop)?;
+    joints_met(&mut vs, budget, stop)?;
     // A point has no positions along it to average: it takes the common ones.
     let u_at = if n == 1 {
         vec![lone_mean(&us)]
@@ -2355,7 +2485,7 @@ fn blend(
     let (m, n) = (us.len(), vs.len());
     let mut tols = [[None; 2]; 2];
     if round {
-        return Ok((blend_round(us, vs, grid, u_at, v_at)?, tols));
+        return Ok((blend_round(us, vs, grid, u_at, v_at, budget, stop)?, tols));
     }
     let (l1, l2, t, e) = if let Some(h) = holds {
         let (parts, held) = held_parts(us, vs, grid, u_at, v_at, h, budget, stop)?;
@@ -2389,7 +2519,7 @@ fn blend(
     // L1 + L2 - T (+ E, the weighted residuals held both ways), in one space.
     let mut parts = vec![l1, l2, t];
     parts.extend(e);
-    let surface = summed(&parts)?;
+    let surface = summed(parts, budget, stop)?;
     Ok((surface, tols))
 }
 
@@ -2401,6 +2531,8 @@ fn blend_round(
     grid: &[H],
     u_at: &[f64],
     v_at: &[f64],
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<NurbsSurface<3>, PatchError> {
     let (m, n) = (us.len(), vs.len());
     let q = CROSS_DEGREE.min(m - 1);
@@ -2436,7 +2568,7 @@ fn blend_round(
     }
     let surface = match parts.as_slice() {
         [one] => skin_surface(one)?,
-        _ => summed(&parts)?,
+        _ => summed(parts, budget, stop)?,
     };
     let net = surface.points();
     let (nu, nv) = (net.nrows(), net.ncols());
@@ -2497,10 +2629,77 @@ fn skin_round(points: &[H], along: &KnotVector, at: &[f64]) -> Result<NurbsSurfa
     NurbsSurface::new(knots, along.clone(), net, None).map_err(PatchError::Surface)
 }
 
+/// `parts` with the inner knots along `axis` that lie within [`KNOT_ROUNDING`] of one another
+/// made the least of them. One part's own knots stay apart: a part that would lose one keeps all
+/// of its knots.
+///
+/// The parts' knots are the curves' own and means of the common parameters, so one knot can come
+/// a rounding apart from two parts. United as two, they leave a span no wider than that rounding,
+/// whose normals mean nothing.
+///
+/// Paid before it is done: the knots read, and the points of a part whose knots move.
+fn knots_met(
+    parts: Vec<NurbsSurface<4>>,
+    axis: ParamAxis,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<NurbsSurface<4>>, PatchError> {
+    let count = parts.iter().map(|s| s.knots(axis).len()).sum();
+    pace::pay(budget, stop, count)?;
+    let mut all: Vec<f64> = parts
+        .iter()
+        .flat_map(|s| s.knot_vector(axis).interior_breakpoints().map(|(k, _)| k))
+        .collect();
+    all.sort_by(f64::total_cmp);
+    all.dedup();
+    let mut firsts: Vec<f64> = Vec::new();
+    for x in all {
+        if firsts.last().is_none_or(|f| x - f > KNOT_ROUNDING) {
+            firsts.push(x);
+        }
+    }
+    let met = |k: f64| {
+        let first = firsts.partition_point(|f| *f <= k).checked_sub(1);
+        match first.and_then(|i| firsts.get(i)) {
+            Some(&f) if k < 1.0 && k - f <= KNOT_ROUNDING => f,
+            _ => k,
+        }
+    };
+    parts
+        .into_iter()
+        .map(|s| {
+            let own = s.knot_vector(axis);
+            let knots: Vec<f64> = own.knots().iter().map(|&k| met(k)).collect();
+            let kept = own
+                .knots()
+                .windows(2)
+                .zip(knots.windows(2))
+                .all(|(a, b)| matches!((a, b), ([a, c], [b, d]) if a == c || b < d));
+            if !kept || knots == own.knots() {
+                return Ok(s);
+            }
+            pace::pay(budget, stop, s.points().points().len())?;
+            let knots = KnotVector::new(own.degree(), knots).map_err(PatchError::Compatible)?;
+            let (u, v) = match axis {
+                ParamAxis::U => (knots, s.knot_vector(ParamAxis::V).clone()),
+                ParamAxis::V => (s.knot_vector(ParamAxis::U).clone(), knots),
+            };
+            NurbsSurface::new(u, v, s.points().clone(), s.weights().cloned())
+                .map_err(PatchError::Surface)
+        })
+        .collect()
+}
+
 /// `parts[0] + parts[1] - parts[2] + parts[3..]`, homogeneous and polynomial, made compatible
 /// both ways: the rational surface of their sum.
-fn summed(parts: &[NurbsSurface<4>]) -> Result<NurbsSurface<3>, PatchError> {
-    let all = CompatibleSurfaces::from_surfaces(ParamAxis::U, parts)
+fn summed(
+    parts: Vec<NurbsSurface<4>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<NurbsSurface<3>, PatchError> {
+    let parts = knots_met(parts, ParamAxis::U, budget, stop)?;
+    let parts = knots_met(parts, ParamAxis::V, budget, stop)?;
+    let all = CompatibleSurfaces::from_surfaces(ParamAxis::U, &parts)
         .map_err(PatchError::Surface)?
         .into_surfaces();
     let all = CompatibleSurfaces::from_surfaces(ParamAxis::V, &all)
@@ -3034,23 +3233,13 @@ impl Network {
     /// The network's size: the diagonal of the box of its curves' points at 17 samples each
     /// (the pin's `size`, which `CURVATURE_TOL` is a share of for flat faces).
     fn size(&self) -> Result<f64, PatchError> {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
+        let mut hull = Hull3d::EMPTY;
         for s in self.us.iter().chain(&self.vs) {
             for i in 0..=SIZE_SAMPLES {
-                let p = s.point(i as f64 / SIZE_SAMPLES as f64)?.to_array();
-                for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(p) {
-                    *l = l.min(x);
-                    *h = h.max(x);
-                }
+                hull.add(s.point(i as f64 / SIZE_SAMPLES as f64)?);
             }
         }
-        Ok(lo
-            .iter()
-            .zip(&hi)
-            .map(|(l, h)| (h - l) * (h - l))
-            .sum::<f64>()
-            .sqrt())
+        Ok(hull.finish().map_or(f64::INFINITY, |b| b.size().length()))
     }
 
     /// Each curve's bound on the exact surface, between its crossings: u-curves first.
@@ -3690,8 +3879,11 @@ fn refitted_round(placed: &Placed<'_>, sites: &[f64]) -> Result<NurbsCurve<4>, P
 mod tests {
     use scx_num::budget::{Budget, Stop};
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-    use super::{crossings, samples};
+    use super::{
+        BREAK_GAP, KNOT_ROUNDING, PatchError, Strand, crossings, joints_met, samples, summed,
+    };
 
     /// The Bezier curve of `points`.
     fn bezier(points: &[[f64; 3]]) -> NurbsCurve<3> {
@@ -3699,6 +3891,124 @@ mod tests {
         let mut knots = vec![0.0; p + 1];
         knots.extend(vec![1.0; p + 1]);
         NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points.to_vec(), None).unwrap()
+    }
+
+    /// A cubic on `[0, 1]` with the inner `knots`, each held as often as it says.
+    fn held_at(knots: &[(f64, usize)]) -> Strand {
+        let mut all = vec![0.0; 4];
+        for &(t, held) in knots {
+            all.extend(core::iter::repeat_n(t, held));
+        }
+        all.extend([1.0; 4]);
+        let kv = KnotVector::new(3, all).unwrap();
+        let n = kv.point_count();
+        let at = |i: usize| i as f64 / (n - 1) as f64;
+        let points = (0..n).map(|i| [at(i), at(i) * at(i), 0.0]).collect();
+        let rail = NurbsCurve::new(kv, points, None).unwrap();
+        Strand {
+            work: super::homogeneous(&rail).unwrap(),
+            rail,
+            own: vec![0.0, 1.0],
+            point: false,
+            given: None,
+        }
+    }
+
+    /// The inner knots of each of `family` once they are one where they are one place.
+    fn joined(family: &[&[(f64, usize)]]) -> Vec<Vec<(f64, usize)>> {
+        let mut strands: Vec<Strand> = family.iter().map(|k| held_at(k)).collect();
+        joints_met(&mut strands, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        for (s, given) in strands.iter().zip(family) {
+            let rail: Vec<_> = s.rail.knot_vector().breakpoints().collect();
+            assert_eq!(&rail[1..rail.len() - 1], *given, "the curve as given");
+            assert_eq!(s.work.points().len(), s.rail.points().len());
+        }
+        let inner = |s: &Strand| {
+            let all: Vec<_> = s.work.knot_vector().breakpoints().collect();
+            all[1..all.len() - 1].to_vec()
+        };
+        strands.iter().map(inner).collect()
+    }
+
+    #[test]
+    fn knots_a_rounding_apart_are_one_whatever_the_order_of_the_curves() {
+        let (a, g) = (0.375, 0.8 * BREAK_GAP);
+        // a chain: the first and the last lie further apart than a rounding
+        let chain = [a, a + g, a + 2.0 * g];
+        let held_of = |i: usize| if i == 1 { 3 } else { 1 };
+        for o in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let knots = o.map(|i| [(chain[i], 2), (0.75, 1)]);
+            let got = joined(&[&knots[0], &knots[1], &knots[2]]);
+            assert_eq!(got, vec![vec![(a, 2), (0.75, 1)]; 3], "{o:?}");
+            // the one held most often stays
+            let held = o.map(|i| [(chain[i], held_of(i))]);
+            let got = joined(&[&held[0], &held[1], &held[2]]);
+            let want = o.map(|i| vec![(chain[1], held_of(i))]);
+            assert_eq!(got, want, "{o:?}");
+        }
+    }
+
+    #[test]
+    fn knots_further_apart_or_of_one_curve_stay_as_they_are() {
+        let a = 0.375;
+        for (one, other) in [
+            (vec![(a, 2)], vec![(a + 1.1 * BREAK_GAP, 2)]),
+            // 1e-8 on a curve 100 long
+            (vec![(a, 2)], vec![(a + 1e-10, 2)]),
+            // a short piece of one curve, a knot of the other between its ends
+            (
+                vec![(a, 1), (a + BREAK_GAP, 1)],
+                vec![(a + 0.5 * BREAK_GAP, 1)],
+            ),
+            // a piece so short that a rounding is much of it
+            (
+                vec![(a, 1), (a + 3.0 * BREAK_GAP, 1)],
+                vec![(a - 0.9 * BREAK_GAP, 2)],
+            ),
+        ] {
+            let want = vec![one.clone(), other.clone()];
+            assert_eq!(joined(&[&one, &other]), want);
+            let want = vec![other.clone(), one.clone()];
+            assert_eq!(joined(&[&other, &one]), want);
+        }
+    }
+
+    #[test]
+    fn making_knots_one_is_paid_for_and_stopped() {
+        let cost = |n: usize| {
+            let at = |off: f64| -> Vec<_> {
+                let t = |i: usize| (i as f64 / n as f64 + off, 2);
+                (1..n).map(t).collect()
+            };
+            let (a, b) = (at(0.0), at(3e-15));
+            let family = || vec![held_at(&a), held_at(&b)];
+            let go = Stop::new();
+            let mut budget = Budget::unlimited();
+            joints_met(&mut family(), &mut budget, &go).unwrap();
+            let cost = budget.used();
+            let on =
+                |grant: u64, stop: &Stop| joints_met(&mut family(), &mut Budget::new(grant), stop);
+            assert!(on(cost, &go).is_ok());
+            for less in [cost - 1, cost / 2, 0] {
+                assert!(
+                    matches!(on(less, &go), Err(PatchError::Exhausted(_))),
+                    "{less} of {cost}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            assert!(matches!(on(u64::MAX, &stop), Err(PatchError::Stopped)));
+            cost
+        };
+        let (one, four) = (cost(100), cost(400));
+        assert!(3 * one < four && four < 5 * one, "{one}, {four}");
     }
 
     #[test]
@@ -3735,6 +4045,98 @@ mod tests {
         let b = bezier(&[[0.5, 0.0, 0.0], [1.5, 0.0, 0.0]]);
         let got = crossings(&a, &b, 1e-6, &mut Budget::unlimited(), &Stop::new()).unwrap();
         assert!(got.is_none());
+    }
+
+    /// A flat cubic by line patch whose cubic way has the inner `knots`.
+    fn part(knots: &[f64]) -> NurbsSurface<4> {
+        let ku = [&[0.0; 4], knots, &[1.0; 4]].concat();
+        let ku = KnotVector::new(3, ku).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let n = ku.point_count();
+        let points = ku
+            .knots()
+            .windows(3)
+            .skip(1)
+            .take(n)
+            .flat_map(|w| {
+                let x = w.iter().sum::<f64>() / 3.0;
+                [[x, 0.0, 0.0, 1.0], [x, 1.0, 0.0, 1.0]]
+            })
+            .collect();
+        NurbsSurface::new(ku, kv, Net::new(n, 2, points).unwrap(), None).unwrap()
+    }
+
+    /// The inner knots of the sum of `parts` and how often each is there.
+    fn inner(parts: &[NurbsSurface<4>]) -> Vec<(f64, usize)> {
+        let s = summed(parts.to_vec(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+        s.knot_vector(ParamAxis::U).interior_breakpoints().collect()
+    }
+
+    /// One knot that comes a rounding apart from two parts is one, as often as the part that has
+    /// it most often has it.
+    #[test]
+    fn a_knot_a_rounding_apart_in_two_parts_is_one() {
+        let half = 0.5_f64;
+        let parts = [
+            part(&[half.next_up()]),
+            part(&[half, half]),
+            part(&[half.next_down()]),
+        ];
+        assert_eq!(inner(&parts), [(half.next_down(), 2)]);
+    }
+
+    /// The knots of the parts and the points of a part that moves are paid before they are read:
+    /// every smaller grant is exhausted, and a stop is a stop.
+    #[test]
+    fn the_sum_pays_for_the_knots_it_reads() {
+        let half = 0.5_f64;
+        let parts = vec![part(&[half]), part(&[half.next_up()]), part(&[])];
+        let mut free = Budget::unlimited();
+        summed(parts.clone(), &mut free, &Stop::new()).unwrap();
+        let cost = free.used();
+        assert!(cost > 0);
+        let on = |grant| summed(parts.clone(), &mut Budget::new(grant), &Stop::new());
+        on(cost).unwrap();
+        for grant in 0..cost {
+            assert!(
+                matches!(on(grant), Err(PatchError::Exhausted(_))),
+                "{grant}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let said = summed(parts.clone(), &mut Budget::unlimited(), &stop);
+        assert!(matches!(said, Err(PatchError::Stopped)));
+    }
+
+    /// The same both ways, from either order of the parts, and never at the cost of an end knot:
+    /// a knot a rounding inside an end stays where it is.
+    #[test]
+    fn knots_meet_both_ways_and_ends_stay() {
+        let half = 0.5_f64;
+        let parts = [part(&[half]), part(&[half.next_up()]), part(&[])];
+        let across: Vec<_> = parts.iter().map(NurbsSurface::swapped).collect();
+        let s = summed(across, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let knots: Vec<_> = s.knot_vector(ParamAxis::V).interior_breakpoints().collect();
+        assert_eq!(knots, [(half, 1)]);
+        let [a, b, c] = parts;
+        assert_eq!(inner(&[c, b, a]), [(half, 1)]);
+        let (first, last) = (f64::EPSILON, 1.0_f64.next_down());
+        let ends = [part(&[first]), part(&[last]), part(&[])];
+        assert_eq!(inner(&ends), [(first, 1), (last, 1)]);
+    }
+
+    /// Two knots of one part stay two however close, and so do knots of two parts that are close
+    /// but further apart than roundings.
+    #[test]
+    fn close_knots_that_are_two_stay_two() {
+        let half = 0.5_f64;
+        let own = part(&[half, half.next_up()]);
+        let line = part(&[]);
+        assert_eq!(inner(&[own, line.clone(), line.clone()]).len(), 2);
+        let near = half + 4.0 * KNOT_ROUNDING;
+        let parts = [part(&[half]), part(&[near]), line];
+        assert_eq!(inner(&parts), [(half, 1), (near, 1)]);
     }
 
     #[test]

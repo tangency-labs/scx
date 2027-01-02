@@ -465,6 +465,52 @@ fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId], apart: &BTr
 /// and whether it runs against `b`'s.
 type Shared = BTreeMap<(EdgeId, usize), (EdgeId, bool)>;
 
+/// A bound on how far any place of either piece stands from the other piece, within `reach`, by a proof each
+/// way ([`near_one_way`]). One way alone says nothing of the rest of the longer piece: a short edge that
+/// closes a rim is near the whole rim. `None` where either is not proved.
+fn all_near(
+    one: (&Curve, Extent1d),
+    other: (&Curve, Extent1d),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, CurveError> {
+    let Some(there) = near_one_way(one, other, reach, budget, stop)? else {
+        return Ok(None);
+    };
+    let back = near_one_way(other, one, reach, budget, stop)?;
+    Ok(back.map(|back| there.max(back)))
+}
+
+/// A bound on how far any place of the piece `other` stands from the piece `keep`, within `reach`: with a
+/// NURBS curve in the pair by the certified nearness proof, else in closed form ([`near`]). A closed form
+/// reads a NURBS piece by its hull off the chord, too wide for a piece a small part of its span long.
+/// It says nothing of how far `keep` goes from `other`. `None` where it is not proved.
+fn near_one_way(
+    keep: (&Curve, Extent1d),
+    other: (&Curve, Extent1d),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, CurveError> {
+    let ((kc, kt), (oc, ot)) = (keep, other);
+    if matches!(kc, Curve::Nurbs(_)) || matches!(oc, Curve::Nurbs(_)) {
+        let proved = oc.proved_near(&ot, kc, &kt, reach, &[], budget, stop)?;
+        return Ok(proved.then_some(reach));
+    }
+    near(kc, kt, oc, ot, reach, &[], reach, budget, stop)
+}
+
+/// A piece of `a` between the places of another that a piece of `b` runs along ([`Build::twin_pieces`]).
+struct Twin {
+    /// The piece: its edge and index.
+    of: (EdgeId, usize),
+    /// The draft edges of the others between its two places, and where each starts.
+    others: Vec<(EdgeId, VertexId)>,
+    /// Where the piece starts.
+    from: VertexId,
+}
+
 /// A traced cycle: its loop as written alone, whether it runs counter-clockwise in uv
 /// (proved), and it alone as a face (for its point test). A hole that nothing reached
 /// ([`kept_holes`]) is its record as the operand has it.
@@ -587,12 +633,13 @@ pub(crate) fn imprint(
     b.dangling = dangling;
     b.opened.clone_from(&ff.opened);
     b.crossed.clone_from(&ff.crossed);
+    b.helped.clone_from(&ff.helped);
     b.far_faces = far_faces(ff, doc.resolution().approx(), budget, stop)?;
     b.walls = Some(&ff.crossings);
     b.at.reserve(found.points.len());
     b.vertices(found, budget, stop)?;
     b.split(found)?;
-    b.sections(ff)?;
+    b.sections(ff, budget, stop)?;
     b.lying(ff)?;
     // Each new edge's curve end standing off its vertex past the two reaches is held by the
     // vertex, widened (PF3406; the edge keeps its record), before a section is matched
@@ -895,6 +942,8 @@ struct Build<'a> {
     made: Vec<EdgeId>,
     /// The vertices [`Self::reach`] widened, with their records ([`Imprint::reached`]).
     reached: Vec<(VertexId, f64)>,
+    /// The faces two edges that run along each other were given places in ([`FaceFace::helped`]).
+    helped: BTreeSet<(Side, FaceId)>,
     /// The corner slivers [`Self::fold_spurs`] took out ([`Imprint::spurs`]).
     spurs: Vec<([VertexId; 2], f64, f64)>,
     pieces: BTreeMap<(Side, FaceId), Vec<FaceId>>,
@@ -945,6 +994,7 @@ impl<'a> Build<'a> {
             sections: Vec::new(),
             lying: Vec::new(),
             folded: Vec::new(),
+            helped: BTreeSet::new(),
             made: Vec::new(),
             reached: Vec::new(),
             spurs: Vec::new(),
@@ -1922,10 +1972,18 @@ impl Build<'_> {
 
     /// The sections as new edges, from both faces; and, before them, the operand edges'
     /// pieces in the draft, `b`'s sharing `a`'s along each lying piece `along` an edge.
-    fn sections(&mut self, ff: &FaceFace) -> Result<(), BooleanError> {
+    fn sections(
+        &mut self,
+        ff: &FaceFace,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
         self.write_edges(Side::A, &BTreeMap::new())?;
         let shared = self.shared(ff)?;
+        self.twin_pieces(&shared, budget, stop)?;
+        self.corner_twins(Side::A, budget, stop)?;
         self.write_edges(Side::B, &shared)?;
+        self.corner_twins(Side::B, budget, stop)?;
         let one = Side::B.operand();
         for s in &ff.sections {
             let [fa, fb] = s.faces;
@@ -2276,6 +2334,193 @@ impl Build<'_> {
             out.entry(key).or_insert((onto, reversed));
         }
         Ok(out)
+    }
+
+    /// Makes one edge of two pieces of `a` that join the same two places, where a piece of `b` runs along
+    /// the one and the other is proved nearer than the resolution to that one all along
+    /// ([`all_near`], `PF13477`). Two root edges of a crossed thread meet in the plane of the rod's end; the first
+    /// groove's flank and root meet that plane in curves which leave the root edge at a corner 0.06
+    /// wide, so over the first `5e-5` all three run along the other groove's root edge. Kept apart, the
+    /// flank has two edges between the same two places, `1e-6` from each other, and the walk round it
+    /// can't tell which comes first (`Defect(Trace)`). As one, the loop runs out along it and back, and
+    /// the corner goes ([`Self::fold_spurs`]). What is not proved is left as it is.
+    // perf: where a piece of `b` runs along one of `a`, one pass over `a`'s pieces, and a nearness proof
+    // for each other piece between the same two places.
+    fn twin_pieces(
+        &mut self,
+        shared: &Shared,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        if shared.is_empty() || self.helped.is_empty() {
+            return Ok(());
+        }
+        let mut walk = crate::passing_edge::Walk::default();
+        walk.on(2 * shared.len(), budget, stop)?;
+        // the pieces a piece of `b` is written on, which stay, by the places they join
+        let stands: BTreeSet<EdgeId> = shared.values().map(|&(e, _)| e).collect();
+        let mut between: BTreeMap<[VertexId; 2], Vec<(EdgeId, VertexId)>> = BTreeMap::new();
+        for &e in &stands {
+            let Some([from, to]) = self.geometry(e).map(|g| g.ends) else {
+                continue;
+            };
+            if from != to {
+                let pair = [from.min(to), from.max(to)];
+                between.entry(pair).or_default().push((e, from));
+            }
+        }
+        let mut twins = Vec::new();
+        for (&(side, edge), pieces) in &self.edges {
+            walk.on(1, budget, stop)?;
+            if side != Side::A || !self.beside_helped(side, edge) {
+                continue;
+            }
+            walk.on(pieces.len(), budget, stop)?;
+            for (k, p) in pieces.iter().enumerate() {
+                let [from, to] = p.ends;
+                if let Some(others) = between.get(&[from.min(to), from.max(to)])
+                    && p.t.is_some()
+                    && !stands.contains(&p.edge)
+                {
+                    walk.on(others.len(), budget, stop)?;
+                    twins.push(Twin {
+                        of: (edge, k),
+                        others: others.clone(),
+                        from,
+                    });
+                }
+            }
+        }
+        for t in twins {
+            let mut found = Vec::new();
+            for &(keep, start) in &t.others {
+                stop.check()?;
+                budget.charge(1)?;
+                if let Some(held) = self.twin_of((Side::A, t.of), keep, budget, stop)? {
+                    found.push((keep, start, held));
+                }
+            }
+            // near two of them, it is neither's alone
+            let [(keep, start, held)] = found[..] else {
+                continue;
+            };
+            record_gap(&mut self.draft, keep, held)?;
+            self.draft
+                .coincident(Side::A.operand(), t.of.0, keep)
+                .map_err(draft_defect)?;
+            if let Some(q) =
+                (self.edges.get_mut(&(Side::A, t.of.0))).and_then(|v| v.get_mut(t.of.1))
+            {
+                q.edge = keep;
+                q.reversed = t.from != start;
+                q.shared = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes one edge of the first pieces of two of `side`'s edges that leave a corner and are cut at the
+    /// same next place, where the two are proved nearer than the resolution all along (`PF13477`). The
+    /// crest edge of a thread's groove and its flank's curve in the rod's end leave their corner at a slant,
+    /// and the other groove's flank crosses both within `2.4e-5` of it. The flank between the two would
+    /// have a corner no walk orders; as one edge it goes ([`Self::fold_spurs`]). Exactly the resolution
+    /// stays, and so do three that join the same two places.
+    // perf: one look at each cut edge, and a nearness proof for each two of its end pieces that join the same
+    // two places.
+    fn corner_twins(
+        &mut self,
+        side: Side,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        if self.helped.is_empty() {
+            return Ok(());
+        }
+        let mut walk = crate::passing_edge::Walk::default();
+        let mut between: BTreeMap<[VertexId; 2], Vec<(EdgeId, usize)>> = BTreeMap::new();
+        for (&(of, edge), pieces) in &self.edges {
+            walk.on(1, budget, stop)?;
+            if of != side || pieces.len() < 2 || !self.beside_helped(side, edge) {
+                continue;
+            }
+            for k in [0, pieces.len() - 1] {
+                if let Some(p) = pieces.get(k).filter(|p| p.t.is_some() && !p.shared) {
+                    let [from, to] = p.ends;
+                    if from != to {
+                        let pair = [from.min(to), from.max(to)];
+                        between.entry(pair).or_default().push((edge, k));
+                    }
+                }
+            }
+        }
+        for two in between.into_values() {
+            walk.on(1, budget, stop)?;
+            let [one, other] = two[..] else { continue };
+            let (Some(p), Some(q)) = (self.piece(side, one), self.piece(side, other)) else {
+                continue;
+            };
+            if one.0 == other.0 || p.edge == q.edge {
+                continue;
+            }
+            stop.check()?;
+            budget.charge(1)?;
+            let Some(held) = self.twin_of((side, other), p.edge, budget, stop)? else {
+                continue;
+            };
+            record_gap(&mut self.draft, p.edge, held)?;
+            self.draft
+                .coincident(side.operand(), other.0, p.edge)
+                .map_err(draft_defect)?;
+            // how the kept one runs against its own draft edge, and the other against it
+            let reversed = p.reversed != (p.ends[0] != q.ends[0]);
+            if let Some(q) = (self.edges.get_mut(&(side, other.0))).and_then(|v| v.get_mut(other.1))
+            {
+                q.edge = p.edge;
+                q.reversed = reversed;
+                q.shared = true;
+            }
+            if let Some(p) = (self.edges.get_mut(&(side, one.0))).and_then(|v| v.get_mut(one.1)) {
+                p.shared = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether an edge of `side` bounds a face that [`FaceFace::helped`] names.
+    fn beside_helped(&self, side: Side, edge: EdgeId) -> bool {
+        let e = self.ops.of(side).edge(edge);
+        e.is_some_and(|e| e.fins().any(|f| self.helped.contains(&(side, f.face))))
+    }
+
+    /// A bound on how far the piece `of` of a side stands from the draft edge `keep`, below the resolution:
+    /// exactly that stays. `None` where it is not proved ([`all_near`]).
+    fn twin_of(
+        &self,
+        (side, of): (Side, (EdgeId, usize)),
+        keep: EdgeId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, BooleanError> {
+        let other = self.piece(side, of).and_then(|p| self.geometry(p.edge));
+        let (Some(keep), Some(other)) = (self.geometry(keep), other) else {
+            return Ok(None);
+        };
+        let (
+            EdgeShape::Curve {
+                curve: kc,
+                interval: kt,
+            },
+            EdgeShape::Curve {
+                curve: oc,
+                interval: ot,
+            },
+        ) = (&keep.shape, &other.shape)
+        else {
+            return Ok(None);
+        };
+        let under = self.doc.resolution().zone().mm().next_down();
+        all_near((kc, *kt), (oc, *ot), under, budget, stop)
+            .map_err(|e| crate::faceface::curve_failed(e, of.0, side))
     }
 
     /// Ends `edge` at its curve's parameter `at`, where the writer found it passing a pole of the
@@ -3209,26 +3454,53 @@ impl Build<'_> {
     /// side stands 4.7e-6 off the base there. Kept, the walk round the face takes the spur
     /// for a lens and the other half-edge twice (`Defect(Trace)`). Under the resolution it
     /// is gone (Brett 12-12): both uses leave the loop, and the sliver is recorded removed
-    /// with a warning ([`Imprint::spurs`]). Read only for two straight pieces, whose
-    /// distance apart is linear along each, so the widest is at an end: the sliver's width
+    /// with a warning ([`Imprint::spurs`]). For two straight pieces, whose
+    /// distance apart is linear along each, the widest is at an end: the sliver's width
     /// is the most an end of one stands off the other's line, its area at most the longer
-    /// piece's length times that width. A pair as wide as the resolution or wider is left
-    /// as it is. Returns whether it took any out.
-    // perf: one pass over the loop's uses, and two line readings per pair folded.
-    fn fold_spurs(&mut self, side: Side, l: &mut Vec<(Piece, Sense, &EdgeUse)>) -> bool {
+    /// piece's length times that width. Any other two, in a face [`FaceFace::helped`] names, have to be proved nearer than the resolution
+    /// all along ([`all_near`], PF13477), and the area is bounded by a piece's length ([`Self::curved_sliver`]). A pair as wide as the
+    /// resolution or wider is left as it is. Returns whether it took any out.
+    // perf: one pass over the loop's uses for each pair folded and one more, and for a pair two line
+    // readings or a nearness proof.
+    fn fold_spurs(
+        &mut self,
+        (side, face): (Side, FaceId),
+        l: &mut Vec<(Piece, Sense, &EdgeUse)>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
         let zone = self.doc.resolution().zone().mm();
         let mut taken = false;
+        let curved = self.helped.contains(&(side, face));
+        let mut walk = crate::passing_edge::Walk::default();
         while l.len() >= 4 {
             let n = l.len();
-            let found = (0..n).find_map(|i| {
+            if curved {
+                walk.on(n, budget, stop)?;
+            }
+            let mut found = None;
+            for i in 0..n {
                 let j = (i + 1) % n;
-                let ((a, sa, ua), (b, sb, ub)) = (l.get(i)?, l.get(j)?);
+                let (Some((a, sa, ua)), Some((b, sb, ub))) = (l.get(i), l.get(j)) else {
+                    continue;
+                };
                 if a.edge != b.edge || sa == sb || ua.edge == ub.edge {
-                    return None;
+                    continue;
                 }
-                let (width, length) = self.sliver(side, (ua.edge, a.t?), (ub.edge, b.t?))?;
-                (width < zone).then_some((i, j, width, length))
-            });
+                let (Some(ta), Some(tb)) = (a.t, b.t) else {
+                    continue;
+                };
+                let (a, b) = ((ua.edge, ta), (ub.edge, tb));
+                let sliver = match self.sliver(side, a, b) {
+                    Some(s) => Some(s),
+                    None if curved => self.curved_sliver(side, a, b, zone, budget, stop)?,
+                    None => None,
+                };
+                if let Some((width, length)) = sliver.filter(|&(width, _)| width < zone) {
+                    found = Some((i, j, width, length));
+                    break;
+                }
+            }
             let Some((i, j, width, length)) = found else {
                 break;
             };
@@ -3245,7 +3517,41 @@ impl Build<'_> {
             self.spurs.push((ends, length * width, width));
             taken = true;
         }
-        taken
+        Ok(taken)
+    }
+
+    /// For two pieces of `side`'s edges that are not both lines: a bound on how far the one stands off
+    /// the other, below `zone`, and a length whose product with it bounds the sliver's area. All within a
+    /// width `w` of a plane curve `L` long has an area of `2 L w + pi w^2` at most, and a sliver whose sides
+    /// are that near each other lies in there, where the piece does not come back to within `2 w` of itself.
+    /// Its face is read as plane over it. `None` where the nearness
+    /// is not proved.
+    fn curved_sliver(
+        &self,
+        side: Side,
+        (ea, ta): (EdgeId, Extent1d),
+        (eb, tb): (EdgeId, Extent1d),
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(f64, f64)>, BooleanError> {
+        let (Some(a), Some(b)) = (self.curve_of(side, ea), self.curve_of(side, eb)) else {
+            return Ok(None);
+        };
+        stop.check()?;
+        budget.charge(1)?;
+        // exactly the resolution stays
+        let under = zone.next_down();
+        let failed = |e| crate::faceface::curve_failed(e, eb, side);
+        let Some(width) = all_near((a, ta), (b, tb), under, budget, stop).map_err(failed)? else {
+            return Ok(None);
+        };
+        let long = a
+            .length_up_to(ta, f64::MAX, zone, budget, stop)
+            .map_err(failed)?;
+        // the last factor is for the rounding
+        let bound = |l: f64| (2.0 * l + core::f64::consts::PI * width) * (1.0 + 8.0 * f64::EPSILON);
+        Ok(long.map(|long| (width, bound(long.upper))))
     }
 
     /// For two straight pieces of `side`'s edges (each an edge and its parameters over the
@@ -3417,7 +3723,7 @@ impl Build<'_> {
                 shared |= ps.iter().any(|(p, _)| p.shared);
                 out.extend(ps.into_iter().map(|(p, s)| (p, s, u)));
             }
-            changed |= self.fold_spurs(side, &mut out);
+            changed |= self.fold_spurs((side, f), &mut out, budget, stop)?;
             loops.push(out);
         }
         if cuts.is_empty() && !changed {

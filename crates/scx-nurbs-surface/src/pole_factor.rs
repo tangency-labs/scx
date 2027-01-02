@@ -519,7 +519,6 @@ enum Fan {
 impl PoleFactor {
     /// The pole on the side of `net` at the `high` or low end of `across`, if that side is one
     /// point and (by `fan`) smooth.
-    #[allow(clippy::too_many_lines)]
     fn at(
         net: &NurbsSurface<3>,
         across: ParamAxis,

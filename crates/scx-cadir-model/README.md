@@ -54,9 +54,11 @@ no geometry. `definition::faults` lists definitions whose ids or sizes do not ho
 else is for the program that builds bodies from the model; in scx that is
 [scx-cadir](https://github.com/tangency-labs/scx/tree/main/crates/scx-cadir).
 
-The model can hold more than scx reads. At 0.1.0 scx-cadir does not take surfaces with a definition,
-curves held by a net that is a line, a circle or an ellipse, or points multiplied by their weights:
-it refuses the faces and edges on them by name.
+The model can hold more than scx reads. scx-cadir takes a surface with a definition by its net, and
+a curve held by a net that is a line, a circle or an ellipse by that net, and says for each face and
+edge what it left out and why. Only a ball patch is read as what it states, a sphere, where its net is
+shown to lie on it. Up to 0.11.0 scx-cadir refused these faces and edges by name, and points
+multiplied by their weights with them.
 
 A line is `origin + t direction`, and the direction carries the speed. Do not normalise it alone:
 the parameters stated on the line would then name other points.

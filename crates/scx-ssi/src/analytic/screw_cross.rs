@@ -5,8 +5,8 @@
 //!
 //! The net is affine in the profile's `v` at each net parameter `t` ([`super::screw_plane`]):
 //! with the boundary rows `X_0(t)` and `X_1(t)` at `v_0` and `v_1` (homogeneous `X_h / w`,
-//! one weight `w`), a point is `X_0 + s (X_1 - X_0)` for `s` in `[0, 1]`. A cylinder of
-//! radius `R` on the axis `C + h z` holds the points whose part `P x = x - z (z . x)` across
+//! one weight `w`; read between the net's own edges, [`Ruled`]), a point is
+//! `X_0 + s (X_1 - X_0)` for `s` in `[0, 1]`. A cylinder of radius `R` on the axis `C + h z` holds the points whose part `P x = x - z (z . x)` across
 //! the axis is `R` long, so with `U = P (X_0h - C w)` and `V = P (X_1h - X_0h)`
 //!
 //! `w^2 (rho^2 - R^2) = G(t, s) = a s^2 + b s + c`, `a = V . V`, `b = 2 U . V`,
@@ -40,7 +40,8 @@
 //! row's, however near the other root lies (a curve brushing a row, as a trimmed face's box
 //! row does at the trim's extreme). That bound
 //! times the rows' greatest distance apart is how far the curve stands from the net's
-//! section, its `near`. A piece whose bound is over the goal (half the room the net's bound
+//! section, which is on the cylinder; the curve states the more of that and the net's own
+//! distance from the wall ([`IntersectionCurve::on_surfaces`]). A piece whose bound is over the goal (half the room the net's bound
 //! and the rounding leave under the tolerance) is halved and fitted again: refinement by a
 //! stated error bound, decided by the certificate, at most [`DEPTH`] halvings deep.
 //!
@@ -66,14 +67,14 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::bezier::{elevate, product_matrix, split};
+use scx_nurbs::bezier::{self, elevate, product_matrix};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Cylinder, Definition, Generator, Motion, Procedural, Surface};
 
 use super::coaxial::{Form, Revolution};
-use super::screw_plane::{Cutter, clip_curve};
+use super::screw_plane::{Cutter, Ruled, clip_curve};
 use super::section::Order;
-use super::{Contact, GivenPcurve, Intersection, IntersectionCurve};
+use super::{GivenPcurve, Intersection, IntersectionCurve};
 
 /// The degree of each piece's `s~(t)`.
 const FIT: usize = 4;
@@ -85,7 +86,9 @@ const DEPTH: u32 = 16;
 const PICKS: [fn(&[f64; 3]) -> f64; 3] = [|x| x[0], |x| x[1], |x| x[2]];
 
 /// One span of the rows over `[v_0, v_1]`: its parameters, the rows' homogeneous control
-/// points and weights, and `G`'s coefficients `a`, `b`, `c` (module docs) as quartics.
+/// points and weights, and `G`'s coefficients `a`, `b`, `c` (module docs) as quartics, with how far
+/// what they are worked out from lies, where the screw has carried it: `far` from the origin (the
+/// wall's own rows and the cylinder's axis point), `off` from the cylinder's axis.
 struct Span {
     t: [f64; 2],
     x0: [[f64; 3]; 3],
@@ -94,6 +97,8 @@ struct Span {
     a: Vec<f64>,
     b: Vec<f64>,
     c: Vec<f64>,
+    far: f64,
+    off: f64,
 }
 
 impl Span {
@@ -189,16 +194,25 @@ fn section(
     if !(v1 > v0 && u1 > u0) {
         return None;
     }
-    let rows = [m.path(origin).ok()?, m.path(origin + direction).ok()?];
-    let spans = spans_of(&rows, [v0, v1], (rev.axes.o, rev.axes.z), r)?;
-    // The rounding of the rows' points, and of `G` (squares of lengths as far as the reach).
-    let reach = [origin, origin + direction]
+    let line = Ruled::new(origin, direction, range);
+    let places = [line.place(v0), line.place(v1)];
+    let spans = spans_of(&line.rows(m)?, places, (rev.axes.o, rev.axes.z), r)?;
+    // The rounding of the rows' points, as far as the screw carries them over the part asked for,
+    // and of the wall's `v`, as large as the line is stated.
+    // How far the points themselves are off for an axis given by a point far away, a long lead or
+    // many turns is not in it: they are the net's own control points ([`Ruled`]), and
+    // `wall.bound()`, which each curve's stated distance holds too, covers it. Counted here as a
+    // plane's section counts it (`screw_plane`'s `cut`), times the turns, long screws would be refused.
+    let cutter_reach = rev.reach + rev.axes.o.to_vec().length();
+    let reach = spans
         .iter()
-        .map(|p| p.to_vec().length())
-        .fold(rev.reach + rev.axes.o.to_vec().length(), f64::max)
-        + (v0.abs().max(v1.abs()) * direction.length());
+        .filter(|s| s.t[1] > u0 && s.t[0] < u1)
+        .map(|s| s.far)
+        .fold(line.reach([v0, v1], cutter_reach), f64::max);
     let rounding = 64.0 * f64::EPSILON * reach;
-    let g_round = 64.0 * f64::EPSILON * (reach + r) * (reach + r);
+    // How far the wall's own rows and the cylinder lie, at least: what the rounding of `G` goes by
+    // ([`Ctx::g_round`]).
+    let whole = line.reach_between(places, cutter_reach) + r;
     let room = tol - wall.bound() - rounding;
     if !(room > 0.0) {
         return None;
@@ -211,7 +225,7 @@ fn section(
         cutter,
         tol,
         rounding,
-        g_round,
+        whole,
         goal: 0.5 * room,
         order,
     };
@@ -253,15 +267,16 @@ fn section(
     })
 }
 
-/// The rows' spans over `[v_0, v_1]` with `G`'s coefficients against the cylinder on the axis
-/// `(o, z)` of radius `r`; `None` where the rows do not split alike.
+/// The rows' spans between the places `[s0, s1]` ([`Ruled::place`]) with `G`'s coefficients
+/// against the cylinder on the axis `(o, z)` of radius `r`; `None` where the rows do not split
+/// alike.
 fn spans_of(
     rows: &[NurbsCurve<3>; 2],
-    [v0, v1]: [f64; 2],
+    [s0, s1]: [f64; 2],
     (o, z): (Point3, Vec3),
     r: f64,
 ) -> Option<Vec<Span>> {
-    let [so, sd] = rows.each_ref().map(scx_nurbs::bezier::bezier_spans);
+    let [so, sd] = rows.each_ref().map(bezier::bezier_spans);
     let (so, sd) = (so?, sd?);
     let knots: Vec<f64> = rows[0]
         .knot_vector()
@@ -280,13 +295,13 @@ fn spans_of(
             return None;
         }
         let pairs = [(a[0], b[0]), (a[1], b[1]), (a[2], b[2])];
-        let row = |v: f64| -> [[f64; 3]; 3] {
+        let row = |s: f64| -> [[f64; 3]; 3] {
             pairs.map(|(p, q)| {
                 let (p, q) = (Vec3::from_array(p.0), Vec3::from_array(q.0));
-                (p * (1.0 - v) + q * v).to_array()
+                (p * (1.0 - s) + q * s).to_array()
             })
         };
-        let (x0, x1) = (row(v0), row(v1));
+        let (x0, x1) = (row(s0), row(s1));
         let w = a.map(|p| p.1);
         let u: [Vec3; 3] = [(x0[0], w[0]), (x0[1], w[1]), (x0[2], w[2])]
             .map(|(x, wk)| across(Vec3::from_array(x) - o.to_vec() * wk));
@@ -308,6 +323,13 @@ fn spans_of(
         let qb: Vec<f64> = dot(&u, &d)?.iter().map(|x| 2.0 * x).collect();
         let uu = dot(&u, &u)?;
         let ww = mul(&w, &w)?;
+        let most = |x: [Vec3; 3]| {
+            x.iter()
+                .zip(&w)
+                .map(|(x, wk)| x.length() / wk)
+                .fold(0.0, f64::max)
+        };
+        let [pa, pb] = [&a, &b].map(|row| most(row.map(|p| Vec3::from_array(p.0))));
         let qc: Vec<f64> = uu.iter().zip(&ww).map(|(&x, &y)| x - r * r * y).collect();
         out.push(Span {
             t: [*knots.get(i)?, *knots.get(i + 1)?],
@@ -317,6 +339,8 @@ fn spans_of(
             a: qa,
             b: qb,
             c: qc,
+            far: pa.max(pb) + o.to_vec().length() + r,
+            off: most(u) + most(d) + r,
         });
     }
     Some(out)
@@ -325,13 +349,15 @@ fn spans_of(
 /// What the pieces of one pair share.
 struct Ctx<'a> {
     spans: &'a [Span],
+    /// The window along the line, in the wall's own parameter.
     v: [f64; 2],
     wall: &'a Procedural,
     cutter: Cutter<'a>,
     tol: f64,
     rounding: f64,
-    /// The rounding of a value of `G` (a square of lengths).
-    g_round: f64,
+    /// How far the line's own points lie along the wall, and the cylinder's: the least that
+    /// [`Ctx::g_round`] counts for the points' own rounding.
+    whole: f64,
     /// The most a curve may stand from the net's section (module docs).
     goal: f64,
     order: Order,
@@ -355,13 +381,24 @@ impl Ctx<'_> {
         Some((s, (t - s.t[0]) / (s.t[1] - s.t[0])))
     }
 
+    /// The rounding of a value of `G` over the span `s`: a product of two lengths from the cylinder's
+    /// axis, each off by the rounding of points as far from the origin as the wall's own rows. Both
+    /// are taken where the screw has carried the points, which for an axis far from the cylinder is
+    /// much farther than the line lies, and over the whole span: a coefficient of `G` near the
+    /// cylinder holds products of the span's far points too. The lengths from the axis are the
+    /// window's alone ([`Span`]): neither the cylinder's length nor the place of the pair counts.
+    fn g_round(&self, s: &Span) -> f64 {
+        64.0 * f64::EPSILON * self.whole.max(s.far) * s.off
+    }
+
     /// `G` on both rows at `t`, over `w^2` (`rho^2 - R^2` of each row's point); `None` where
     /// either is within the rounding of nought (a row on the cylinder).
     fn rows_at(&self, t: f64) -> Option<(f64, f64)> {
         let (s, x) = self.locate(t)?;
         let w2 = at(&s.w2()?, x);
         let (q0, q1) = (at(&s.q0(), x), at(&s.q1(), x));
-        (q0.abs() > self.g_round * w2 && q1.abs() > self.g_round * w2).then_some((q0 / w2, q1 / w2))
+        let round = self.g_round(s) * w2;
+        (q0.abs() > round && q1.abs() > round).then_some((q0 / w2, q1 / w2))
     }
 
     /// Whether every patch point has `sign (rho^2 - R^2) > k`, by the coefficients of
@@ -371,10 +408,11 @@ impl Ctx<'_> {
             let Some(w2) = s.w2() else {
                 return false;
             };
+            let round = self.g_round(s);
             [s.q0(), s.middle(), s.q1()].iter().all(|g| {
                 g.iter()
                     .zip(&w2)
-                    .all(|(&g, &w)| sign * g - (k + self.g_round) * w > 0.0)
+                    .all(|(&g, &w)| sign * g - (k + round) * w > 0.0)
             })
         })
     }
@@ -436,7 +474,7 @@ impl Ctx<'_> {
             return Some(false);
         };
         let w = part(&s.w, x)?;
-        for rows in [part3(&s.x0, x)?, part3(&s.x1, x)?] {
+        for rows in [bezier::part(&s.x0, x).ok()?, bezier::part(&s.x1, x).ok()?] {
             let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
             for (p, &wk) in rows.iter().zip(&w) {
                 if !(wk > 0.0) {
@@ -454,11 +492,8 @@ impl Ctx<'_> {
         }
         let w2 = part(&s.w2()?, x)?;
         let mid = part(&s.middle(), x)?;
-        let side = |c: &[f64], sign: f64| {
-            c.iter()
-                .zip(&w2)
-                .all(|(&g, &w)| sign * g > self.g_round * w)
-        };
+        let round = self.g_round(s);
+        let side = |c: &[f64], sign: f64| c.iter().zip(&w2).all(|(&g, &w)| sign * g > round * w);
         let rows = [part(&s.q0(), x)?, part(&s.q1(), x)?];
         Some(
             rows.iter()
@@ -476,11 +511,8 @@ impl Ctx<'_> {
         for (s, x) in self.parts(ab) {
             let w2 = part(&s.w2()?, x)?;
             let mid = part(&s.middle(), x)?;
-            if !mid
-                .iter()
-                .zip(&w2)
-                .all(|(&m, &w)| sign * m > self.g_round * w)
-            {
+            let round = self.g_round(s);
+            if !mid.iter().zip(&w2).all(|(&m, &w)| sign * m > round * w) {
                 return Some(false);
             }
         }
@@ -498,9 +530,10 @@ impl Ctx<'_> {
                 a: lift(&s.a)?,
                 b: lift(&s.b)?,
                 c: lift(&s.c)?,
-                x0: part3(&s.x0, x)?,
-                x1: part3(&s.x1, x)?,
+                x0: bezier::part(&s.x0, x).ok()?,
+                x1: bezier::part(&s.x1, x).ok()?,
                 w: part(&s.w, x)?,
+                round: self.g_round(s),
             };
             let [ta, tb] = s.t;
             let t = [ta + x[0] * (tb - ta), ta + x[1] * (tb - ta)];
@@ -581,11 +614,14 @@ impl Ctx<'_> {
         };
         let curve = Arc::new(curve);
         // The wall's pcurve lands on the net at the curve's point to rounding, the net within
-        // its bound of the definition; the curve within `near` of the net's section.
+        // its bound of the definition; the curve within `near` of the net's section, which is on
+        // the cylinder. So the curve stands from the two surfaces by the more of the two.
+        let wall_gap = self.wall.bound() + self.rounding;
         let on_wall = Some(GivenPcurve {
             curve: on_wall,
-            gap: Length::from_mm(self.wall.bound() + self.rounding),
+            gap: Length::from_mm(wall_gap),
         });
+        let near = near.max(wall_gap);
         let pcurves = match self.order {
             Order::PlaneSecond => [on_wall, None],
             Order::PlaneFirst => [None, on_wall],
@@ -597,9 +633,8 @@ impl Ctx<'_> {
                 Extent1d::new(-s1, -s0)?
             };
             out.push(IntersectionCurve {
-                near: Length::from_mm(near),
                 pcurves: pcurves.clone(),
-                ..IntersectionCurve::new(Curve::Nurbs(curve.clone()), span, Contact::Transversal)
+                ..IntersectionCurve::beside(Curve::Nurbs(curve.clone()), span, near)
             });
         }
         Some(())
@@ -662,7 +697,7 @@ impl Ctx<'_> {
             .collect();
         let most = |c: &[f64]| c.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
         let b_most = most(&beta).max(1.0);
-        let round = self.g_round * (1.0 + b_most) * (1.0 + b_most);
+        let round = p.round * (1.0 + b_most) * (1.0 + b_most);
         let big_e = most(&e) + round;
         let sign = d.first()?.signum();
         let big_d = d.iter().fold(f64::INFINITY, |m, &x| m.min(sign * x)) - round;
@@ -734,7 +769,8 @@ impl Ctx<'_> {
     }
 }
 
-/// One part of a span: `G`'s coefficients and the rows, as Bezier polynomials over it.
+/// One part of a span: `G`'s coefficients and the rows, as Bezier polynomials over it, with the
+/// span's rounding of `G` ([`Ctx::g_round`]).
 struct Polys {
     a: Vec<f64>,
     b: Vec<f64>,
@@ -742,13 +778,14 @@ struct Polys {
     x0: Vec<[f64; 3]>,
     x1: Vec<[f64; 3]>,
     w: Vec<f64>,
+    round: f64,
 }
 
 impl Polys {
     /// The two halves.
     fn halves(&self) -> Option<(Self, Self)> {
         let h = |c: &[f64]| Some((part(c, [0.0, 0.5])?, part(c, [0.5, 1.0])?));
-        let h3 = |c: &[[f64; 3]]| Some((part3(c, [0.0, 0.5])?, part3(c, [0.5, 1.0])?));
+        let h3 = |c: &[[f64; 3]]| bezier::split(c, 0.5).ok();
         let (a, b, c, x0, x1, w) = (
             h(&self.a)?,
             h(&self.b)?,
@@ -765,6 +802,7 @@ impl Polys {
                 x0: x0.0,
                 x1: x1.0,
                 w: w.0,
+                round: self.round,
             },
             Self {
                 a: a.1,
@@ -773,6 +811,7 @@ impl Polys {
                 x0: x0.1,
                 x1: x1.1,
                 w: w.1,
+                round: self.round,
             },
         ))
     }
@@ -815,7 +854,7 @@ fn interpolate(nodes: &[f64], values: &[f64]) -> Option<Vec<f64>> {
         .zip(values)
         .map(|(&x, &y)| {
             let mut row: Vec<f64> = (0..=deg)
-                .map(|k| scx_nurbs::bezier::bernstein(deg, k, x).unwrap_or(f64::NAN))
+                .map(|k| bezier::bernstein(deg, k, x).unwrap_or(f64::NAN))
                 .collect();
             row.push(y);
             row
@@ -895,22 +934,8 @@ fn raise(c: &[f64], times: usize) -> Option<Vec<f64>> {
     Some(elevate(&pts, times).ok()?.iter().map(|x| x[0]).collect())
 }
 
-/// The part `[xa, xb]` of `[0, 1]` of a Bezier polynomial, on its own `[0, 1]`.
+/// The part `x` of `[0, 1]` of a Bezier polynomial, on its own `[0, 1]` ([`bezier::part`]).
 fn part(c: &[f64], x: [f64; 2]) -> Option<Vec<f64>> {
     let pts: Vec<[f64; 1]> = c.iter().map(|&v| [v]).collect();
-    Some(part3(&pts, x)?.iter().map(|p| p[0]).collect())
-}
-
-/// [`part`] of Bezier points of any dimension.
-fn part3<const D: usize>(c: &[[f64; D]], [xa, xb]: [f64; 2]) -> Option<Vec<[f64; D]>> {
-    let right = if xb < 1.0 {
-        split(c, xb).ok()?.0
-    } else {
-        c.to_vec()
-    };
-    Some(if xa > 0.0 {
-        split(&right, xa / xb).ok()?.1
-    } else {
-        right
-    })
+    Some(bezier::part(&pts, x).ok()?.iter().map(|p| p[0]).collect())
 }

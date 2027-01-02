@@ -18,13 +18,14 @@ use std::sync::Arc;
 
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::eft::two_sum;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::math::UnitVec3;
-use scx_num::units::Accuracy;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
@@ -46,6 +47,9 @@ const HALVED: u32 = 4;
 /// The halvings that find where a side has turned as far as it may: the place only sizes the
 /// box, a billionth of it is enough. Each place kept is proved.
 const HALVINGS: u32 = 30;
+
+/// The halvings that find a root ([`first_loss`]): to about the rounding of the parameter.
+const ROOT_HALVINGS: u32 = 50;
 
 /// How far a side whose turn was not proved as far as asked is set back from where the search for it
 /// stopped, where the row there is short: a share of the way back to the face's own side. On a cone
@@ -484,7 +488,6 @@ pub fn ruled_short_of_crossing(
     grown: Arc<NurbsSurface<3>>,
     own: Extent2d,
 ) -> Option<Arc<NurbsSurface<3>>> {
-    let to = grown.domain();
     let legs = |axis: ParamAxis, at: f64| -> Option<Vec<Vec3>> {
         let row = grown.iso(axis, at).ok()?;
         let leg = |w: &[[f64; 3]]| match w {
@@ -493,30 +496,457 @@ pub fn ruled_short_of_crossing(
         };
         row.points().windows(2).map(leg).collect()
     };
-    let stop = |axis: ParamAxis, side: f64, end: f64| {
-        if end == side {
-            return Some(end);
+    let short = drawn_in::<()>(own, grown.domain(), |axis, side, end| {
+        let [a, b] = [legs(axis, side).ok_or(())?, legs(axis, end).ok_or(())?];
+        Ok(crossing(a.into_iter().zip(b)).map(|share| share * (end - side)))
+    });
+    let short = short.ok().flatten()?;
+    cut_to(grown, short)
+}
+
+/// `grown`, a net of the domain `own` before it was continued past its sides, cut back where it or its
+/// offset by `d` along its normal is taken to turn over (row `PF12647`). Past the offset's turn the
+/// offset lies the other way up, so no face of it reaches there: a cone's net moved toward its axis
+/// has its offset's apex short of its own. Past the net's own there is no normal to move it by.
+///
+/// Only a side continued along straight lines is looked at: one `ruled` holds (in the order of
+/// [`super::SideMargins`]), or one across which the net is of degree 1. A side that bends on turns
+/// its legs without a crossing.
+///
+/// The legs are the chords between stations of the side's row over `own` (the whole net as it was, of
+/// which a face may use less; not what it was continued by past its other sides), four to a knot span,
+/// each with its ends as they are and moved by `d` along the normals at the side. Each is followed over the net
+/// as it goes on, weights and all: a line of a rational net does not run at one speed, and the
+/// share of the parameter is not the share of the way ([`turns_at`]). The part of a leg along what it was
+/// at the side goes to zero where it turns over. The side stops at the first place where a leg has come
+/// down to the least it is to keep ([`Leg::least`]): `res`, the resolution, [`LEAST_ROW`] times over, as
+/// two points nearer than that are one to whoever searches the net; a [`SHORT_OF_APEX`] of what it was
+/// where that is more. It stops at the last parameter there is from the side on to that place: far from
+/// zero the parameters stand apart by a share of a short knot span that may be more than what is left.
+///
+/// The legs are followed once more on the net as cut, over its last knot span. A side where one still
+/// turns is not continued, nor is one with no parameter between it and the place.
+///
+/// An estimate, which chooses how far the net goes on and proves nothing: between stations nothing
+/// is read, and the normal is taken to stay as it is along a line, which holds on a developable
+/// net alone. On a general ruled one the net or its offset may turn over before the place or not at it.
+///
+/// `None` where a side that must be cut back cannot be.
+///
+/// # Errors
+///
+/// [`SurfaceError::Stopped`] and [`SurfaceError::Exhausted`], asked before each knot, leg, piece and cut.
+///
+/// perf: a unit of the budget for each knot walked, each leg, each leg and knot span across and each cut,
+/// and one more for every 64 control points read there; a leg reads two normals, and two rows of the
+/// piece that went on. A side cut back reads its last knot span once more.
+pub fn offset_short_of_crossing(
+    grown: Arc<NurbsSurface<3>>,
+    own: Extent2d,
+    (d, res): (f64, Length),
+    ruled: [bool; 4],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Arc<NurbsSurface<3>>>, SurfaceError> {
+    let [u_min, u_max, v_min, v_max] = ruled;
+    let mut turned = Vec::new();
+    let short = drawn_in::<SurfaceError>(own, grown.domain(), |axis, side, end| {
+        let straight = match axis {
+            ParamAxis::U if end < side => u_min,
+            ParamAxis::U => u_max,
+            ParamAxis::V if end < side => v_min,
+            ParamAxis::V => v_max,
+        };
+        if !straight && grown.degree(axis) != 1 {
+            return Ok(None);
         }
-        let share = (legs(axis, side)?.into_iter().zip(legs(axis, end)?))
-            .filter(|(a, b)| a.dot(*b) <= 0.0 && a.dot(*a) > 0.0)
-            .map(|(a, b)| (1.0 - SHORT_OF_APEX) * a.dot(a) / (a.dot(a) - a.dot(b)))
-            .fold(1.0, f64::min);
-        Some(if share < 1.0 {
-            side + share * (end - side)
-        } else {
-            end
-        })
+        let past = (axis, side, end);
+        let legs = legs_at(&grown, own, past, d, budget, stop)?;
+        let way = first_turn(&grown, own, past, (&legs, Some(res.mm())), budget, stop)?;
+        if way.is_some() {
+            turned.push((past, legs));
+        }
+        Ok(way)
+    })?;
+    let Some(mut short) = short else {
+        return Ok(None);
     };
-    let short = Extent2d::from_bounds(
+    if turned.is_empty() {
+        return Ok(cut_to(grown, short));
+    }
+    // each time round takes at least one of the four sides away
+    loop {
+        pay(grown.points().points().len(), budget, stop)?;
+        let Some(cut) = cut_to(Arc::clone(&grown), short) else {
+            return Ok(None);
+        };
+        let (mut kept, mut declined) = (Vec::with_capacity(turned.len()), false);
+        for (past, legs) in turned {
+            let (axis, side, end) = past;
+            let at = end_of(short, axis, end < side);
+            if at == side {
+                continue;
+            }
+            if turns_at_end(&cut, own, (axis, side, at), &legs, budget, stop)? {
+                let Some(less) = with_end(short, axis, end < side, side) else {
+                    return Ok(None);
+                };
+                (short, declined) = (less, true);
+            } else {
+                kept.push((past, legs));
+            }
+        }
+        turned = kept;
+        if !declined {
+            return Ok(Some(cut));
+        }
+    }
+}
+
+/// The end of `of` along `axis`, the low one or the high one.
+fn end_of(of: Extent2d, axis: ParamAxis, low: bool) -> f64 {
+    match (axis, low) {
+        (ParamAxis::U, true) => of.x_min(),
+        (ParamAxis::U, false) => of.x_max(),
+        (ParamAxis::V, true) => of.y_min(),
+        (ParamAxis::V, false) => of.y_max(),
+    }
+}
+
+/// `of` with that end ([`end_of`]) at `at`.
+fn with_end(of: Extent2d, axis: ParamAxis, low: bool, at: f64) -> Option<Extent2d> {
+    let (mut x, mut y) = ([of.x_min(), of.x_max()], [of.y_min(), of.y_max()]);
+    let [a, b] = match axis {
+        ParamAxis::U => &mut x,
+        ParamAxis::V => &mut y,
+    };
+    *(if low { a } else { b }) = at;
+    Extent2d::from_bounds(x[0], y[0], x[1], y[1])
+}
+
+/// A chord of a side's row between two stations.
+struct Leg {
+    /// The stations.
+    at: [f64; 2],
+    /// The chord at the side.
+    had: Vec3,
+    /// What the moves along the normals of its ends add to it.
+    turn: Vec3,
+}
+
+impl Leg {
+    /// The least part along what it was that this leg with `turn` added is to keep, at a resolution of
+    /// `res`: half of it where it is short already.
+    fn least(&self, turn: Vec3, res: f64) -> f64 {
+        let part = self.had.dot(self.had + turn) / self.had.length();
+        (SHORT_OF_APEX * part).max(LEAST_ROW * res).min(0.5 * part)
+    }
+}
+
+/// Work asked for before a piece of `points` control points is read.
+fn pay(points: usize, budget: &mut Budget, stop: &Stop) -> Result<(), SurfaceError> {
+    stop.check().map_err(|_| SurfaceError::Stopped)?;
+    let units = u64::try_from(points / 64).unwrap_or(u64::MAX);
+    budget
+        .charge(units.saturating_add(1))
+        .map_err(SurfaceError::Exhausted)
+}
+
+/// The legs of the row of `grown` at `side` of `axis`, over `own`, for a move by `d`: the net goes on
+/// from there to `end`. One that has no normal at an end is left out.
+fn legs_at(
+    grown: &Arc<NurbsSurface<3>>,
+    own: Extent2d,
+    (axis, side, end): (ParamAxis, f64, f64),
+    d: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Leg>, SurfaceError> {
+    const CHORDS: u32 = 4;
+    let s = Surface::Nurbs(Arc::clone(grown));
+    let (run, over) = match axis {
+        ParamAxis::U => (ParamAxis::V, own.y_interval()),
+        ParamAxis::V => (ParamAxis::U, own.x_interval()),
+    };
+    // inward of the end the net was continued from
+    let across = if end < side {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    let of = |along: f64, from: Approach| match axis {
+        ParamAxis::U => (Point2::new(side, along), [across, from]),
+        ParamAxis::V => (Point2::new(along, side), [from, across]),
+    };
+    let normal = |along: f64, from: Approach| {
+        let (at, from) = of(along, from);
+        s.normal(at, from).map(UnitVec3::as_vec)
+    };
+    let point = |along: f64| s.point(of(along, across).0);
+    // the spans that meet `over`, found by index: what lies outside it is not walked
+    let knots = grown.knots(run);
+    let first = knots.partition_point(|&k| k <= over.min());
+    let last = knots.partition_point(|&k| k < over.max());
+    let spans = knots.get(first.saturating_sub(1)..=last).unwrap_or(knots);
+    let mut legs = Vec::new();
+    for w in spans.windows(2) {
+        pay(0, budget, stop)?;
+        let [a, b] = w else { continue };
+        let (a, b) = (a.max(over.min()), b.min(over.max()));
+        if a >= b {
+            continue;
+        }
+        let mut from = a;
+        for i in 1..=CHORDS {
+            let to = if i == CHORDS {
+                b
+            } else {
+                a + (b - a) * f64::from(i) / f64::from(CHORDS)
+            };
+            pay(0, budget, stop)?;
+            // both normals from within the knot span
+            let ends = normal(from, Approach::Above).zip(normal(to, Approach::Below));
+            if let Some((p, q)) = ends {
+                legs.push(Leg {
+                    at: [from, to],
+                    had: point(to) - point(from),
+                    turn: (q - p) * d,
+                });
+            }
+            from = to;
+        }
+    }
+    Ok(legs)
+}
+
+/// The knots strictly between `lo` and `hi`, found by index.
+fn between(knots: &[f64], lo: f64, hi: f64) -> &[f64] {
+    let first = knots.partition_point(|&k| k <= lo);
+    let last = knots.partition_point(|&k| k < hi);
+    knots.get(first..last).unwrap_or(&[])
+}
+
+/// How far past `side`, toward `end`, the nearest place is where one of `legs`, as it is or moved, is
+/// down to its least at that resolution ([`Leg::least`]), or to nothing with none, read on `grown` a knot span at a time from the side on. The way,
+/// not the parameter: added to the side it may round past the place.
+fn first_turn(
+    grown: &NurbsSurface<3>,
+    own: Extent2d,
+    (axis, side, end): (ParamAxis, f64, f64),
+    (legs, res): (&[Leg], Option<f64>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, SurfaceError> {
+    let inner = between(grown.knots(axis), side.min(end), side.max(end));
+    let mut from = side;
+    for i in 0..=inner.len() {
+        pay(0, budget, stop)?;
+        let next = if end < side {
+            inner.len().checked_sub(i + 1).and_then(|k| inner.get(k))
+        } else {
+            inner.get(i)
+        };
+        let to = next.copied().unwrap_or(end);
+        if to == from {
+            continue;
+        }
+        if let Some(t) = turn_within(grown, own, (axis, from, to), (legs, res), budget, stop)? {
+            return Ok(Some((from - side) + t * (to - from)));
+        }
+        from = to;
+    }
+    Ok(None)
+}
+
+/// Whether one of `legs`, as it is or moved, stands square to what it was at the side somewhere in the
+/// last knot span of `cut` before its end `at`, past `side`.
+fn turns_at_end(
+    cut: &NurbsSurface<3>,
+    own: Extent2d,
+    (axis, side, at): (ParamAxis, f64, f64),
+    legs: &[Leg],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let inner = between(cut.knots(axis), side.min(at), side.max(at));
+    let nearest = if at < side {
+        inner.first()
+    } else {
+        inner.last()
+    };
+    let from = nearest.copied().unwrap_or(side);
+    Ok(turn_within(cut, own, (axis, from, at), (legs, None), budget, stop)?.is_some())
+}
+
+/// The share of the way from `from` to `to`, within one knot span of `grown`, at which the first of
+/// `legs`, as it is or moved, is down to its least ([`first_turn`]); 0 where the net cannot be read there.
+fn turn_within(
+    grown: &NurbsSurface<3>,
+    own: Extent2d,
+    (axis, from, to): (ParamAxis, f64, f64),
+    (legs, res): (&[Leg], Option<f64>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, SurfaceError> {
+    let (run, points) = match axis {
+        ParamAxis::U => (ParamAxis::V, grown.points().ncols()),
+        ParamAxis::V => (ParamAxis::U, grown.points().nrows()),
+    };
+    pay(grown.points().points().len(), budget, stop)?;
+    let (a, b) = (from.min(to), from.max(to));
+    let piece = match axis {
+        ParamAxis::U => Extent2d::from_bounds(a, own.y_min(), b, own.y_max()),
+        ParamAxis::V => Extent2d::from_bounds(own.x_min(), a, own.x_max(), b),
+    };
+    let Some(piece) = piece.and_then(|p| grown.restrict(&p).ok()) else {
+        return Ok(Some(0.0));
+    };
+    // a line across the piece: its points and weights from the side on
+    let line = |at: f64| -> Option<Vec<(Vec3, f64)>> {
+        let c = piece.iso(run, at).ok()?;
+        let weight = |i: usize| c.weights().map_or(Some(1.0), |w| w.get(i).copied());
+        let points = c.points().iter().enumerate();
+        let mut line = points
+            .map(|(i, &[x, y, z])| Some((Vec3::new(x, y, z), weight(i)?)))
+            .collect::<Option<Vec<_>>>()?;
+        if to < from {
+            line.reverse();
+        }
+        Some(line)
+    };
+    let mut first: Option<f64> = None;
+    let mut last: Option<(f64, Vec<(Vec3, f64)>)> = None;
+    for leg in legs {
+        pay(points, budget, stop)?;
+        let [p, q] = leg.at;
+        let had = last.take().filter(|(at, _)| *at == p).map(|(_, l)| l);
+        let Some((a, b)) = had.or_else(|| line(p)).zip(line(q)) else {
+            return Ok(Some(0.0));
+        };
+        for turn in [Vec3::new(0.0, 0.0, 0.0), leg.turn] {
+            // a leg the offset has turned over at the side says nothing of what is past it
+            if leg.had.dot(leg.had + turn) > 0.0
+                && let Some(t) = turns_at(
+                    [&a, &b],
+                    leg.had,
+                    turn,
+                    res.map_or(0.0, |res| leg.least(turn, res)),
+                )
+            {
+                first = Some(first.map_or(t, |f| f.min(t)));
+            }
+        }
+        last = Some((q, b));
+    }
+    Ok(first)
+}
+
+/// The least parameter in `[0, 1]` where the leg from the Bezier line `a` to the line `b` (control points
+/// and weights, of one degree), with `turn` added, has no longer a part of more than `least` along `had`;
+/// `None` where it has one all along. Times the lines' own positive weights that part is a polynomial of
+/// twice the degree, and it is read off its Bernstein coefficients: to rounding the place on the net
+/// itself.
+fn turns_at([a, b]: [&[(Vec3, f64)]; 2], had: Vec3, turn: Vec3, least: f64) -> Option<f64> {
+    let least = least * had.length();
+    let p = a.len().checked_sub(1).filter(|_| a.len() == b.len())?;
+    let (row, twice) = (binomials(p), binomials(2 * p));
+    let mut c = vec![0.0; 2 * p + 1];
+    for (i, (&(x, w), m)) in a.iter().zip(&row).enumerate() {
+        for (j, (&(y, v), n)) in b.iter().zip(&row).enumerate() {
+            if let Some(c) = c.get_mut(i + j) {
+                *c += m * n * w * v * (had.dot(y - x + turn) - least);
+            }
+        }
+    }
+    for (c, n) in c.iter_mut().zip(&twice) {
+        *c /= n;
+    }
+    first_loss(&c, ROOT_HALVINGS)
+}
+
+/// The binomial coefficients of `n`.
+fn binomials(n: usize) -> Vec<f64> {
+    let mut row = vec![1.0];
+    for _ in 0..n {
+        let inner: Vec<f64> = row.windows(2).map(|w| w.iter().sum()).collect();
+        row = core::iter::once(1.0).chain(inner).chain([1.0]).collect();
+    }
+    row
+}
+
+/// The least parameter in `[0, 1]` where the polynomial of Bernstein coefficients `c` is not positive, to
+/// `halvings` halvings; where the coefficients do not tell that it stays positive in the last of
+/// them, its start.
+fn first_loss(c: &[f64], halvings: u32) -> Option<f64> {
+    if c.iter().all(|&x| x > 0.0) {
+        return None;
+    }
+    let Some(rest) = halvings.checked_sub(1) else {
+        return Some(0.0);
+    };
+    let (mut low, mut high, mut row) = (Vec::new(), Vec::new(), c.to_vec());
+    while let (Some(&x), Some(&y)) = (row.first(), row.last()) {
+        low.push(x);
+        high.push(y);
+        row = row
+            .windows(2)
+            .map(|w| 0.5 * w.iter().sum::<f64>())
+            .collect();
+    }
+    high.reverse();
+    let near = first_loss(&low, rest).map(|t| 0.5 * t);
+    near.or_else(|| first_loss(&high, rest).map(|t| 0.5 + 0.5 * t))
+}
+
+/// The share of the way past a side at which it stops: [`SHORT_OF_APEX`] of it before the place where the first
+/// of `legs`, each at the side and at the continuation's end and linear between them, has turned
+/// square to what it was; `None` where none does.
+fn crossing(legs: impl Iterator<Item = (Vec3, Vec3)>) -> Option<f64> {
+    legs.filter(|(a, b)| a.dot(*b) <= 0.0 && a.dot(*a) > 0.0)
+        .map(|(a, b)| (1.0 - SHORT_OF_APEX) * a.dot(a) / (a.dot(a) - a.dot(b)))
+        .reduce(f64::min)
+}
+
+/// The box `to`, `own` grown, each side that went on drawn in to the `way` past it that it is given
+/// (`None` for all of it), asked with the parameter held at the side, where it was and where it ends.
+/// `None` for no box.
+fn drawn_in<E>(
+    own: Extent2d,
+    to: Extent2d,
+    mut way: impl FnMut(ParamAxis, f64, f64) -> Result<Option<f64>, E>,
+) -> Result<Option<Extent2d>, E> {
+    let mut stop = |axis: ParamAxis, side: f64, end: f64| {
+        if end == side {
+            return Ok(end);
+        }
+        Ok(way(axis, side, end)?.map_or(end, |way| no_farther(side, way)))
+    };
+    Ok(Extent2d::from_bounds(
         stop(ParamAxis::U, own.x_min(), to.x_min())?,
         stop(ParamAxis::V, own.y_min(), to.y_min())?,
         stop(ParamAxis::U, own.x_max(), to.x_max())?,
         stop(ParamAxis::V, own.y_max(), to.y_max())?,
-    )?;
-    if short == to {
-        return Some(grown);
+    ))
+}
+
+/// `side + way`, rounded toward `side`.
+fn no_farther(side: f64, way: f64) -> f64 {
+    let (at, rest) = two_sum(side, way);
+    if way > 0.0 && rest < 0.0 {
+        at.next_down()
+    } else if way < 0.0 && rest > 0.0 {
+        at.next_up()
+    } else {
+        at
     }
-    grown.restrict(&short).ok().map(Arc::new)
+}
+
+/// `net` over `short`, itself where that is all of it.
+fn cut_to(net: Arc<NurbsSurface<3>>, short: Extent2d) -> Option<Arc<NurbsSurface<3>>> {
+    if short == net.domain() {
+        return Some(net);
+    }
+    net.restrict(&short).ok().map(Arc::new)
 }
 
 /// A net about an axis it goes round.
@@ -983,6 +1413,123 @@ mod tests {
 
     use super::*;
     use crate::Cone;
+
+    /// A leg of 2 is to keep a thousandth of itself, one of a hundredth the resolution four times over,
+    /// one shorter than eight of those half of what it is; one moved is read as moved.
+    #[test]
+    fn a_leg_keeps_what_can_be_told_apart() {
+        let x = |x: f64| Vec3::new(x, 0.0, 0.0);
+        for (had, turn, want) in [
+            (2.0, 0.0, 2e-3),
+            (2.0, -1.0, 1e-3),
+            (1e-2, 0.0, 4e-5),
+            (1e-2, -0.9999e-2, 5e-7),
+            (4e-5, 0.0, 2e-5),
+        ] {
+            let leg = Leg {
+                at: [0.0, 1.0],
+                had: x(had),
+                turn: x(turn),
+            };
+            let least = leg.least(leg.turn, 1e-5);
+            assert!((least - want).abs() < 1e-12, "{had} {turn}: {least}");
+        }
+    }
+
+    /// `side + way` as the last number from the side on that is not past it.
+    #[test]
+    fn a_way_past_a_side_is_rounded_toward_the_side() {
+        let e = f64::EPSILON;
+        for (side, way, want) in [
+            (1.0, 0.9 * e, 1.0),
+            (1.0, e, 1.0 + e),
+            (1.0, 1.9 * e, 1.0 + e),
+            (0.0, 0.3, 0.3),
+            (1.0, 0.0, 1.0),
+        ] {
+            assert_eq!(no_farther(side, way), want, "{side} {way}");
+            assert_eq!(no_farther(-side, -way), -want, "{side} {way}");
+        }
+        // below 1 the numbers stand half as far apart
+        assert_eq!(no_farther(1.0, -0.9 * e), 1.0 - 0.5 * e);
+    }
+
+    /// The legs of a side over 16 of the 256 spans along it: each of those is a unit for its knot and
+    /// four for its legs, a knot met twice one more, and the spans outside are not walked.
+    #[test]
+    fn the_legs_of_a_part_walk_its_own_spans_alone() {
+        let mut along = vec![0.0; 3];
+        // each inner knot twice
+        along.extend((1..256).flat_map(|i| [f64::from(i); 2]));
+        along.extend([256.0; 3]);
+        let n = along.len() - 3;
+        let points = [0.0, 1.0].map(|u| (0..n).map(move |j| [u, j as f64, 0.0]).collect());
+        let points: [Vec<[f64; 3]>; 2] = points;
+        let net = NurbsSurface::new(
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs::KnotVector::new(2, along).unwrap(),
+            scx_nurbs_surface::Net::new(2, n, points.concat()).unwrap(),
+            None,
+        );
+        let net = Arc::new(net.unwrap());
+        for from in [0.0, 100.0, 240.0] {
+            let own = Extent2d::from_bounds(0.0, from, 0.5, from + 16.0).unwrap();
+            let ask = |budget: &mut Budget| {
+                let past = (ParamAxis::U, 0.5, 1.0);
+                legs_at(&net, own, past, 0.1, budget, &Stop::new())
+            };
+            let mut budget = Budget::unlimited();
+            assert_eq!(ask(&mut budget).unwrap().len(), 16 * 4);
+            assert_eq!(budget.used(), 16 * 5 + 15, "{from}");
+            assert!(ask(&mut Budget::new(16 * 5 + 15)).is_ok());
+            let said = ask(&mut Budget::new(16 * 5 + 14)).err();
+            assert!(matches!(said, Some(SurfaceError::Exhausted(_))), "{said:?}");
+        }
+    }
+
+    /// A stop set once the legs are had, once the turn is, or before the cut is looked at again is that
+    /// stop, and so is one while the knots are walked; a grant that runs out there is that too.
+    #[test]
+    fn each_step_to_a_turn_asks_the_stop_and_the_budget() {
+        let knots = |v: Vec<f64>| scx_nurbs::KnotVector::new(1, v).unwrap();
+        let points = [0.0, 1.0].map(|u| [0.0, 1.0, 3.0].map(|v: f64| [u * (1.8 - v), v, 0.0]));
+        let net = NurbsSurface::new(
+            knots(vec![0.0, 0.0, 1.0, 1.0]),
+            knots(vec![0.0, 0.0, 1.0, 3.0, 3.0]),
+            scx_nurbs_surface::Net::new(2, 3, points.concat()).unwrap(),
+            None,
+        );
+        let net = Arc::new(net.unwrap());
+        let own = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let past = (ParamAxis::V, 1.0, 3.0);
+        let (clear, set) = (Stop::new(), Stop::new());
+        set.set();
+        let free = &mut Budget::unlimited();
+        let legs = legs_at(&net, own, past, 0.1, free, &clear).unwrap();
+        let way = first_turn(&net, own, past, (&legs, None), free, &clear).unwrap();
+        assert!((way.unwrap() - 0.8).abs() < 1e-12, "{way:?}");
+        let near = (ParamAxis::V, 1.0, 1.7);
+        let cut = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.7).unwrap();
+        let cut = net.restrict(&cut).unwrap();
+        assert!(!turns_at_end(&cut, own, near, &legs, free, &clear).unwrap());
+        // the net as it went on has turned by its end
+        assert!(turns_at_end(&net, own, past, &legs, free, &clear).unwrap());
+        for (budget, stop) in [(Budget::unlimited(), &set), (Budget::new(1), &clear)] {
+            let said = [
+                legs_at(&net, own, past, 0.1, &mut budget.clone(), stop).err(),
+                first_turn(&net, own, past, (&legs, None), &mut budget.clone(), stop).err(),
+                turns_at_end(&cut, own, near, &legs, &mut budget.clone(), stop).err(),
+            ];
+            for said in said {
+                let right = match said {
+                    Some(SurfaceError::Stopped) => stop.is_set(),
+                    Some(SurfaceError::Exhausted(_)) => !stop.is_set(),
+                    _ => false,
+                };
+                assert!(right, "{said:?}");
+            }
+        }
+    }
 
     /// A cone's net, 286 degrees round, from `from` to 6 from its apex, continued half as far again
     /// past each side, past the apex to 3 beyond it and out to 9. The part past the apex is the other

@@ -8,12 +8,15 @@ writes bodies back to it.
 - Solids and sheets, one region at a time. A fault refuses only the body, region or face it is in.
 - Shared topology, certified gaps, pcurves and orientation, finished by the same step that the STEP
   import uses.
+- Rounds, offsets and other surfaces given by their definition: read by the NURBS net beside it, with
+  a note for each face of what was left out and why. A ball patch is read as its sphere.
 - Writing a body with a note of any geometry that is an approximation, and where it came from.
 
 ## Main entry points
 
 - `read`: a `Model` to `Read`, which holds a result for each body.
 - `Gaps`: what to do about gaps between the faces.
+- `LeftOut`: a face or edge read from its net alone, by values: its id, what was left out, and why.
 - `write`: a body to `Written`.
 - `KeyMap`: which entity came from which key.
 - `Cause`, `ModelError`, `WriteError`: the typed refusals.

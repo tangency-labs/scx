@@ -1186,7 +1186,7 @@ fn swept_onto(b: &Brep, f: FaceId, mid: f64, rise: f64) -> scx_brep::op::Done<()
 
 /// t2 1226C: a pocket's floor moved to just over the underside, the gap a web over the floor
 /// and, where the leaning walls end at x 43.5, a zone and more, or none. The space is not landed
-/// on the underside. The first gap is the zone to 32 roundings and the Boolean closes that: it
+/// on the underside. The first gap is a thousandth under the zone and the Boolean opens that web: it
 /// says so, and its bound holds all that is gone, the walls' lean included.
 #[test]
 fn a_gap_that_leaning_walls_carry_past_a_web_is_named_only_where_it_closes() {
@@ -1201,7 +1201,7 @@ fn a_gap_that_leaning_walls_carry_past_a_web_is_named_only_where_it_closes() {
     let floor = level(&b, [24.0, 25.0, 50.0]);
     // The pocket is 39 wide at the underside and 6.5 at the top.
     let through = 195_000.0 - 10.0 * 65.0 * 0.5 * (39.0 + 6.5);
-    for (mid, rise, web) in [(zone - 12.0 * t, t, true), (12.0 * t, -t, false)] {
+    for (mid, rise, web) in [(0.999 * zone, t, true), (12.0 * t, -t, false)] {
         let done = swept_onto(&b, floor, mid, rise);
         holds(&done.body, through, 10);
         let said: f64 = done.body.removed().iter().map(|r| r.bound).sum();
@@ -1214,6 +1214,11 @@ fn a_gap_that_leaning_walls_carry_past_a_web_is_named_only_where_it_closes() {
             "{said} of {gone}"
         );
     }
+    // A web of the resolution stays (#3964), so the sweep has nothing to open.
+    let mid = zone;
+    let done = with_cx(|cx| move_faces(&b, &[floor], down(mid - 50.0), cx)).unwrap();
+    holds(&done.body, through + 390.0 * mid, 11);
+    assert!(done.body.removed().is_empty() && done.report.warnings.is_empty());
 }
 
 /// t2 1226C: a boss's top moved to z = 0 under a plate whose underside is a zone off, or a

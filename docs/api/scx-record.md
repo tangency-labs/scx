@@ -5,14 +5,14 @@
 
 **Purpose:** solidcorex layer 6: the record format (research 63 §7), bytes and text, no files.
 
-**Layer:** 5 · **Path:** `scx_record` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 107 (107 with a doc comment)
+**Layer:** 5 · **Path:** `scx_record` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 109 (109 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
 | `scx_record::decode` | `fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | The body a binary record holds, finished in `doc`. |
-| `scx_record::decode_within` | `fn decode_within(bytes: &[u8], doc: &Document, limits: Limits, budget: &mut Budget, stop: &Stop) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | `decode` whose proofs and fits charge `budget` and end when `stop` is set: a record states surfaces that are proved, or built, again as they are read. |
+| `scx_record::decode_within` | `fn decode_within(bytes: &[u8], doc: &Document, limits: Limits, budget: &mut Budget, stop: &Stop) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | `decode` whose proofs and fits charge `budget` and end when `stop` is set: a record states surfaces that are proved, or built, again as they are read, and the body is finished within the same budget (`scx_brep::Draft::finish_within`). |
 | `scx_record::decode_written_by` | `fn decode_written_by(bytes: &[u8], doc: &Document, limits: Limits, by: WrittenBy) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | `decode` of a record the caller knows was written by `by` (`WrittenBy`). |
 | `scx_record::encode` | `fn encode(body: &Brep) -> Result<Vec<u8>, WriteError>` | [body.rs](../../crates/scx-record/src/body.rs) | The body's binary record. |
 | `scx_record::read_text` | `fn read_text(text: &str, doc: &Document, limits: Limits) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | The body a text record holds, finished in `doc`; as from `decode`, its sides may be unchecked (`Brep::sides_hold` false). |
@@ -70,6 +70,7 @@
 | `Sink::u64` | `fn u64(&mut self, v: u64)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a `u64`. |
 | `Sink::f64` | `fn f64(&mut self, v: f64) -> Result<(), WriteError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a finite `f64`, exactly. A NaN or an infinity is refused (`WriteCause::NonFinite`) and nothing is written. |
 | `Sink::tag` | `fn tag<T: Tag>(&mut self, t: T)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write an enum's tag. |
+| `Sink::owed` | `fn owed(&mut self, owed: Owed)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write the proof a record owes: its code (`Owed::record_code`) as a `u16`, in text its word (`Owed::record_word`). |
 | `Sink::depth` | `fn depth(&mut self) -> &mut u32` | [wire.rs](../../crates/scx-record/src/wire.rs) | How many surfaces the next field lies inside, kept by `Surface`'s record alone; 0 in a new sink. |
 | `Sink::line` | `fn line(&mut self)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Start the next field on a new line. Layout only: binary writes nothing, and the reader states the same breaks with `Source::line`. |
 | `Sink::header` | `fn header(&mut self, magic: Magic)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a top-level record's header: `magic` and `FORMAT_VERSION`. |
@@ -91,6 +92,7 @@
 | `Source::u64` | `fn u64(&mut self) -> Result<u64, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a `u64`. |
 | `Source::f64` | `fn f64(&mut self) -> Result<f64, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read an `f64`, exactly, refusing a NaN or an infinity (`ReadCause::NonFinite`). |
 | `Source::tag` | `fn tag<T: Tag>(&mut self) -> Result<T, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read an enum's tag, refusing one that names no variant. |
+| `Source::owed` | `fn owed(&mut self) -> Result<Owed, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read the proof a record owes (`Sink::owed`). |
 | `Source::depth` | `fn depth(&mut self) -> &mut u32` | [wire.rs](../../crates/scx-record/src/wire.rs) | How many surfaces the next field lies inside, kept by `Surface`'s record alone; 0 in a new source. |
 | `Source::line` | `fn line(&mut self)` | [wire.rs](../../crates/scx-record/src/wire.rs) | The next field starts on a new line, as the writer's `Sink::line`. |
 | `Source::finish` | `fn finish(self) -> Result<(), ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | The record is over: refuse anything after it (`ReadCause::Trailing`). |

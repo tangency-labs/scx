@@ -50,6 +50,7 @@ use std::borrow::Cow;
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_make::{ExtrudeFaces, MakeError, Span, extrude};
 use scx_num::error::ErrorKind;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
@@ -184,10 +185,7 @@ impl GussetError {
             | Self::NotCoplanar { .. }
             | Self::Uncovered { .. } => ErrorKind::Refused,
             Self::Profile(e) => e.kind(),
-            Self::Region(RegionBooleanError::Undecided) => ErrorKind::Unsupported,
-            Self::Region(RegionBooleanError::Exhausted(_)) => ErrorKind::Exhausted,
-            Self::Region(RegionBooleanError::Stopped) => ErrorKind::Cancelled,
-            Self::Region(_) => ErrorKind::Defect,
+            Self::Region(e) => e.kind(),
             Self::Make(e) => e.kind(),
         }
     }
@@ -528,20 +526,8 @@ impl Plan {
 
 /// Half a strip's perimeter: its box's width plus height (the strips are rectangles).
 fn strip_extent(strip: &Region) -> f64 {
-    let (mut lo, mut hi) = (
-        (f64::INFINITY, f64::INFINITY),
-        (f64::NEG_INFINITY, f64::NEG_INFINITY),
-    );
-    for p in strip
-        .outer()
-        .segments()
-        .iter()
-        .flat_map(|s| [s.start(), s.end()])
-    {
-        lo = (lo.0.min(p.x), lo.1.min(p.y));
-        hi = (hi.0.max(p.x), hi.1.max(p.y));
-    }
-    (hi.0 - lo.0) + (hi.1 - lo.1)
+    let ends = (strip.outer().segments().iter()).flat_map(|s| [s.start(), s.end()]);
+    Extent2d::hull(ends).map_or(0.0, |b| b.x_length() + b.y_length())
 }
 
 /// A gusset proved to rest on both supports: its outline, frame and levels.

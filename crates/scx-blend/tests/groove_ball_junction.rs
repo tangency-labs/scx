@@ -714,32 +714,55 @@ fn a_split_circle_keeps_the_rims_policy() {
     }
 }
 
+/// What a round `r` of the cube's top edge at x = 10 takes off: its section, `h` deep `u` from the side,
+/// over the width of the flat there, which the waist's cylinder of 11 ends at either side.
+fn top_edge_takes(r: f64) -> f64 {
+    let n = 200_000;
+    let at = |i: i32| {
+        // rows closer together at the side, where the section is steep
+        let s = (f64::from(i) + 0.5) / f64::from(n);
+        let (u, du) = (r * s * s, 2.0 * r * s / f64::from(n));
+        let h = r - (r * r - (r - u) * (r - u)).max(0.0).sqrt();
+        h * 2.0 * (121.0 - (10.0 - u) * (10.0 - u)).sqrt() * du
+    };
+    (0..n).map(at).sum()
+}
+
 /// An edge picked away from the groove (the cube's top edge) does not let the junction's round
-/// cross the kept rim.
+/// cross the kept rim, nor keep it where it is to be rolled past: the two are blended one after the
+/// other (issue 3981), and add what each does alone.
 #[test]
 fn a_remote_pick_keeps_the_rims_policy() {
-    let b = body();
-    let far = b
-        .edges()
-        .find(|e| {
-            let [p, q] = [e.start().point(), e.end().point()];
-            (p.z - 10.0).abs() < 1e-9
-                && (q.z - 10.0).abs() < 1e-9
-                && (p.x - 10.0).abs() < 1e-9
-                && (q.x - 10.0).abs() < 1e-9
-        })
-        .unwrap()
-        .id();
-    let mut picks = upper(&b, true);
-    picks.push(far);
-    let e = round(&b, picks, 1.1, Proofs::Sample).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            InsertError::TooLarge { .. } | InsertError::Unrolled { .. }
-        ),
-        "{e:?}"
-    );
+    for (seam, how, r, added) in [
+        (0.0, EdgeOverflow::KeepEdges, 1.1, 11.730_144_982),
+        (37.0, EdgeOverflow::KeepEdges, 1.1, 11.730_144_982),
+        (0.0, EdgeOverflow::KeepEdges, 1.5, 22.969_412_883),
+        (0.0, EdgeOverflow::RollPast, 1.1, 11.742_317_757),
+        (0.0, EdgeOverflow::RollPast, 1.5, 24.179_879_456),
+    ] {
+        let b = body_seamed(seam);
+        let far = b
+            .edges()
+            .find(|e| {
+                let [p, q] = [e.start().point(), e.end().point()];
+                [p.x, p.z, q.x, q.z].iter().all(|c| (c - 10.0).abs() < 1e-9)
+            })
+            .unwrap()
+            .id();
+        let mut picks = upper(&b, true);
+        picks.push(far);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let case = format!("seam {seam}, {how:?} {r} {proofs:?}");
+            let got = round_with(&b, picks.clone(), r, how, proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            full_clean(&got);
+            if how == EdgeOverflow::KeepEdges {
+                assert_rim_stands(&b, &got);
+            }
+            let (v, want) = (volume(&got) - volume(&b), added - top_edge_takes(r));
+            assert!((v - want).abs() < 1e-6, "{case}: adds {v}, not {want}");
+        }
+    }
 }
 
 /// What the round past the rim's corners adds, `(r, kept, rolled past)`: quadrature of the exact

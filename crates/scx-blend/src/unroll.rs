@@ -91,14 +91,15 @@ impl Closes {
         Ok(closes)
     }
 
-    /// Those of `s` where it is a net, paid from `budget`, `stop` asked before each block.
+    /// Those of `s` where its points are a net's ([`Surface::exact_net`]), paid from `budget`,
+    /// `stop` asked before each block.
     pub(crate) fn paid(
         s: &Surface,
         most: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, Halt> {
-        let Surface::Nurbs(n) = s else {
+        let Some(n) = s.exact_net() else {
             return Ok(Self::default());
         };
         Self::read(n, most, |points| charged(points, budget, stop))

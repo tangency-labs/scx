@@ -18,10 +18,10 @@
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{
-    Document, EdgeShape, FaceSide, FinishCause, GeometryCause, PcurveWriteError, StructureCause,
-    UseGeom,
+    Document, EdgeShape, Entity, FaceSide, FinishCause, GeometryCause, PcurveWriteError,
+    StructureCause, UseGeom,
 };
 use scx_check::Class;
 use scx_curve::{Curve, CurveError};
@@ -6813,15 +6813,22 @@ fn a_shaft_shoulder_cone_split_in_two_imports_closed() {
     }
 }
 
-/// A real shallow shoulder just past the accuracy stays the cone it is: at a file uncertainty
-/// of 1e-3 mm the shoulder's taper over its 10 mm is `10 tan a`, so a semi-angle of 0.5e-4
-/// (taper 5e-4) reads as the cylinder and one of 2e-4 (taper 2e-3, twice the accuracy) is
-/// kept, with the volume of its frustum, `pi h (r^2 + r R + R^2) / 3`, on the wall's
-/// `pi r^2 10` (the pin's threshold cases, `a_cone_rounding_error_from_a_cylinder...`).
+/// A real shallow shoulder just past the resolution stays the cone it is: the shoulder's taper
+/// over its 10 mm is `10 tan a`, so a semi-angle of 0.5e-6 (taper 5e-6) reads as the cylinder
+/// and one of 2e-6 (taper 2e-5, twice the resolution) is kept, with the volume of its frustum,
+/// `pi h (r^2 + r R + R^2) / 3`, on the wall's `pi r^2 10`. The file is accurate to 1e-3 mm,
+/// which changes nothing: 0.5e-4 (taper 5e-4), which the pin reads as the cylinder there, is a
+/// cone too (#4145).
 #[test]
-fn a_shallow_shoulder_just_past_the_accuracy_stays_a_cone_with_its_frustum_volume() {
+fn a_shallow_shoulder_just_past_the_resolution_stays_a_cone_with_its_frustum_volume() {
     let r = 6.0;
-    for (a, cone) in [(0.5e-4, false), (2e-4, true), (1e-3, true)] {
+    for (a, cone) in [
+        (0.5e-6, false),
+        (2e-6, true),
+        (0.5e-4, true),
+        (2e-4, true),
+        (1e-3, true),
+    ] {
         let b = built(&shaft(r, a, false, 1e-3));
         assert_eq!(b.findings.class, Class::Solid, "{a}");
         let want = if cone { [1, 1] } else { [0, 2] };
@@ -6839,19 +6846,18 @@ fn a_shallow_shoulder_just_past_the_accuracy_stays_a_cone_with_its_frustum_volum
     }
 }
 
-/// t2's mirrored shoulder (zzGP): the unsplit shoulder at tan a 5e-5 and a file uncertainty of
+/// t2's mirrored shoulder (zzGP): the unsplit shoulder at tan a 5e-7 and a file uncertainty of
 /// 1e-3 mm, its cone written with its origin at z 10, 8 or -90 (the same cone), plain or as a
 /// `SURFACE_REPLICA` reflecting x through zero with the face written against it. The reading
 /// measures from the written datum, the pin's: from z 10 the face is 10 mm away at most
-/// (5e-4 mm) and from z 8 12 mm (6e-4 mm), each read as the cylinder of the cone's radius at
+/// (5e-6 mm) and from z 8 12 mm (6e-6 mm), each read as the cylinder of the cone's radius at
 /// the datum, with a recorded bound at least the distance at both rims; from z -90 it is
-/// 110 mm away (5.5e-3 mm, past the accuracy) and the shoulder stays the cone, with its
-/// frustum's volume (the pin's answers for the plain shoulders; the pin refuses the mirrored
-/// replica). A mirror changes none of it.
+/// 110 mm away (5.5e-5 mm, past the resolution) and the shoulder stays the cone, with its
+/// frustum's volume (the pin refuses the mirrored replica). A mirror changes none of it.
 #[test]
 fn a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored() {
     let r = 6.0;
-    let a = fmath::atan(5e-5);
+    let a = fmath::atan(5e-7);
     let tan = fmath::tan(a);
     let r_top = r + 10.0 * tan;
     let frustum = PI * 10.0 * (r * r + r * r_top + r_top * r_top) / 3.0;
@@ -6892,10 +6898,8 @@ fn a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored() {
             };
             let dev = rec.deviation.mm();
             let far = (r - at_datum).abs().max((r_top - at_datum).abs());
-            assert!(far <= dev && dev <= 1e-3, "{case}: {far} > {dev}");
-            // The pin's volume (the wall and the cylinder at the datum, 2261.946710584651 and
-            // 2261.9090117869673 at the pin's probe, plain; the pin refuses the mirrored
-            // replica), within `dev` over the shoulder's side of the true frustum's.
+            assert!(far <= dev && dev <= 1e-5, "{case}: {far} > {dev}");
+            // The volume of the wall and the cylinder at the datum, within `dev` over the shoulder's side of the true frustum's.
             let v = vol(&b);
             near(v, PI * (r * r + at_datum * at_datum) * 10.0);
             assert!(
@@ -7007,4 +7011,164 @@ fn independent_step_builds_collect_in_file_order() {
         assert_eq!(built.len() + got.unbuilt.len(), 8, "{limit}");
         assert_eq!(scratch.overruns(), done[0].2 + done[1].2, "{limit}");
     }
+}
+
+/// The box's six faces, each with vertices and edges of its own.
+fn loose_box(w: &mut W, lo: V, hi: V) -> Vec<u64> {
+    let all = |w: &mut W| box_faces(w, lo, hi, BoxStyle::default(), &mut |_, _| Vec::new());
+    (0..6).map(|k| all(w)[k]).collect()
+}
+
+/// A box of 6 in a box of 10 with one side `clear` of the wall at x = 10, in a file whose faces have
+/// to be sewn (#3746). The nine ways of writing it: both boxes in one shell with their edges
+/// shared, a corner written twice, and the faces of either or both boxes with edges of their own;
+/// the last two also with the inner box as the void of a `BREP_WITH_VOIDS`.
+fn boxes_to_sew(clear: f64) -> Vec<(String, Exchange)> {
+    let (lo, hi) = ([4.0, 2.0, 2.0], [10.0 - clear, 8.0, 8.0]);
+    let twice = BoxStyle {
+        dup_vertex: Some(0.0),
+        ..Default::default()
+    };
+    let shared = BoxStyle::default();
+    let ways = [
+        ("shared", shared, [false; 2]),
+        ("a corner twice", twice, [false; 2]),
+        ("outer loose", shared, [true, false]),
+        ("inner loose", shared, [false, true]),
+        ("both loose", shared, [true; 2]),
+    ];
+    let mut files = Vec::new();
+    for (how, style, loose) in ways {
+        for void in [false, true] {
+            if void && how == "shared" {
+                continue; // it closes as written
+            }
+            let mut w = W::default();
+            let mut faces = |lo, hi, style, loose| {
+                if loose {
+                    loose_box(&mut w, lo, hi)
+                } else {
+                    box_faces(&mut w, lo, hi, style, &mut |_, _| Vec::new())
+                }
+            };
+            let mut outer = faces([0.0; 3], [10.0; 3], style, loose[0]);
+            let inner = faces(lo, hi, shared, loose[1]);
+            let solid = if void {
+                let (o, i) = (closed_shell(&mut w, &outer), closed_shell(&mut w, &inner));
+                let v = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{i},.F.)"));
+                w.add(format!("BREP_WITH_VOIDS('',#{o},(#{v}))"))
+            } else {
+                outer.extend(inner);
+                let o = closed_shell(&mut w, &outer);
+                w.add(format!("MANIFOLD_SOLID_BREP('',#{o})"))
+            };
+            files.push((format!("{how}, void {void}"), w.file(&[solid])));
+        }
+    }
+    files
+}
+
+/// #3746: a file with a hollow that touches the wall it lies in is read as before, 10^3 - 6^3 = 784
+/// of one solid with a void, and the import says so: in the body's notes and warnings and in the
+/// report, by the two faces at x = 10. One 0.001 clear of the wall says nothing.
+#[test]
+fn a_hollow_on_the_wall_is_kept_and_told() {
+    let opts = ReadOptions::default().closing_gaps();
+    let flush = boxes_to_sew(0.0);
+    assert_eq!(flush.len(), 9);
+    for (what, ex) in &flush {
+        let i = imported(ex, &opts);
+        let [b] = &i.built[..] else {
+            panic!("{what}: {:?}", i.unbuilt);
+        };
+        assert!(b.stitch.is_some() && b.findings.is_clean(), "{what}");
+        assert_eq!((b.kind, b.body.faces().len()), (SolidOrSheet::Solid, 12));
+        let solids = b.body.regions().filter(|r| r.is_solid()).count();
+        assert_eq!((solids, b.body.regions().count()), (1, 3), "{what}");
+        assert!((vol(b) - 784.0).abs() < 1e-6, "{what}: {}", vol(b));
+
+        let told: Vec<_> = (b.notes.iter())
+            .filter_map(|n| match *n {
+                Note::HollowOnWall { face, wall } => Some((face.unwrap(), wall.unwrap())),
+                _ => None,
+            })
+            .collect();
+        let [(face, wall)] = told[..] else {
+            panic!("{what}: {:?}", b.notes);
+        };
+        let body = b.entity;
+        let said = ImportWarning::HollowOnWall {
+            body,
+            face: Some(face),
+            wall: Some(wall),
+        };
+        assert_eq!(i.read.report.warnings, [said], "{what}");
+        let own = |entity| b.faces.iter().find(|f| f.0 == entity).unwrap().1;
+        let (face, wall) = (own(face), own(wall));
+        let on_body = Warning {
+            entity: Entity::Face(face),
+            kind: WarningKind::HollowOnWall { wall },
+        };
+        assert!(
+            b.warnings().contains(&on_body),
+            "{what}: {:?}",
+            b.warnings()
+        );
+        // both at x = 10, the hollow's 6 x 6 and the wall's 10 x 10
+        for (id, size) in [(face, 6.0), (wall, 10.0)] {
+            let at = b.body.face(id).unwrap().surface_box().unwrap();
+            let (low, high) = (at.min(), at.max());
+            assert!((low.x - 10.0).abs() < 1e-6 && (high.x - 10.0).abs() < 1e-6);
+            assert!((high.y - low.y - size).abs() < 1e-6, "{what}: {at:?}");
+        }
+    }
+    for (what, ex) in &boxes_to_sew(0.001) {
+        let i = imported(ex, &opts);
+        let [b] = &i.built[..] else {
+            panic!("{what}: {:?}", i.unbuilt);
+        };
+        assert!((vol(b) - 784.036).abs() < 1e-6, "{what}: {}", vol(b));
+        let on_wall = |n: &Note| matches!(n, Note::HollowOnWall { .. });
+        assert!(!b.notes.iter().any(on_wall), "{what}: {:?}", b.notes);
+        assert!(i.read.report.warnings.is_empty(), "{what}");
+    }
+}
+
+/// #3746: of a copy of a solid whose hollow touches its wall, the note and the report tell. The copy
+/// lists no faces of the file, so its own warnings, which name faces of the body, don't.
+#[test]
+fn a_copy_of_a_solid_with_a_hollow_on_the_wall_is_told_of_too() {
+    let mut w = W::default();
+    let mut all = loose_box(&mut w, [0.0; 3], [10.0; 3]);
+    all.extend(loose_box(&mut w, [4.0, 2.0, 2.0], [10.0, 8.0, 8.0]));
+    let shell = closed_shell(&mut w, &all);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let to = w.add("CARTESIAN_POINT('',(20.,0.,0.))");
+    let by = w.add(format!(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#{to},1.,$)"
+    ));
+    let copy = w.add(format!("SOLID_REPLICA('',#{solid},#{by})"));
+    let i = imported(&w.file(&[copy]), &ReadOptions::default().closing_gaps());
+    // the faces `loose_box` makes and leaves out are read as sheets beside it
+    let b = i.built.iter().find(|b| b.entity == copy).unwrap();
+    assert!((vol(b) - 784.0).abs() < 1e-6, "{}", vol(b));
+    let told: Vec<_> = (b.notes.iter())
+        .filter_map(|n| match *n {
+            Note::HollowOnWall { face, wall } => Some((face, wall)),
+            _ => None,
+        })
+        .collect();
+    let [(face, wall)] = told[..] else {
+        panic!("{:?}", b.notes);
+    };
+    assert!(face.is_some() && wall.is_some() && face != wall);
+    let said = ImportWarning::HollowOnWall {
+        body: b.entity,
+        face,
+        wall,
+    };
+    assert_eq!(i.read.report.warnings, [said]);
+    assert!(b.faces.is_empty());
+    let on_wall = |w: &Warning| matches!(w.kind, WarningKind::HollowOnWall { .. });
+    assert!(!b.warnings().iter().any(on_wall));
 }

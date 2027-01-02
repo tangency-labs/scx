@@ -16,6 +16,14 @@
 //! at the end face, down to nothing, so it is refused, with what is within half a resolution under it, and the
 //! size named is one resolution less.
 //!
+//! Where the side leans to the wall towards the end face, the stuck ball's foot on the wall is behind the one
+//! on the side, and the round reaches the end face only if that foot does ([`Wall::room`]). The ball is then
+//! the one that touches the wall on the end face itself. Such a round is refused as the plan refuses one
+//! whose roll-on over the seam doesn't come to the end ([`TraceError::RollOn`]), and the size told is the one
+//! its faces hold: whether the plan reads that roll-on first depends on what its proofs show of the seam, which
+//! a turned part's rounding changes, and one just under this limit is not always built. Where the end face is not flat the side's foot alone
+//! is read: the limit told is then no less than the true one, and the size named is built first as any other.
+//!
 //! They end at the corner's own radius. A ball smaller than it rolls in the earlier round, and one that is
 //! stuck there has no answer. At that radius and above nothing rolls in it (row `PF12262`): the two rounds
 //! trim each other, as asked together. So a stuck ball is refused, not trimmed: that would be a second method
@@ -38,7 +46,7 @@ use scx_surface::blend::Section;
 use crate::flat::{pay, read_as};
 use crate::insert::{FitSite, InsertError};
 use crate::plan::{Character, Plan, character};
-use crate::{Bend, BlendAsk, PlanError, Size};
+use crate::{Bend, BlendAsk, PlanError, Size, TraceError};
 
 /// The largest sine or cosine between directions read as parallel or square to each other.
 const ONE_WAY: f64 = 1e-9;
@@ -84,6 +92,80 @@ impl Wall {
         }
     }
 
+    /// The unit normal into the material of this wall where it is nearest to `p`.
+    fn inward(self, p: Point3, up: Vec3) -> Option<Vec3> {
+        match self {
+            Self::Round { centre, hole, .. } => {
+                let d = Vec3::from(level(p - centre, up).normalized()?);
+                Some(if hole { d } else { -d })
+            }
+            Self::Flat { inward, .. } => Some(inward),
+        }
+    }
+
+    /// Where this wall is first met from `q`, in the material, along the level `way`.
+    fn met(self, q: Point3, way: Vec3, up: Vec3) -> Option<Point3> {
+        let t = match self {
+            Self::Round {
+                centre,
+                radius,
+                hole,
+            } => {
+                let d = level(q - centre, up);
+                let (a, b) = (way.dot(way), d.dot(way));
+                let root = (b * b - a * (d.dot(d) - radius * radius)).sqrt();
+                (if hole { -b - root } else { -b + root }) / a
+            }
+            Self::Flat { on, inward } => (on - q).dot(inward) / way.dot(inward),
+        };
+        (t > 0.0 && t.is_finite()).then(|| q + way * t)
+    }
+
+    /// The largest ball that is not stuck before the end face, `q` and `m` as for [`Wall::ball`], `on` as
+    /// for [`Wall::narrows`] and `out` the end face's normal out of the part, where that is flat.
+    ///
+    /// A stuck ball's round ends on the arc between its two feet, level with `q`, which bulges the way the
+    /// room narrows: it is past the end face where both feet are. Where the side is square to the end face
+    /// its own foot comes there last. Where the side leans to the wall the wall's foot does, and the ball is
+    /// the one that touches the wall on the end face. Past the narrowest place beside a hole there is none to
+    /// be stuck: the ball that place holds is the largest.
+    ///
+    /// With it, whether the wall's foot is the one that holds it up.
+    fn room(
+        self,
+        q: Point3,
+        m: Vec3,
+        [up, on]: [Vec3; 2],
+        out: Option<Vec3>,
+    ) -> Option<(f64, bool)> {
+        let by_side = self.ball(q, m, up)?;
+        let Some(out) = out else {
+            return Some((by_side, false));
+        };
+        let w = self.inward(q + m * by_side, up)?;
+        if (m - w).dot(out) >= -ONE_WAY {
+            return Some((by_side, false));
+        }
+        let way = out.cross(up);
+        let way = if way.dot(m) < 0.0 { -way } else { way };
+        let p = self.met(q, way, up)?;
+        let w = self.inward(p, up)?;
+        let over = 1.0 - w.dot(m);
+        let by_wall = (p - q).dot(m) / over;
+        if over <= ONE_WAY || by_wall <= 0.0 || !by_wall.is_finite() {
+            return None;
+        }
+        let ball = match self {
+            Self::Round {
+                centre,
+                radius,
+                hole: true,
+            } if !self.narrows(p + (w - m) * by_wall, on) => 0.5 * ((centre - q).dot(m) - radius),
+            _ => by_wall,
+        };
+        Some((ball.min(by_side), true))
+    }
+
     /// Whether the room between this wall and a side along `on`, the unit direction out of the part past the
     /// end face, gets no wider up to `q` on that face.
     fn narrows(self, q: Point3, on: Vec3) -> bool {
@@ -104,7 +186,8 @@ fn level(v: Vec3, up: Vec3) -> Vec3 {
 
 /// The first round of `plan` with no room beside a rounded corner at an end of its chain (module docs), as
 /// too large: the side it is stuck at, where the corner's round runs into it on the end face, the largest
-/// size that is not, and the corner's radius, from which it is trimmed.
+/// size that is not, and the corner's radius, from which it is trimmed. One held up at its wall is refused
+/// for its roll-on instead, and sized on its faces.
 ///
 /// # Errors
 ///
@@ -152,10 +235,18 @@ pub(crate) fn refused(
                 budget: &mut *budget,
                 stop,
             };
-            let Some((ball, site)) = at.stuck(edge, vertex)? else {
+            let Some(Stuck { ball, site, behind }) = at.stuck(edge, vertex)? else {
                 continue;
             };
             if size.mm() > ball - near {
+                if let Some((boundary, face)) = behind {
+                    let cause = TraceError::RollOn {
+                        edge,
+                        boundary,
+                        face,
+                    };
+                    return Err(InsertError::Plan(PlanError::trace(chain.ask(), cause)));
+                }
                 let fits = (ball - step).max(0.0);
                 return Err(InsertError::too_large_at(edge, fits, Some(site)));
             }
@@ -174,6 +265,16 @@ struct Turn {
     back: VertexId,
     at: VertexId,
     end: FaceId,
+}
+
+/// A ball that is stuck before the end face.
+struct Stuck {
+    /// The smallest that is.
+    ball: f64,
+    site: FitSite,
+    /// Where its foot on the wall holds it up ([`Wall::room`]): the seam its other foot rolls over, and the
+    /// corner's round past it.
+    behind: Option<(EdgeId, FaceId)>,
 }
 
 /// The reading of one end.
@@ -349,11 +450,7 @@ impl Corner<'_> {
 
     /// The size from which a round along `edge` is stuck before its end `vertex`, and where, for one smaller
     /// than the corner's round there; `None` where the end is not of the kind judged.
-    fn stuck(
-        &mut self,
-        edge: EdgeId,
-        vertex: VertexId,
-    ) -> Result<Option<(f64, FitSite)>, InsertError> {
+    fn stuck(&mut self, edge: EdgeId, vertex: VertexId) -> Result<Option<Stuck>, InsertError> {
         pay(1, self.budget, self.stop)?;
         let Some([a, b]) = self.body.edge_face_pair(edge) else {
             return Ok(None);
@@ -373,13 +470,13 @@ impl Corner<'_> {
         edge: EdgeId,
         vertex: VertexId,
         (top, wall): (FaceId, FaceId),
-    ) -> Result<Option<(f64, FitSite)>, InsertError> {
+    ) -> Result<Option<Stuck>, InsertError> {
         // along the end face to the corner round's upper corner, over the edge there, and along the end face
         // again to its lower one, over each piece of a round that is split along itself
         let Some(mut turn) = self.along_end(vertex, top, (wall, edge), None)? else {
             return Ok(None);
         };
-        let whole = turn.beyond;
+        let (whole, seam) = (turn.beyond, turn.edge);
         let Some((_, axis, corner, hollow)) = self.cylinder(whole)? else {
             return Ok(None);
         };
@@ -444,7 +541,8 @@ impl Corner<'_> {
         if !wall.narrows(lower, on.into()) {
             return Ok(None);
         }
-        let Some(ball) = wall.ball(lower, inward, under) else {
+        let out = self.flat(turn.end)?.map(|(_, into)| -into);
+        let Some((ball, by_wall)) = wall.room(lower, inward, [under, on.into()], out) else {
             return Ok(None);
         };
         // larger than the corner before it is stuck: its foot never leaves the flat
@@ -456,7 +554,11 @@ impl Corner<'_> {
             at: Some(lower),
             from: Some(corner),
         };
-        Ok(Some((ball, site)))
+        Ok(Some(Stuck {
+            ball,
+            site,
+            behind: by_wall.then_some((seam, whole)),
+        }))
     }
 }
 
@@ -526,6 +628,98 @@ mod tests {
         assert_eq!(flat(1.0, 0.0).ball(q, m, UP), None);
     }
 
+    /// Beside a side that leans to the wall the largest ball is the one whose last foot comes to the end face:
+    /// it touches both, and the nearer of its feet is on the end. The side goes up through the origin, and
+    /// the end face is `x = 0`, square to the top or leaning.
+    #[test]
+    fn a_ball_beside_a_leaning_side_is_stuck_where_its_last_foot_comes_to_the_end() {
+        let q = Point3::new(0.0, 0.0, 4.0);
+        let flat = |degrees: f64| {
+            let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+            Wall::Flat {
+                on: Point3::new(0.0, 2.5, 0.0),
+                inward: Vec3::new(-sin, -cos, 0.0),
+            }
+        };
+        let post = Wall::Round {
+            centre: Point3::new(-3.0, -7.0, 0.0),
+            radius: 10.0,
+            hole: false,
+        };
+        let walls = [
+            flat(0.0),
+            flat(20.0),
+            flat(-15.0),
+            hole(1.5, 7.0, 4.0),
+            post,
+        ];
+        for lean in [0.0, 5.0, 20.0, 30.0, 40.0] {
+            let (sin, cos) = fmath::sin_cos(f64::to_radians(lean));
+            // the side rises towards the end, its normal into the material leading back from it
+            let (m, on) = (Vec3::new(-sin, cos, 0.0), Vec3::new(cos, sin, 0.0));
+            for (k, wall) in walls.into_iter().enumerate() {
+                if !wall.narrows(q, on) {
+                    continue;
+                }
+                for end in [Vec3::X, Vec3::new(0.8, 0.0, 0.6)] {
+                    let r = wall.room(q, m, [UP, on], Some(end)).unwrap().0;
+                    // the centre, `r` from the side, `along` it from the corner, and the wall's foot
+                    let w = |c: Point3| wall.inward(c, UP).unwrap();
+                    let off = |c: Point3| match wall {
+                        Wall::Round { centre, radius, .. } => {
+                            (level(c - centre, UP).length() - radius).abs()
+                        }
+                        Wall::Flat { on, inward } => (c - on).dot(inward),
+                    };
+                    let (mut back, mut past) = (-20.0, 20.0);
+                    for _ in 0..200 {
+                        let t = 0.5 * (back + past);
+                        // the nearer foot, past the end or not
+                        let c = q + on * t + m * r;
+                        let feet = [c - m * r, c - w(c) * r];
+                        if feet.iter().all(|f| f.x >= 0.0) {
+                            past = t;
+                        } else {
+                            back = t;
+                        }
+                    }
+                    let c = q + on * past + m * r;
+                    assert!((off(c) - r).abs() < 1e-9, "{lean} {k}: {r} {}", off(c));
+                    // for the side's foot alone it is at least as large
+                    assert!(r <= wall.ball(q, m, UP).unwrap() + 1e-12, "{lean} {k}");
+                }
+            }
+        }
+        // the block of `tests/round_turns_back.rs`, 0.8 and 0.3 short of the place its front ends at:
+        // (1.5 + 0.8 sin 30) / (1 + cos 30)
+        let (sin, cos) = fmath::sin_cos(30_f64.to_radians());
+        let top = Wall::Flat {
+            on: Point3::ORIGIN,
+            inward: -Vec3::Y,
+        };
+        for short in [0.8, 0.3] {
+            let q = Point3::new(-short, -(1.5 + short * sin) / cos, 0.0);
+            let (m, on) = (Vec3::new(-sin, cos, 0.0), Vec3::new(cos, sin, 0.0));
+            let r = top.room(q, m, [UP, on], Some(Vec3::X)).unwrap().0;
+            assert!((r - (1.5 + short * sin) / (1.0 + cos)).abs() < 1e-14, "{r}");
+        }
+    }
+
+    /// Where the room widens again before the wall's foot comes to the end, the narrowest place holds the
+    /// largest ball.
+    #[test]
+    fn a_ball_is_stuck_at_the_narrowest_place_beside_a_hole() {
+        let (sin, cos) = fmath::sin_cos(30_f64.to_radians());
+        let (m, on) = (Vec3::new(-sin, cos, 0.0), Vec3::new(cos, sin, 0.0));
+        // the hole's axis 6 over the side, 0.2 past the corner along it
+        let q = Point3::new(0.0, 0.0, 4.0);
+        let c = q + m * 6.0 + on * 0.2;
+        let wall = hole(c.x, c.y, 4.0);
+        assert!(wall.narrows(q, on));
+        let (r, by_wall) = wall.room(q, m, [UP, on], Some(Vec3::X)).unwrap();
+        assert!(by_wall && (r - 1.0).abs() < 1e-12, "{r}");
+    }
+
     /// A wall `w` thick along `y`, its upper edge at `x = 0` rounded 3.
     fn wall(w: f64) -> Brep {
         // (z, x)
@@ -572,7 +766,7 @@ mod tests {
             at.stuck(edge, vertex)
         };
         let mut all = Budget::unlimited();
-        let (ball, site) = read(&mut all, &Stop::new()).unwrap().unwrap();
+        let Stuck { ball, site, .. } = read(&mut all, &Stop::new()).unwrap().unwrap();
         assert!((ball - 2.25).abs() < 1e-12, "{ball}");
         assert_eq!(site.from, Some(3.0));
         assert!(

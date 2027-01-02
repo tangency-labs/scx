@@ -22,6 +22,7 @@ use std::sync::Arc;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::invert::Inversion;
 use scx_num::tol::rounding_of_copies;
 use scx_num::vector3d::{Point3, Vec3};
@@ -77,7 +78,7 @@ enum Lie {
     /// On a circle: its centre, its axis and its radius.
     Circle(Point3, Vec3, f64),
     /// In the box of a spline's control points.
-    Within([f64; 3], [f64; 3]),
+    Within(Extent3d),
     /// Anywhere: nothing is asked of the curve's kind.
     Anywhere,
 }
@@ -91,16 +92,12 @@ impl Lie {
                 Self::Circle(frame.origin(), frame.z().as_vec(), c.radius().mm())
             }
             Curve::Nurbs(n) => {
-                let mut lo = [f64::INFINITY; 3];
-                let mut hi = [f64::NEG_INFINITY; 3];
+                let mut hull = Hull3d::EMPTY;
                 for (k, p) in n.points().iter().enumerate() {
                     ask.poll(k)?;
-                    for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(p) {
-                        *l = l.min(*x);
-                        *h = h.max(*x);
-                    }
+                    hull.add(Point3::from(*p));
                 }
-                Self::Within(lo, hi)
+                hull.finish().map_or(Self::Nowhere, Self::Within)
             }
             _ => Self::Anywhere,
         })
@@ -115,8 +112,8 @@ impl Lie {
                 let high = v.dot(*up);
                 high.abs() <= near && ((v - *up * high).length() - radius).abs() <= near
             }
-            Self::Within(lo, hi) => (p.to_array().iter().zip(lo.iter().zip(hi)))
-                .all(|(x, (l, h))| l - near <= *x && *x <= h + near),
+            // (a point or a distance that is no number is told to lie nowhere)
+            Self::Within(held) => p.is_finite() && !near.is_nan() && held.contains_point(p, near),
             Self::Anywhere => true,
         }
     }

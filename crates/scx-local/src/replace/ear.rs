@@ -18,10 +18,13 @@
 //!
 //! The corners alone do not tell it. Between the ends that passed, where the point is past both third faces, the
 //! four faces can leave the piece between `w` and `a`, or close over it, and then the two third faces meet and it
-//! flips. The way the faces move decides: what a move into the solid takes away lies behind the faces it moves,
-//! so a point behind both `w` and `a` stays solid, and a hollow edge turns over. A move out of the solid does the
-//! same with solid and air changed about, for a convex edge. A wall that goes into the solid at a convex edge (a
-//! bar's end wall below a roof that gets steeper) parts from the roof's run.
+//! flips. No look at the four planes tells which: a bar whose slanted wall moves out past a fold of its roof has the
+//! planes of this notch, solid and air changed about, and there the wall runs on under the roof's next run and the
+//! edge is gone. What is asked for decides. A shell's cavity is as deep in the solid as the wall is thick: the face
+//! `s` bounds the solid outside `a` alone and `t` outside `w` alone, so a point behind the moved `w` and `a` is that
+//! deep below all four, and belongs to the cavity. So only a body offset inward whole is asked
+//! ([`super::Moves::inset`]), at a hollow edge, where `w` and `a` go equally far and `s` and `t` as far or not at all
+//! (an opening). Where faces are moved, they run on over each other, and the edge flips.
 //!
 //! A round in the chamfer's place touches the front, and its edge there is neither convex nor hollow. It is taken
 //! as what the round is a little way off: hollow where the round bends out of the solid from the front, convex where it bends
@@ -117,7 +120,7 @@ impl Work<'_, '_> {
         faces: [FaceId; 2],
         ends: [VertexId; 2],
     ) -> Result<bool, LocalError> {
-        if faces[0] == faces[1] || ends[0] == ends[1] {
+        if !self.moves.inset || faces[0] == faces[1] || ends[0] == ends[1] {
             return Ok(false);
         }
         super::joints::turn(1, self.budget, self.stop)?;
@@ -132,21 +135,23 @@ impl Work<'_, '_> {
             return Ok(false);
         };
         let [w, a] = faces;
-        Ok(turned([c, d]) && self.all_move(c.convex[0], [w, a, s, t]))
+        Ok(!c.convex[0] && turned([c, d]) && self.all_in([w, a, s, t]))
     }
 
-    /// Whether the moves are known and none of `faces` goes into the solid (`out`), or none out of it.
-    fn all_move(&self, out: bool, faces: [FaceId; 4]) -> bool {
-        let along = &self.moves.along;
-        !along.is_empty()
-            && faces.into_iter().all(|f| {
-                let by = along.get(&f).copied().unwrap_or(0.0);
-                // A face that stays goes neither way.
-                by == 0.0
-                    || self
-                        .solid_behind(f)
-                        .is_some_and(|b| (b == (by > 0.0)) == out)
-            })
+    /// Whether `w` and `a` go into the solid equally far, and `s` and `t` as far or not at all.
+    fn all_in(&self, [w, a, s, t]: [FaceId; 4]) -> bool {
+        // How far a face goes into the solid, below 0 out of it.
+        let deep = |f: FaceId| match self.moves.along.get(&f) {
+            Some(&by) if by != 0.0 => self.solid_behind(f).map(|b| if b { -by } else { by }),
+            _ => Some(0.0),
+        };
+        let Some(by) = deep(w).filter(|by| *by > 0.0) else {
+            return false;
+        };
+        deep(a) == Some(by)
+            && [s, t]
+                .into_iter()
+                .all(|f| deep(f).is_some_and(|d| d == 0.0 || d == by))
     }
 
     /// [`Self::turned_over`] for the faces round `e` as listed.

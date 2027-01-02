@@ -205,7 +205,7 @@ fn side(curve: Curve, lo: f64, hi: f64) -> BoundaryCurve {
     BoundaryCurve {
         source: CurveSource::Side(PatchSide::new(curve, Extent1d::new(lo, hi).unwrap())),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 

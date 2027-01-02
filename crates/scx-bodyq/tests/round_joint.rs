@@ -15,16 +15,17 @@
 use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, CircleJoints, Conic2, Coverage, Ellipse3, JointCircle, Near,
-    OutwardPlane, PlaneCylinder, along_axis_to_plane, area_left, band_coverage, circle_joint_bands,
-    circle_off_plane, circle_on_plane, ellipse_in_frame, join_on_circles, onto_cylinder,
-    plane_meets_cylinder,
+    BodyqError, BodyqRefusal, BodyqUnsupported, CircleJoints, Conic2, Coverage, Ellipse3,
+    JointCircle, Near, OutwardPlane, PlaneCylinder, along_axis_to_plane, area_left, band_coverage,
+    circle_joint_bands, circle_off_plane, circle_on_plane, ellipse_in_frame, join_on_circles,
+    onto_cylinder, plane_meets_cylinder,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 
@@ -847,4 +848,56 @@ fn a_tube_at_a_plates_edge_is_partial_and_the_sheet_keeps_its_edge() {
         ..tube(c)
     };
     assert!(join(&[square(30.0, vec![])], &[], 0.0, &[bad]).is_err());
+}
+
+/// A sheet whose tip runs 1.5 resolutions past the circle a wall thickness outside the tube. The
+/// circle's stretch inside the tip is nowhere clear of the tip's sides, so what the sheet covers
+/// there cannot be decided. Such a sheet is valid: the joint is not supported.
+#[test]
+fn a_joint_whose_boolean_is_undecided_is_not_supported() {
+    let c = Point2::new(3.0, -4.0);
+    let (out, across) = (Vec2::new(0.6, 0.8), Vec2::new(-0.8, 0.6));
+    let past = 1.5 * res().zone().mm();
+    let at = |r: f64, t: f64| c + out * r + across * t;
+    let tip = 12.0 - past;
+    let pts = [
+        at(tip, 0.0),
+        at(tip + 6.0, 3.0),
+        at(tip + 10.0, 3.0),
+        at(tip + 10.0, -3.0),
+        at(tip + 6.0, -3.0),
+    ];
+    let outer = (0..5)
+        .map(|k| Segment::line(pts[k], pts[(k + 1) % 5]))
+        .collect();
+    let sheet = Region::new(outer, vec![], res()).unwrap();
+    let e = join(&[sheet], &[], 0.0, &[tube(c)]).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:?}");
+    assert_eq!(
+        e,
+        BodyqError::Unsupported(BodyqUnsupported::Joint { circle: 0 })
+    );
+}
+
+/// A plate with the tube's bore (radius 8) and a hole of radius 0.5 that touches the circle a wall
+/// thickness outside the tube (radius 12) from inside, in three directions. What the plate covers
+/// of the band beside the tube touches itself there. Along the axes the touch is exact and found as
+/// one. In the slanted direction the hole's centre is rounded, and whether the two touch is not
+/// decided. Neither is a fault of the sheet.
+#[test]
+fn a_joint_where_the_sheet_touches_itself_is_not_supported() {
+    let c = Point2::new(3.0, -4.0);
+    let pinched = BodyqUnsupported::JointPinched { circle: 0 };
+    let undecided = BodyqUnsupported::Joint { circle: 0 };
+    for (out, cause) in [
+        ((1.0, 0.0), pinched),
+        ((0.0, 1.0), pinched),
+        ((0.6, 0.8), undecided),
+    ] {
+        let beside = c + Vec2::new(out.0, out.1) * 11.5;
+        let plate = square(30.0, vec![hole(c, 8.0), hole(beside, 0.5)]);
+        let e = join(&[plate], &[], 0.0, &[tube(c)]).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{out:?}: {e:?}");
+        assert_eq!(e, BodyqError::Unsupported(cause), "{out:?}");
+    }
 }

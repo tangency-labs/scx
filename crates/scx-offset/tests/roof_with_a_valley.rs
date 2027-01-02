@@ -19,7 +19,7 @@ use scx_num::fmath::hypot;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_offset::{Join, OffsetError, PastEnd, direct, offset_faces_with};
 
 /// The plane z = p x + q y + r.
 type Plane = [f64; 3];
@@ -76,6 +76,14 @@ fn under([a, b, c, d]: Roof) -> f64 {
     40.0 * 400.0 + least(&[a, c, d]) + least(&[b, c, d]) - least(&[a, b, c, d])
 }
 
+/// What stays past the valley where the moved plane `to` stops at the end of `beside`: the stock over both of them and
+/// under the `others`, of which one rises past the valley. Over the greater of two and under the least of the rest is
+/// each once, less both.
+pub(crate) fn stays(beside: Plane, to: Plane, others: &[Plane]) -> f64 {
+    let with = |more: &[Plane]| least(&[others, more].concat());
+    with(&[]) - with(&[beside]) - with(&[to]) + with(&[beside, to])
+}
+
 /// All that is under `plane`, far enough out.
 fn below([p, q, r]: Plane, cx: &mut Cx<'_>) -> Brep {
     let down = Vec3::new(p, q, -1.0);
@@ -119,14 +127,21 @@ enum By {
 }
 const ALL: [By; 3] = [By::Offset, By::Direct, By::Plain];
 
-fn go(body: &Brep, faces: &[FaceId], d: f64, by: By, proofs: Proofs) -> Result<Brep, OffsetError> {
+fn go(
+    body: &Brep,
+    faces: &[FaceId],
+    d: f64,
+    (by, past): (By, PastEnd),
+    proofs: Proofs,
+) -> Result<Brep, OffsetError> {
+    let motion = Motion::Offset(mm(-d));
     run(proofs, |cx| match by {
         By::Offset => {
             let asks: Vec<_> = faces.iter().map(|&f| (f, mm(-d))).collect();
-            offset_faces(body, &asks, Join::Extend, cx).map(|x| x.body)
+            offset_faces_with(body, &asks, Join::Extend, past, cx).map(|x| x.body)
         }
-        By::Direct => direct::move_faces(body, faces, Motion::Offset(mm(-d)), cx).map(|x| x.body),
-        By::Plain => scx_local::move_faces(body, faces, Motion::Offset(mm(-d)), cx)
+        By::Direct => direct::move_faces_with(body, faces, motion, past, cx).map(|x| x.body),
+        By::Plain => scx_local::move_faces_with(body, faces, motion, past, cx)
             .map(|x| x.body)
             .map_err(OffsetError::Local),
     })
@@ -142,14 +157,20 @@ fn size(body: &Brep) -> f64 {
 
 /// The plane `which` of `roof` in by `d`: a clean body of the volume `want`ed, in both proof modes.
 fn goes(roof: Roof, which: usize, d: f64, want: f64, bys: &[By]) {
+    goes_past(roof, (which, d, PastEnd::Stop), want, bys);
+}
+
+/// [`goes`], with the choice past an end.
+fn goes_past(roof: Roof, (which, d, past): (usize, f64, PastEnd), want: f64, bys: &[By]) {
     let body = column(roof);
     let was = size(&body) - under(roof);
     assert!(was.abs() < 1e-7, "{roof:?} as given: off by {was:e}");
     let faces = faces_on(&body, roof[which]);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for &by in bys {
-            let name = format!("{roof:?}, plane {which} in by {d}, {by:?}, {proofs:?}");
-            let made = go(&body, &faces, d, by, proofs).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let name = format!("{roof:?}, plane {which} in by {d}, {past:?}, {by:?}, {proofs:?}");
+            let made =
+                go(&body, &faces, d, (by, past), proofs).unwrap_or_else(|e| panic!("{name}: {e}"));
             let checked = run(proofs, |cx| {
                 scx_check::check(&made, cx, scx_check::Scope::Full)
             });
@@ -168,6 +189,9 @@ const VALLEY: Roof = [
 ];
 
 /// Edges close on the way and a piece counted wrong shows in the body, so these were refused.
+///
+/// The face touches the first plane alone of the two that meet in the valley, and goes past that one's end there. It stops on
+/// its plane, and the stock under the second one stays; saved features keep the cut to the second.
 #[test]
 fn a_plane_goes_in_past_the_edges_that_close() {
     let roof = [
@@ -177,7 +201,10 @@ fn a_plane_goes_in_past_the_edges_that_close() {
         [0.9, 1.0, 2.4],
     ];
     for d in [0.7, 1.5, 2.5] {
-        goes(roof, 2, d, under(moved(roof, 2, d)), &[By::Offset]);
+        let through = under(moved(roof, 2, d));
+        goes_past(roof, (2, d, PastEnd::AsBefore), through, &[By::Offset]);
+        let left = stays(roof[0], moved(roof, 2, d)[2], &[roof[1], roof[2], roof[3]]);
+        goes(roof, 2, d, through + left, &[By::Offset]);
     }
     let roof = [
         [-0.5, 0.7, 1.3],
@@ -186,7 +213,10 @@ fn a_plane_goes_in_past_the_edges_that_close() {
         [0.6, -0.9, -2.5],
     ];
     for d in [1.1, 2.0] {
-        goes(roof, 3, d, under(moved(roof, 3, d)), &[By::Offset]);
+        let through = under(moved(roof, 3, d));
+        goes_past(roof, (3, d, PastEnd::AsBefore), through, &[By::Offset]);
+        let left = stays(roof[0], moved(roof, 3, d)[3], &[roof[1], roof[2], roof[3]]);
+        goes(roof, 3, d, through + left, &[By::Offset]);
     }
 }
 

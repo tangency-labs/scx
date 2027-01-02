@@ -119,20 +119,6 @@ fn unit(x: Ivl) -> Result<Ivl> {
     }
 }
 
-/// `x^2`, rounded outward.
-fn square(x: Ivl) -> Ivl {
-    if !x.is_finite() {
-        return Ivl::whole();
-    }
-    let low = if x.lo <= 0.0 && x.hi >= 0.0 {
-        0.0
-    } else {
-        x.lo.abs().min(x.hi.abs())
-    };
-    let high = x.lo.abs().max(x.hi.abs());
-    Ivl::outward_ulp(low * low, high * high)
-}
-
 /// One Bézier span of a rim on the common parameter `[start, end]`.
 struct Span {
     start: Ivl,
@@ -426,9 +412,9 @@ fn difference(
 /// The distance of a projected homogeneous coefficient from the origin, enclosed.
 fn distance(point: Coefficient) -> Result<Ivl> {
     let [x, y, z, w] = point;
-    let square = [x, y, z]
-        .into_iter()
-        .fold(Ivl::from(0.0), |sum, c| sum.add_ulp(square(c.div_ulp(w))));
+    let square = [x, y, z].into_iter().fold(Ivl::from(0.0), |sum, c| {
+        sum.add_ulp(c.div_ulp(w).square_ulp())
+    });
     if !square.is_finite() {
         return Err(RimError::Invalid);
     }

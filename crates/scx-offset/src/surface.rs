@@ -22,7 +22,7 @@ use std::sync::Arc;
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
-use scx_num::domain::{ParamDomain, UvDomain};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -284,6 +284,30 @@ pub(crate) fn fold_on(
 ) -> Result<(), OffsetSurfaceError> {
     Offset::fold_on(surface, d, (regular, region), budget, stop)
         .map(|_| ())
+        .map_err(|e| from_surface(OffsetError::Definition(e), d.mm()))
+}
+
+/// How much tighter than the wall, of its thickness, a bend is read before the wall is taken to fold
+/// there. Where a surface bends alike every way the reading takes the root of a difference that is
+/// nothing but rounding, and comes out tighter by a few 1e-8.
+const READ_TO_FOLD: f64 = 1e-6;
+
+/// Whether `surface` is read to bend tighter than `d` somewhere on the face's own part (`region`) of
+/// its box `regular`, by more than rounding ([`READ_TO_FOLD`], [`Offset::least_bend_read`]): its offset folds there, which
+/// a fold check stopped at its cap doesn't say. Read at samples, so `false` says nothing.
+///
+/// # Errors
+///
+/// The budget's and the stop's, and [`Offset::least_bend_read`]'s.
+pub(crate) fn read_to_fold(
+    surface: &Surface,
+    d: Length,
+    (regular, region): (Extent2d, &dyn FaceRegion),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetSurfaceError> {
+    Offset::least_bend_read(surface, d, (regular, region), budget, stop)
+        .map(|least| least < d.mm().abs() * (1.0 - READ_TO_FOLD))
         .map_err(|e| from_surface(OffsetError::Definition(e), d.mm()))
 }
 
@@ -581,7 +605,7 @@ fn defined(
     // the revolution of its offset meridian, over the whole generator but for a pole the
     // face's box (`over`'s `v`) stops short of ([`generator_span`], row PF5319).
     if surface.offsets_as_revolution() {
-        let spanned = match over.and_then(|b| clamped(b, &surface.domain())) {
+        let spanned = match over.and_then(|b| clamped(b, surface)) {
             Some(b) => generator_span(surface, b.y_interval()).map_err(|e| {
                 from_surface(OffsetError::Revolved(RevolvedError::Built(e)), d.mm())
             })?,
@@ -600,7 +624,7 @@ fn defined(
         }
     }
     let over = over
-        .and_then(|b| clamped(b, &surface.domain()))
+        .and_then(|b| clamped(b, surface))
         .ok_or(OffsetSurfaceError::NoBox)?;
     // The route is decided before any fit, never retried: a net read as a revolution takes
     // the revolution of its offset meridian, whose normal at a pole is the meridian's (where
@@ -639,7 +663,7 @@ pub(crate) fn fitted(
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
     let (regular, region) = regular
-        .and_then(|r| Some((clamped(r.over, &surface.domain())?, r.region)))
+        .and_then(|r| Some((clamped(r.over, surface)?, r.region)))
         .unwrap_or((over, &WholeBox));
     // An operation on a body of tolerance `zone` lets a runaway fit be fitted again at its
     // floor (the pin's retry, #33805); an explicit ask (no zone) keeps its aim.
@@ -941,7 +965,7 @@ fn spindle(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
-    let over = clamped(over, &surface.domain()).ok_or(OffsetSurfaceError::NoBox)?;
+    let over = clamped(over, surface).ok_or(OffsetSurfaceError::NoBox)?;
     let made = Offset::new(surface.clone(), Length::from_mm(d), over, aim, budget, stop)
         .and_then(|o| Procedural::new(Definition::Offset(o)))
         .map_err(|e| from_surface(OffsetError::Definition(e), d))?;
@@ -952,23 +976,20 @@ fn spindle(
     ))
 }
 
-/// `b` within the domain's ends (a face's box is an enclosure of its pcurves, and may pass a
+/// `b` within the ends of `s`'s domain (a face's box is an enclosure of its pcurves, and may pass a
 /// knot domain's end by a rounding); `None` where nothing is left. Along a period only such a
-/// rounding is taken off: a face across the cut keeps its box.
-pub(crate) fn clamped(b: Extent2d, domain: &UvDomain) -> Option<Extent2d> {
-    let side = |e: Extent1d, p: &ParamDomain| match *p {
+/// rounding is taken off ([`scx_surface::up_to_cut`]): a face across the cut keeps its box.
+pub(crate) fn clamped(b: Extent2d, s: &Surface) -> Option<Extent2d> {
+    let side = |e: Extent1d, p: ParamDomain| match p {
         ParamDomain::Bounded(k) => Extent1d::new(e.min().max(k.min()), e.max().min(k.max())),
         ParamDomain::AtLeast { from, .. } => Extent1d::new(e.min().max(from), e.max()),
         ParamDomain::AtMost { to, .. } => Extent1d::new(e.min(), e.max().min(to)),
-        ParamDomain::Periodic { .. } => {
-            let (lo, hi) = p.up_to_cut(e.min(), e.max());
-            Extent1d::new(lo, hi)
-        }
-        ParamDomain::Unbounded => Some(e),
+        ParamDomain::Periodic { .. } | ParamDomain::Unbounded => Some(e),
     };
+    let (b, domain) = (scx_surface::up_to_cut(s, b)?, s.domain());
     Some(Extent2d::from_intervals(
-        side(b.x_interval(), &domain.u)?,
-        side(b.y_interval(), &domain.v)?,
+        side(b.x_interval(), domain.u)?,
+        side(b.y_interval(), domain.v)?,
     ))
 }
 
@@ -976,7 +997,9 @@ pub(crate) fn clamped(b: Extent2d, domain: &UvDomain) -> Option<Extent2d> {
 mod tests {
     use super::*;
     use scx_num::frame::Sense;
+    use scx_nurbs_surface::ParamAxis;
     use scx_surface::{Cylinder, SideMargins};
+    use scx_testkit::bodies::{ROUNDED_LATE, ROUNDED_SHORT, quarter_arcs, round_net};
 
     /// Row PF5863: where a revolution's meridian cannot be continued, for want of budget, for a
     /// stop or for a net refused, the face has no offset: it is never the fitted offset that is
@@ -1018,5 +1041,64 @@ mod tests {
             refused(net, -1.0),
             OffsetSurfaceError::Surface(OffsetError::Revolved(net))
         );
+    }
+
+    /// A box on a closed net is taken back to the last knot where it runs a rounding past it, and is
+    /// kept up to there where the first knot and the period, rounded, end before it. At the first knot
+    /// the same: what is before it by a rounding goes, and nothing after it, also where the last knot
+    /// less the period rounds to a place past it.
+    #[test]
+    fn a_box_on_a_closed_net_keeps_its_last_spans() {
+        let rows = [0.0, 1.0].map(|z| quarter_arcs(5.0, 0).map(|[x, y]| [x, y, z]));
+        let [far, .., third, rounded, last] = ROUNDED_SHORT;
+        let [first, after, next, ..] = ROUNDED_LATE;
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let over = |[from, to]: [f64; 2]| match axis {
+                ParamAxis::U => Extent2d::from_bounds(from, 0.0, to, 1.0),
+                ParamAxis::V => Extent2d::from_bounds(0.0, from, 1.0, to),
+            };
+            for (corners, given, kept) in [
+                (ROUNDED_SHORT, [third, last], [third, last]),
+                (ROUNDED_SHORT, [third, 1.5 * last], [third, last]),
+                (ROUNDED_SHORT, [third, rounded], [third, rounded]),
+                (ROUNDED_SHORT, [far, third], [far, third]),
+                (ROUNDED_SHORT, [far - 0.5, third], [far, third]),
+                (ROUNDED_LATE, [first, next], [first, next]),
+                (ROUNDED_LATE, [1.5 * first, next], [first, next]),
+                (ROUNDED_LATE, [after, next], [after, next]),
+                (ROUNDED_LATE, [-9.0, next], [-9.0, next]),
+            ] {
+                let on = Surface::Nurbs(Arc::new(round_net(axis, corners, &rows).unwrap()));
+                let got = clamped(over(given).unwrap(), &on);
+                assert_eq!(got, over(kept), "{axis:?} {corners:?}: {given:?}");
+            }
+        }
+    }
+
+    /// A wall as thick as the radius a surface bends with every way at its tightest, 0.5 for `z = x^2 + y^2`,
+    /// isn't read to fold by the rounding of that reading (2e-8 there); one a little thicker is.
+    #[test]
+    fn a_wall_as_thick_as_the_least_bend_is_not_read_to_fold() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = [1.0, -1.0, 1.0];
+        let at = |i: usize| i as f64 - 1.0;
+        let points = (0..9)
+            .map(|n| [at(n / 3), at(n % 3), c[n / 3] + c[n % 3]])
+            .collect();
+        let net = NurbsSurface::new(k(), k(), Net::new(3, 3, points).unwrap(), None).unwrap();
+        let (s, whole) = (
+            Surface::from(net),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+        );
+        let folds = |d: f64| {
+            let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+            let region = &WholeBox;
+            read_to_fold(&s, Length::from_mm(d), (whole, region), budget, &stop).unwrap()
+        };
+        assert!(!folds(0.5));
+        assert!(folds(0.5 + 1e-5));
+        assert!(!folds(-0.5 - 1e-5));
     }
 }

@@ -347,8 +347,8 @@ pub(super) fn flattened(v: Vec3, n: Vec3) -> Vec3 {
 /// The step across the slab from `b` to the nearest point of the segment from `p` to `q`.
 fn toward(b: Vec3, p: Vec3, q: Vec3, n: Vec3) -> Vec3 {
     let (d, e) = (flattened(q - p, n), flattened(p - b, n));
-    let t = (-e.dot(d) / d.length_squared()).clamp(0.0, 1.0);
-    e + d * if t.is_finite() { t } else { 0.0 }
+    let (near, _) = scx_num::line::nearest_on_run(Point3::ORIGIN, e.to_point(), d);
+    near.to_vec()
 }
 
 /// A piece of the boundary of `W` (module docs): the control points of its image, a line with
@@ -752,7 +752,24 @@ impl NurbsSurface<3> {
         stop: &Stop,
         budget: &mut Budget,
     ) -> Result<PlanarFold> {
-        let points = self.points().points();
+        let Some(n) = self.plane_normal(zone) else {
+            return Ok(PlanarFold::NotPlanar);
+        };
+        if self.steps_unfolded(n) {
+            return Ok(PlanarFold::Unfolded);
+        }
+        self.planar_search(n, zone, side, stop, budget)
+    }
+
+    /// Whether the surface is planar to `zone` as [`planar_fold`](Self::planar_fold) reads it: where
+    /// this is false, its answer is [`PlanarFold::NotPlanar`], and only there.
+    #[must_use]
+    pub fn is_planar(&self, zone: f64) -> bool {
+        self.plane_normal(zone).is_some()
+    }
+
+    /// The normal of the plane the surface lies in to `zone`, if it lies in one.
+    fn plane_normal(&self, zone: f64) -> Option<Vec3> {
         let clamped = [ParamAxis::U, ParamAxis::V]
             .into_iter()
             .all(|a| self.knot_vector(a).is_clamped());
@@ -760,18 +777,9 @@ impl NurbsSurface<3> {
             .weights()
             .is_none_or(|w| w.points().iter().all(|&w| w > 0.0));
         if !clamped || !weighted {
-            return Ok(PlanarFold::NotPlanar);
+            return None;
         }
-        let Some(n) = across(points) else {
-            return Ok(PlanarFold::NotPlanar);
-        };
-        if !matches!(self.thickness(n), t if t < zone) {
-            return Ok(PlanarFold::NotPlanar);
-        }
-        if self.steps_unfolded(n) {
-            return Ok(PlanarFold::Unfolded);
-        }
-        self.planar_search(n, zone, side, stop, budget)
+        across(self.points().points()).filter(|n| matches!(self.thickness(*n), t if t < zone))
     }
 
     /// The search of [`Self::planar_fold`].

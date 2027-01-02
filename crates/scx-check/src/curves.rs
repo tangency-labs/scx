@@ -67,6 +67,7 @@ use scx_num::units::Resolution;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_record::{Record, Writer};
 
+use crate::crease_turn::kink::{self, Turned};
 use crate::crease_turn::{self, Reading};
 use crate::error::CheckError;
 use crate::findings::{Finding, ShapeOpen, Undecided};
@@ -378,6 +379,7 @@ fn read(
                 Memo::Miss(m) => miss = Some(m),
             }
         }
+        let mut open_corner = None;
         let (verdict, asked) = if let Some((scan, work)) = kept {
             if let Some(m) = scan.mark {
                 out.unchecked.push((id, m.site().owed()));
@@ -401,6 +403,23 @@ fn read(
         } else {
             let (mut asks, mut paid) = (Vec::new(), false);
             let mut pass = |test: ShapeTest, at: f64, budget: &mut Budget| {
+                if test == ShapeTest::Kink {
+                    // paid for whatever it answers, so the scan is not kept
+                    paid = true;
+                    let turned = kink::turned_by_faces(edge, at, zone, budget, stop)
+                        .map_err(crease_turn::cut_off)?;
+                    return Ok(match turned {
+                        Turned::Not => Pass::No,
+                        Turned::Faces => {
+                            asks.push((test, at, Some(Passed::Knee(corner_at(edge, at, 0.0)))));
+                            Pass::Run
+                        }
+                        Turned::Open => {
+                            open_corner.get_or_insert(at);
+                            Pass::Run
+                        }
+                    });
+                }
                 let before = budget.used();
                 let k = passed_at(edge, Some(interval), test, at, zone, budget, stop);
                 paid |= k.is_err() || budget.used() != before;
@@ -448,7 +467,14 @@ fn read(
             verdict
         });
         match verdict {
-            Ok(ShapeVerdict::Passes) => {}
+            Ok(ShapeVerdict::Passes) => {
+                if let Some(at) = open_corner {
+                    out.undecided.push(Undecided::CurveShape {
+                        edge: id,
+                        open: ShapeOpen::Corner { at },
+                    });
+                }
+            }
             Ok(ShapeVerdict::Fails { test, at }) => {
                 out.list.push(Finding::CurveShape { edge: id, test, at });
             }
@@ -561,9 +587,10 @@ impl Passed {
 
 /// What a failure of `edge`'s curve at `at` is passed over for, on a body of resolution `res`:
 /// a true knee ([`knee_at`]), or the corner the crossing of the edge's faces turns on a crease of
-/// one (`crate::crease_turn`, tests 8 and 14), whose work is charged to `budget`. Else a radius read
-/// outside `interval`, the stretch of the curve that is asked about, is not the edge's: the piece's
-/// part past that end is passed over, and test 14 reads on within (row PF13658).
+/// one (`crate::crease_turn`, test 14), whose work is charged to `budget`. A corner of the curve
+/// itself (test 8) is asked of `crate::crease_turn::kink`, whose answer has a third side. Else a
+/// radius read outside `interval`, the stretch of the curve that is asked about, is not the edge's:
+/// the piece's part past that end is passed over, and test 14 reads on within (row PF13658).
 fn passed_at(
     edge: Edge<'_>,
     interval: Option<Extent1d>,
@@ -579,13 +606,12 @@ fn passed_at(
     let EdgeShape::Curve { curve, .. } = edge.shape() else {
         return Ok(None);
     };
+    if test != ShapeTest::Radius {
+        return Ok(None);
+    }
     let [[below, turn], [above, on]] =
         [Approach::Below, Approach::Above].map(|side| curve.jet::<2>(at, side).d);
-    let reading = match test {
-        ShapeTest::Kink => 0.0,
-        ShapeTest::Radius => knee::radius3(below, turn).min(knee::radius3(above, on)),
-        _ => return Ok(None),
-    };
+    let reading = knee::radius3(below, turn).min(knee::radius3(above, on));
     let read = Reading {
         at,
         place: curve.point(at),
@@ -598,14 +624,21 @@ fn passed_at(
         let outside = interval.filter(|_| test == ShapeTest::Radius);
         return Ok(outside.and_then(|i| outside_of(curve, i, at)));
     };
-    let knee = Knee {
+    Ok(Some(Passed::Corner(
+        corner_at(edge, at, reading),
+        round.over,
+    )))
+}
+
+/// The corner of `edge`'s curve at `at`, read as `reading`, that its faces turn, as a knee of no radius.
+fn corner_at(edge: Edge<'_>, at: f64, reading: f64) -> Knee {
+    Knee {
         edge: edge.id(),
         face: None,
         at,
         reading,
         radius: 0.0,
-    };
-    Ok(Some(Passed::Corner(knee, round.over)))
+    }
 }
 
 /// The part of the piece the check reads of `curve` ([`spans_over`]) that holds `at` and lies past an

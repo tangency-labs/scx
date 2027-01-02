@@ -29,6 +29,7 @@
 //!    past the pin's largest tolerance (1 mm) is built and recorded, not refused: the body
 //!    carries it as the entity's accuracy, and the import check names an entity that
 //!    accuracy swallows.
+//!    Before that, a seam past the zone off its one surface is laid on it (module `laid`).
 //! 3. **Faces.** Loops are given relative to the surface's natural normal and written by
 //!    the exact pcurve writer, with a collapsed edge where a loop passes a pole. A use the
 //!    closed forms do not give is the certified uv line of a B-spline face's net where its
@@ -51,14 +52,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Scratch};
+use scx_brep::op::{Cx, Scratch, Warning, WarningKind};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
     FaceSide, Fin, FinishCause, FitCause, Given, Located, Locus, OnSurface, Origin,
     PcurveWriteError, RegionId, ShellId, ShellRecord, Tracked, UseProof, VertexId, VertexRecord,
     Written, pcurve,
 };
-use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_curve::{Curve, Curve2, CurveError, Line, Line2};
 use scx_mass::{Sign, resolved_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{
@@ -86,6 +87,7 @@ use crate::{GapKind, ProvedTo, Raise, ShellRole, SolidOrSheet, Uncertainty};
 mod extend;
 mod hollows;
 mod ids;
+mod laid;
 mod onto_seam;
 mod passes;
 mod pieces;
@@ -607,6 +609,11 @@ pub struct Assembler<'a> {
     /// the vertices made for the face being read.
     join: Option<f64>,
     local: Vec<(VertexId, Point3)>,
+    /// The vertices, by key, that no face makes one: for each the others, with the first
+    /// `EDGE_CURVE` between the two ([`Self::keep_apart`]).
+    apart: BTreeMap<u64, BTreeMap<u64, u64>>,
+    /// The pairs of [`Self::apart`] noted.
+    kept_apart: BTreeSet<[u64; 2]>,
     /// Each face's edges proved near its surface by the gaps, by index in `faces`.
     near: BTreeMap<usize, Vec<OnSurface>>,
     /// What the pcurve writer proved of the uses it wrote.
@@ -622,6 +629,8 @@ pub struct Assembler<'a> {
     kept_on_one: Vec<BuildError>,
     /// The edges of a solid kept with a wide gap ([`Assembled::kept_wide`]).
     kept_wide: Vec<BuildError>,
+    /// [`Self::size`] before the first seam was laid on its wall.
+    drawn: Option<f64>,
     /// Each solid shell built as pieces ([`pieces`]): its entity and the index in `faces` of
     /// a face of each piece.
     split: Vec<(u64, Vec<usize>)>,
@@ -735,6 +744,8 @@ impl<'a> Assembler<'a> {
             raised: Vec::new(),
             join,
             local: Vec::new(),
+            apart: BTreeMap::new(),
+            kept_apart: BTreeSet::new(),
             near: BTreeMap::new(),
             proofs: Vec::new(),
             held: None,
@@ -749,6 +760,7 @@ impl<'a> Assembler<'a> {
             kept_past: None,
             kept_on_one: Vec::new(),
             kept_wide: Vec::new(),
+            drawn: None,
             split: Vec::new(),
             body: None,
         }
@@ -817,7 +829,9 @@ impl<'a> Assembler<'a> {
     }
 
     /// This assembly by the rules of 0.8.0: an edge with a wide gap ([`wide`]) refuses the body, one
-    /// over the gap of its curve is the whole curve ([`Self::over_the_gap`]), and a void outside
+    /// over the gap of its curve is the whole curve ([`Self::over_the_gap`]), a piece of a closed curve
+    /// that takes next to nothing of its range has no length ([`Self::is_rounding`]), two vertices by the
+    /// closing point are taken to it ([`Self::short_across`]), and a void outside
     /// its solid or in another void stays ([`Self::idle_voids`]).
     #[must_use]
     pub(crate) const fn by_rules_of_0_8(mut self) -> Self {
@@ -828,6 +842,11 @@ impl<'a> Assembler<'a> {
     /// Says that a rule that came after 0.8.0 had a part in how the faces given were read.
     pub(crate) const fn read_since_0_8(&mut self) {
         self.read_since_0_8 = true;
+    }
+
+    /// Whether it was said so.
+    pub(crate) const fn is_read_since_0_8(&self) -> bool {
+        self.read_since_0_8
     }
 
     /// Whether a face of the body is a spline's or a procedural surface's (where
@@ -842,8 +861,12 @@ impl<'a> Assembler<'a> {
     }
 
     /// The body's size: the diagonal of the box of its edges (and of the whole body's
-    /// vertices, [`Self::within_body`]); `None` with no edge.
+    /// vertices, [`Self::within_body`]); `None` with no edge. As the file draws them: a seam laid on
+    /// its wall ([`Self::lay_seams`]) does not make the body larger, nor the gaps it may have wider.
     fn size(&self) -> Option<f64> {
+        if self.drawn.is_some() {
+            return self.drawn;
+        }
         self.edges
             .iter()
             .filter_map(edge_in_box)
@@ -881,10 +904,7 @@ impl<'a> Assembler<'a> {
             return Ok(c);
         }
         if let Some(join) = self.join
-            && let Some(&near) = self
-                .local
-                .iter()
-                .find(|(_, p)| (*p - point).length() <= join)
+            && let Some(near) = self.near_corner(key, point, join)
         {
             // Closing gaps: this face's other vertex within the allowance stands for it.
             self.vertex_at.insert(key, near);
@@ -898,6 +918,53 @@ impl<'a> Assembler<'a> {
         self.vertex_at.insert(key, (v, point));
         self.local.push((v, point));
         Ok(Corner { id: v, point })
+    }
+
+    /// The first vertex of this face within `join` of `point` that the vertex `key` is not kept apart
+    /// from; those passed over are noted.
+    fn near_corner(&mut self, key: u64, point: Point3, join: f64) -> Option<(VertexId, Point3)> {
+        let mut apart = BTreeMap::new();
+        for (&other, &edge) in self.apart.get(&key).into_iter().flatten() {
+            if let Some(&(v, _)) = self.vertex_at.get(&other) {
+                apart.entry(v).or_insert((other, edge));
+            }
+        }
+        for &(v, p) in &self.local {
+            if (p - point).length() > join {
+                continue;
+            }
+            let Some(&(other, edge)) = apart.get(&v) else {
+                return Some((v, p));
+            };
+            let vertices = [other.min(key), other.max(key)];
+            if self.kept_apart.insert(vertices) {
+                self.notes.push(Note::EndsKeptApart {
+                    edge,
+                    vertices,
+                    apart: (p - point).length(),
+                });
+            }
+        }
+        None
+    }
+
+    /// From how many others the vertex `key` is kept apart: what [`Self::add_vertex`] reads for it.
+    pub(crate) fn kept_from(&self, key: u64) -> usize {
+        self.apart.get(&key).map_or(0, BTreeMap::len)
+    }
+
+    /// Keeps the two `vertices` of `edge` two in every face, however near each other they are, each
+    /// pair noted once where a face would have made them one ([`Note::EndsKeptApart`]).
+    pub(crate) fn keep_apart(&mut self, edge: u64, [a, z]: [u64; 2]) {
+        for (one, other) in [(a, z), (z, a)] {
+            let first = self.apart.entry(one).or_default().entry(other);
+            first.and_modify(|e| *e = edge.min(*e)).or_insert(edge);
+        }
+    }
+
+    /// Whether a face's own vertices within the allowance are made one (face by face).
+    pub(crate) fn joins_near(&self) -> bool {
+        self.join.is_some()
     }
 
     /// The edge already made for `key`, and whether it runs the source's way
@@ -969,6 +1036,193 @@ impl<'a> Assembler<'a> {
             })
     }
 
+    /// Whether `curve` from `lo` to `hi` is only a rounding: next to nothing of its range, and proved no
+    /// longer than the zone. The range alone does not tell: a side of any length may take as little of it.
+    /// 0.8.0 asked the range alone, and where the length says no an edge was read since.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn is_rounding(
+        &mut self,
+        curve: &Curve,
+        [lo, hi]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        if hi <= lo {
+            return Ok(true);
+        }
+        let ParamDomain::Bounded(whole) = curve.domain() else {
+            return Ok(false);
+        };
+        if hi - lo > 1e-9 * whole.length() {
+            return Ok(false);
+        }
+        if self.rules == Rules::Of0_8 {
+            return Ok(true);
+        }
+        let zone = self.resolution().zone().mm();
+        let short = Self::no_longer(curve, [lo, hi], zone, budget, stop)?;
+        self.read_since_0_8 |= !short;
+        Ok(short)
+    }
+
+    /// The rule of 0.8.0 for two vertices near the closing point of `curve`: whether the pieces of the
+    /// edge on either side of that point, from `t0` to the end and from the start to `t1`, are each
+    /// proved at most twice the allowance long, one that takes next to nothing of the range taken as so.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Pending`] where a length is left open, as 0.8.0 refused the edge `id`;
+    /// [`BuildError::Geometry`] where it cannot be read; [`BuildError::Exhausted`] and
+    /// [`BuildError::Cancelled`].
+    fn short_across(
+        &self,
+        curve: &Curve,
+        whole: Extent1d,
+        [t0, t1]: [f64; 2],
+        id: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        let limit = 2.0 * self.allowance();
+        let mut all = true;
+        for (lo, hi) in [(t0, whole.max()), (whole.min(), t1)] {
+            let Some(piece) = Extent1d::new(lo, hi).filter(|_| hi - lo > 1e-9 * whole.length())
+            else {
+                continue;
+            };
+            match curve.length_at_most_paid(piece, limit, SEAM_PIECE_PIECES, budget, stop) {
+                Ok(Some(short)) => all &= short,
+                Ok(None) => {
+                    return Err(BuildError::Pending {
+                        entity: id,
+                        waits: Waits::BSplineCurve,
+                    });
+                }
+                Err(CurveError::Exhausted(e)) => return Err(BuildError::Exhausted(e)),
+                Err(CurveError::Stopped) => return Err(BuildError::Cancelled),
+                Err(e) => {
+                    return Err(BuildError::Geometry {
+                        entity: id,
+                        cause: GeomCause::Curve(e),
+                    });
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    /// The rule of 0.8.0 for [`Self::knot_at`]: of every knot that takes next to nothing of the range
+    /// from `t0` and whose point is the vertex `p` within the allowance, the nearest.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn knot_at_0_8(
+        &self,
+        curve: &Curve,
+        knots: &[f64],
+        t0: f64,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>> {
+        let ParamDomain::Bounded(whole) = curve.domain() else {
+            return Ok(None);
+        };
+        let eps = 1e-9 * whole.length();
+        let from = knots.partition_point(|&k| t0 - k > eps);
+        let to = knots.partition_point(|&k| k - t0 <= eps);
+        let near = knots.get(from..to).unwrap_or_default();
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        (budget.charge(near.len() as u64)).map_err(BuildError::Exhausted)?;
+        let mut best: Option<f64> = None;
+        for (i, &k) in near.iter().enumerate() {
+            crate::geom::poll(i, stop).map_err(|_| BuildError::Cancelled)?;
+            if best.is_none_or(|b| (k - t0).abs() < (b - t0).abs())
+                && (curve.point(k) - p).length() <= self.allowance()
+            {
+                best = Some(k);
+            }
+        }
+        Ok(best)
+    }
+
+    /// Whether `curve` from `lo` to `hi` is proved no longer than `limit`, each piece of it charged
+    /// before it is made; not where that is left open.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] and [`BuildError::Cancelled`] where the question was cut short.
+    fn no_longer(
+        curve: &Curve,
+        [lo, hi]: [f64; 2],
+        limit: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        let Some(piece) = Extent1d::new(lo, hi) else {
+            return Ok(false);
+        };
+        match curve.length_at_most_paid(piece, limit, SEAM_PIECE_PIECES, budget, stop) {
+            Ok(short) => Ok(short == Some(true)),
+            Err(CurveError::Exhausted(e)) => Err(BuildError::Exhausted(e)),
+            Err(CurveError::Stopped) => Err(BuildError::Cancelled),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// The knot of a spline that the vertex `p`, its foot at `t0`, stands at: the nearest on either
+    /// side of `t0` that is only a rounding away and whose point is the vertex within the allowance,
+    /// the nearer of two. `None` where there is none, and where `t0` is a knot itself.
+    ///
+    /// Only the next knot on each side is asked about. One beyond it is farther along the curve, so it
+    /// is no rounding where the next is none; where the next is one and its point is not the vertex,
+    /// the vertex is at no knot.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn knot_at(
+        &mut self,
+        curve: &Curve,
+        t0: f64,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>> {
+        let Curve::Nurbs(n) = curve else {
+            return Ok(None);
+        };
+        if self.rules == Rules::Of0_8 {
+            return self.knot_at_0_8(curve, n.knots(), t0, p, budget, stop);
+        }
+        let knots = n.knots();
+        let (before, from) = knots.split_at(knots.partition_point(|&k| k < t0));
+        let (below, above) = (before.last().copied(), from.first().copied());
+        if above == Some(t0) {
+            return Ok(None);
+        }
+        let mut next = [below, above];
+        if let [Some(x), Some(y)] = next
+            && y - t0 < t0 - x
+        {
+            next.reverse();
+        }
+        for k in next.into_iter().flatten() {
+            if self.is_rounding(curve, [k.min(t0), k.max(t0)], budget, stop)? {
+                if (curve.point(k) - p).length() <= self.allowance() {
+                    return Ok(Some(k));
+                }
+                // 0.8.0 looked on.
+                self.read_since_0_8 = true;
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether an edge from `ends[0]`, its foot at `t0`, to `ends[1]`, its foot at `t1`, is the gap
     /// a bounded `curve` that closes within the allowance leaves between its end and its start,
     /// and not the curve: the feet are within the zone of those two ends, along the curve. Where
@@ -977,26 +1231,29 @@ impl<'a> Assembler<'a> {
     /// that are read as the gap, as the file says, even where the gap is only a rounding.
     ///
     /// 0.8.0 did not ask: by its rules none is, and one that is now was read since.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
     pub(crate) fn over_the_gap(
         &mut self,
         curve: &Curve,
         [t0, t1]: [f64; 2],
         ends: [Point3; 2],
-    ) -> bool {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
         let Some(whole) = self.gap_between(curve, ends).filter(|_| t1 < t0) else {
-            return false;
+            return Ok(false);
         };
         let zone = self.resolution().zone().mm();
-        let beside = |lo: f64, hi: f64| {
-            hi - lo <= 1e-9 * whole.length()
-                || Extent1d::new(lo, hi).is_some_and(|piece| {
-                    let short = curve.length_at_most(piece, zone, SEAM_PIECE_PIECES);
-                    matches!(short, Ok(Some(true)))
-                })
-        };
-        let over = beside(t0, whole.max()) && beside(whole.min(), t1);
-        self.read_since_0_8 |= over;
-        over
+        for [lo, hi] in [[t0, whole.max()], [whole.min(), t1]] {
+            if hi > lo && !Self::no_longer(curve, [lo, hi], zone, budget, stop)? {
+                return Ok(false);
+            }
+        }
+        self.read_since_0_8 = true;
+        Ok(true)
     }
 
     /// The domain of a bounded `curve` that closes within the allowance, where the two points are no
@@ -1014,7 +1271,8 @@ impl<'a> Assembler<'a> {
     }
 
     /// [`Self::over_the_gap`] of an edge from `ends[0]` to `ends[1]`, its feet charged to
-    /// `budget`: none is asked for where the curve or the two points already say no.
+    /// `budget`: none is asked for where the curve or the two points already say no. `None` where a
+    /// foot is not found or the question was cut short.
     pub(crate) fn is_over_the_gap(
         &mut self,
         curve: &Curve,
@@ -1022,13 +1280,13 @@ impl<'a> Assembler<'a> {
         curve_entity: u64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> bool {
+    ) -> Option<bool> {
         if self.gap_between(curve, ends).is_none() {
-            return false;
+            return Some(false);
         }
         let mut foot = |p| Self::foot(curve, p, curve_entity, budget, stop).ok();
-        let feet = foot(ends[0]).zip(foot(ends[1]));
-        feet.is_some_and(|(a, b)| self.over_the_gap(curve, [a, b], ends))
+        let feet = [foot(ends[0])?, foot(ends[1])?];
+        self.over_the_gap(curve, feet, ends, budget, stop).ok()
     }
 
     /// The edge `edge` is the whole of its curve, though it is written from the curve's end to its
@@ -1044,9 +1302,9 @@ impl<'a> Assembler<'a> {
 
     /// Whether `curve` from the foot of `ends[0]` to that of `ends[1]` (forward round a
     /// period; either way on an open curve) is certified no longer than `limit` (mm): the
-    /// feet charged to `budget`, the length settled within the pin's `SEAM_PIECE_PIECES`
-    /// pieces. `None` where a foot or the length is not settled. `curve_entity` names the
-    /// curve to a foot's error.
+    /// feet and the pieces of the length charged to `budget`, the length settled within the pin's
+    /// `SEAM_PIECE_PIECES` pieces, or those its knots cut where they are more. `None` where a foot or
+    /// the length is not settled. `curve_entity` names the curve to a foot's error.
     pub fn length_at_most(
         curve: &Curve,
         ends: [Point3; 2],
@@ -1062,7 +1320,7 @@ impl<'a> Assembler<'a> {
         }
         let piece = Extent1d::new(t0.min(t1), t0.max(t1))?;
         curve
-            .length_at_most(piece, limit, SEAM_PIECE_PIECES)
+            .length_at_most_paid(piece, limit, SEAM_PIECE_PIECES, budget, stop)
             .ok()
             .flatten()
     }
@@ -1169,21 +1427,12 @@ impl<'a> Assembler<'a> {
                 // A vertex at a knot (where the file's curve joins its pieces) starts the curve at
                 // the knot, not a rounding beside it, whose span would be a rounding long: only a
                 // knot whose point is the vertex within the allowance (the pin's rule).
-                let eps = 1e-9 * whole.length();
-                if let Curve::Nurbs(n) = &curve
-                    && let Some(k) = n
-                        .knots()
-                        .iter()
-                        .copied()
-                        .filter(|&k| (k - t0).abs() <= eps)
-                        .filter(|&k| (curve.point(k) - s.1).length() <= self.allowance())
-                        .min_by(|x, y| (x - t0).abs().total_cmp(&(y - t0).abs()))
-                {
+                if let Some(k) = self.knot_at(&curve, t0, s.1, budget, stop)? {
                     t0 = k;
                 }
                 if off
-                    && t0 - whole.min() > eps
-                    && whole.max() - t0 > eps
+                    && !self.is_rounding(&curve, [whole.min(), t0], budget, stop)?
+                    && !self.is_rounding(&curve, [t0, whole.max()], budget, stop)?
                     && let Curve::Nurbs(n) = &curve
                     && let Some(r) = restarted(n, t0, self.allowance())
                 {
@@ -1199,7 +1448,9 @@ impl<'a> Assembler<'a> {
                 // two passes through the vertex (the pin's `loop_on_open_curve`).
                 (t0, t1) = self.loop_on_open_curve(&curve, whole, s.1, [id, g], budget, stop)?;
             }
-        } else if !self.is_whole(id) && self.over_the_gap(&curve, [t0, t1], [s.1, t.1]) {
+        } else if !self.is_whole(id)
+            && self.over_the_gap(&curve, [t0, t1], [s.1, t.1], budget, stop)?
+        {
             // From the end of a curve that closes only within the allowance to its start: the
             // edge is the gap between them, which the curve does not run over.
             curve = Curve::Line(Line::through(s.1, t.1).map_err(|e| BuildError::Geometry {
@@ -1215,70 +1466,58 @@ impl<'a> Assembler<'a> {
             // A piece of a closed curve with no period (a loft's section spline) through
             // its closing point: a vertex there stands at both ends of the domain, and the
             // piece runs forward from `t0` to the end or from the start to `t1`.
-            let at_close = |p: Point3| (p - curve.point(whole.min())).length() <= self.allowance();
-            let eps = 1e-9 * whole.length();
-            let (start_at_end, end_at_start) = (whole.max() - t0 <= eps, t1 - whole.min() <= eps);
+            let near = self.allowance();
+            let at_close = |p: Point3| (p - curve.point(whole.min())).length() <= near;
+            let start_at_end = self.is_rounding(&curve, [t0, whole.max()], budget, stop)?;
+            let end_at_start = self.is_rounding(&curve, [whole.min(), t1], budget, stop)?;
             let (start_near, end_near) =
                 (start_at_end || at_close(s.1), end_at_start || at_close(t.1));
-            // Two vertices at the closing point cut the curve into the few µm between them and
-            // the rest of it, and the edge is the one of the two it runs through: the rest (a
-            // rim written from a vertex a hair before the closing point round to another a
-            // hair before that one) is the curve from the one round to the other (below); the
-            // few µm across it are those few µm, on the curve restarted. Which, is
-            // read from the certified lengths of the edge's two pieces either side of the
-            // closing point, not from the parameter range a knot span of any length may take:
-            // both at most twice the allowance is the few µm (the pin's `open_or_closed`). A
-            // length the enclosures do not settle waits.
-            let short = start_near && end_near && {
-                let mut all = true;
-                for (lo, hi) in [(t0, whole.max()), (whole.min(), t1)] {
-                    let Some(piece) = Extent1d::new(lo, hi).filter(|_| hi - lo > eps) else {
-                        continue;
-                    };
-                    match curve
-                        .length_at_most(piece, 2.0 * self.allowance(), SEAM_PIECE_PIECES)
-                        .map_err(|e| BuildError::Geometry {
-                            entity: id,
-                            cause: GeomCause::Curve(e),
-                        })? {
-                        Some(true) => {}
-                        Some(false) => all = false,
-                        None => {
-                            return Err(BuildError::Pending {
-                                entity: id,
-                                waits: Waits::BSplineCurve,
-                            });
-                        }
-                    }
+            // Two vertices near each other, one of them near the closing point and neither at its
+            // parameter: whether the edge is the few µm between them or the rest of the curve (a rim
+            // written from a vertex a hair before the closing point round to another a hair before
+            // that one), it is the curve restarted at the start's foot, running round to the end's.
+            // So both vertices stay on the edge, as far apart as the file has them. The pin takes
+            // both ends of the rest to the closing point (the whole curve), which leaves each vertex
+            // its gap to it as its accuracy, so that the larger ball holds the other vertex and the
+            // check refuses the two as one (`VerticesWithinCoincidence`); here no gap is made (truth
+            // over pin, PF94 #25024's `cylinder_rim_two_edges_at_spline_seam`). Decided from the
+            // vertices alone.
+            let (at_start, at_end) = match self.rules {
+                // Where one of the two stands at the closing point, the other stays where it is.
+                Rules::Current => (!end_at_start, !start_at_end),
+                Rules::Of0_8 => {
+                    let short = start_near
+                        && end_near
+                        && self.short_across(&curve, whole, [t0, t1], id, budget, stop)?;
+                    (!short, !short)
                 }
-                all
             };
-            // Both vertices near the closing point, neither at its parameter, and the edge the
-            // rest of the curve between them (not the few µm): the curve restarted at the
-            // start's foot, running round to the end's, so both vertices stay on the edge, as
-            // far apart as the file has them. The pin takes both to the closing point (the
-            // whole curve), which leaves each vertex its gap to it as its accuracy, so that the
-            // larger ball holds the other vertex and the check refuses the two as one
-            // (`VerticesWithinCoincidence`); here no gap is made (truth over pin, PF94 #25024's
-            // `cylinder_rim_two_edges_at_spline_seam`). Decided from the vertices alone.
-            let rest_between = start_near
-                && end_near
-                && !short
-                && !start_at_end
+            let beside = !start_at_end
                 && !end_at_start
-                && matches!(curve, Curve::Nurbs(_));
-            if rest_between && let Curve::Nurbs(n) = &curve {
+                && match self.rules {
+                    Rules::Current => {
+                        (start_near || end_near) && (s.1 - t.1).length() <= 2.0 * self.allowance()
+                    }
+                    Rules::Of0_8 => start_near && end_near && at_start,
+                };
+            // Where one alone is near, 0.8.0 took it to the closing point; where both are, it may have,
+            // or refused the edge.
+            self.read_since_0_8 |=
+                beside || (start_near && end_near && start_at_end != end_at_start);
+            if beside && let Curve::Nurbs(n) = &curve {
                 let r = restarted(n, t0, self.allowance()).ok_or(BuildError::Pending {
                     entity: id,
                     waits: Waits::BSplineCurve,
                 })?;
                 t1 += whole.length();
                 curve = Curve::Nurbs(Arc::new(r));
-            } else if start_at_end || (start_near && !short) {
-                t0 = whole.min();
-            }
-            if !rest_between && (end_at_start || (end_near && !short)) {
-                t1 = whole.max();
+            } else {
+                if start_at_end || (start_near && at_start) {
+                    t0 = whole.min();
+                }
+                if end_at_start || (end_near && at_end) {
+                    t1 = whole.max();
+                }
             }
             if t1 <= t0 {
                 if let Curve::Nurbs(n) = &curve
@@ -1591,6 +1830,7 @@ impl<'a> Assembler<'a> {
         // its seams and gaps are read on it.
         self.settle_lunes();
         self.seams(budget, cx.stop)?;
+        self.lay_seams(budget, cx.stop)?;
         self.gaps(budget, cx.stop)?;
         self.pole_meridians(budget, cx.stop)?;
         self.pieces();
@@ -2051,7 +2291,7 @@ impl<'a> Assembler<'a> {
                 edge.accuracy = rec;
             }
         }
-        self.collapse_within_accuracy(&recorded);
+        self.collapse_within_accuracy(&recorded, budget, stop)?;
         // Each vertex's entity and point, and each edge end at it.
         let at: BTreeMap<VertexId, (u64, Point3)> =
             self.vertices.iter().map(|&(s, v, p)| (v, (s, p))).collect();
@@ -2218,7 +2458,16 @@ impl<'a> Assembler<'a> {
     /// vertex pass that follows ([`Note::CollapsedWithinAccuracy`], row PF2030). An edge
     /// whose length is not settled, a closed one, or one a loop holds nothing but is left as
     /// it is: the finish names it.
-    fn collapse_within_accuracy(&mut self, recorded: &[(EdgeId, f64)]) {
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn collapse_within_accuracy(
+        &mut self,
+        recorded: &[(EdgeId, f64)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<()> {
         for &(id, acc) in recorded {
             let Some(k) = self
                 .edges
@@ -2231,12 +2480,8 @@ impl<'a> Assembler<'a> {
                 continue;
             };
             let [a, z] = e.ends;
-            if a == z
-                || !matches!(
-                    e.curve.length_at_most(e.interval, acc, SEAM_PIECE_PIECES),
-                    Ok(Some(true))
-                )
-            {
+            let over = [e.interval.min(), e.interval.max()];
+            if a == z || !Self::no_longer(&e.curve, over, acc, budget, stop)? {
                 continue;
             }
             let alone = self
@@ -2308,6 +2553,7 @@ impl<'a> Assembler<'a> {
                 accuracy: acc,
             });
         }
+        Ok(())
     }
 
     /// The shells of the body's regions, one pair per plan shell.
@@ -3956,11 +4202,44 @@ fn restarted(n: &NurbsCurve<3>, t: f64, gap: f64) -> Option<NurbsCurve<3>> {
     b.joined(&a, gap).ok()
 }
 
+/// Notes each hollow a stitch kept on the wall it lies in ([`Note::HollowOnWall`]), by the source's
+/// faces. The warnings are read at a unit each, and the faces, where there is such a hollow, at a
+/// unit each.
+fn on_walls(said: &[Warning], parts: &mut Assembled, stop: &Stop, work: &mut Budget) -> Result<()> {
+    let mut pay = |n: usize| {
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        work.charge(n as u64).map_err(BuildError::Exhausted)
+    };
+    pay(said.len())?;
+    let on: Vec<[FaceId; 2]> = said
+        .iter()
+        .filter_map(|w| match (w.entity, w.kind) {
+            (Entity::Face(own), WarningKind::HollowOnWall { wall }) => Some([own, wall]),
+            _ => None,
+        })
+        .collect();
+    if on.is_empty() {
+        return Ok(());
+    }
+    pay(parts.faces.len())?;
+    let of: BTreeMap<FaceId, u64> = parts.faces.iter().map(|&(e, f)| (f, e)).collect();
+    parts
+        .notes
+        .extend(on.iter().map(|[own, wall]| Note::HollowOnWall {
+            face: of.get(own).copied(),
+            wall: of.get(wall).copied(),
+        }));
+    Ok(())
+}
+
 /// A body [`Assembler::finish`]ed face by face (with `join`), sewn by [`sew_within`] at `join`:
 /// vertices and edges of different faces within it are one, each join certified, and a solid's
 /// result is oriented by the certified volume sign (74 §68). The sewn body's faces are the
 /// sheets' faces, kept under their keys or derived from them; each source edge and vertex is
 /// listed with every entity of the sewn body that stands for one of its copies ([`through`]).
+///
+/// A solid's hollow that touches the wall it lies in stays as the file has it
+/// ([`Want::AsSaved`]), noted [`Note::HollowOnWall`].
 ///
 /// The stitch runs on a fresh budget of `cx`'s limit ([`sew_on`] for a build's own).
 ///
@@ -3992,7 +4271,7 @@ pub fn sew_on(
     work: &mut Budget,
 ) -> Result<(Brep, Assembled, StitchReport)> {
     let want = match kind {
-        SolidOrSheet::Solid => Want::Solid,
+        SolidOrSheet::Solid => Want::AsSaved,
         SolidOrSheet::Sheet => Want::Sheets,
     };
     let sewn = cx
@@ -4019,6 +4298,7 @@ pub fn sew_on(
             sheet_face.get(&from).map(|&e| (e, id))
         })
         .collect();
+    on_walls(&sewn.done.report.warnings, &mut parts, cx.stop, work)?;
     crate::places::pay_followed(&sewn.done.changes.faces, &parts.origins, cx.stop, work)?;
     parts.origins = crate::places::followed(&sewn.done.changes.faces, &parts.origins);
     (parts.origins).retain(|o| sewn.done.body.face(o.face).is_some());

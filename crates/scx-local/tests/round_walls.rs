@@ -14,7 +14,7 @@ use common::{class, doc, mm, with_cx};
 use scx_brep::op::{Done, Scratch};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_check::Class;
-use scx_local::{LocalCause, LocalError, Motion, ReplaceUnsupported, move_faces, replace_faces};
+use scx_local::{Motion, move_faces, replace_faces};
 use scx_make::{Turn, Wall};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -285,8 +285,8 @@ fn a_half_ring_given_a_new_torus() {
 #[test]
 fn a_tilted_plane_cuts_a_torus_in_a_closed_traced_loop() {
     // A plane neither across nor along the axis, nor a Villarceau plane: a spiric section,
-    // no closed form. It is traced now (research 80 `OF3n`); its one branch closes on
-    // itself, and a closed traced edge needs a periodic curve, so it is refused by name.
+    // no closed form. It is traced (research 80 `OF3n`) and comes in pieces cut at the torus's
+    // seams; each of its two branches is the loop of its pieces.
     let (b, flat, _) = half_ring(10.0, 2.0);
     let tilted = Surface::Plane(Plane::new(
         Frame::new(
@@ -296,14 +296,28 @@ fn a_tilted_plane_cuts_a_torus_in_a_closed_traced_loop() {
         )
         .unwrap(),
     ));
-    let e = with_cx(|cx| replace_faces(&b, &[(flat, tilted)], cx)).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::ClosedTraced { .. }))
-        ),
-        "{e:?}"
-    );
+    // Above the plane, by hand: at the angle `p` about z it cuts the tube's disc in the line
+    // `k rho + z = 0.5`, `k = 0.05 sin p`, at the distance `d` from the disc's centre. The piece
+    // above weighs its area times 10 and its moment about the centre, `2/3 (4 - d^2)^(3/2)` along
+    // the line's normal. The integrand is smooth and periodic, so the even sum is as good as exact.
+    let n = 256_u32;
+    let want: f64 = (0..n)
+        .map(|i| {
+            let k = 0.05 * scx_num::fmath::sin(2.0 * PI * f64::from(i) / f64::from(n));
+            let q = (1.0 + k * k).sqrt();
+            let d = (0.5 - 10.0 * k) / q;
+            let half = (4.0 - d * d).sqrt();
+            10.0 * segment(2.0, d) + k / q * 2.0 / 3.0 * half * half * half
+        })
+        .sum::<f64>()
+        * 2.0
+        * PI
+        / f64::from(n);
+    let done = with_cx(|cx| replace_faces(&b, &[(flat, tilted)], cx)).unwrap();
+    let got = vol(&done.body);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} != {want}");
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(done.body.faces().count(), 2);
 }
 
 #[test]
@@ -344,7 +358,8 @@ fn a_dome_turned_about_its_centre_keeps_its_volume() {
         },
         2.0 / 3.0 * PI * 125.0,
     );
-    assert!(d.report.work <= 2, "{}", d.report.work);
+    // Two for the move, six to read that the dome passes no end.
+    assert!(d.report.work <= 8, "{}", d.report.work);
 }
 
 /// The body's geometry, record by record: each vertex's point, each edge's shape and each
@@ -389,7 +404,8 @@ fn whole_balls_and_rings_moved_rigidly_are_the_moved_bodies() {
         ] {
             let d = moved(body, &[face], by, want);
             // Everything is carried: no intersection, and the geometry is the map's.
-            assert_eq!(d.report.work, 0);
+            // One unit looks at the pick.
+            assert_eq!(d.report.work, 1);
             assert_eq!(geometry(&d.body), geometry(&transformed(body, &map)));
         }
     }

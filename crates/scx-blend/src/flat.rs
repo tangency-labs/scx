@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_boolean::{Repair, poles_stay, repaired};
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Done};
 use scx_brep::{
     Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FitCause, PcurveWriteError, UseGeom,
     VertexId,
@@ -65,6 +65,7 @@ use scx_surface::{
     curve_surface_gap, normals_oppose, recognize, recognize_kinds,
 };
 
+use crate::balance::{noted, on_balance};
 use crate::{Corner, CornerRoute, InsertError, Plan, SetbackWhy, TraceError};
 
 /// The start and unit direction of the line `curve` lies on over `interval`, within `tol`
@@ -1547,6 +1548,40 @@ impl Flats {
         })
     }
 
+    /// [`Self::form`], and the cylinder of a round that ends on another along an ellipse, where two
+    /// rounds of a rim meet: that edge is proved to stay on it by the same gap ([`rim_edges_stay`]).
+    pub(crate) fn rim_form(
+        &mut self,
+        body: &Brep,
+        face: FaceId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Surface>, InsertError> {
+        if let Some(form) = self.form(body, face, budget, cx)? {
+            return Ok(Some(form));
+        }
+        let Some(f) = body
+            .face(face)
+            .filter(|f| cx.promotes() && matches!(f.surface(), Surface::Nurbs(_)))
+        else {
+            return Ok(None);
+        };
+        let tol = cx.doc.resolution().approx();
+        let (Some(over), Some(acc)) = (cover(f), Accuracy::new(tol)) else {
+            return Ok(None);
+        };
+        let Some(s @ Surface::Cylinder(_)) =
+            sided(f.surface(), &over, acc, UP_TO_CYLINDER, budget, cx.stop)?
+        else {
+            return Ok(None);
+        };
+        let Some(s) = turned_to(body, face, &s) else {
+            return Ok(None);
+        };
+        let zone = body.resolution().zone();
+        Ok(rim_edges_stay(f, &s, 0.5 * tol.mm(), zone, budget, cx.stop)?.then_some(s))
+    }
+
     /// Whether `face` has been read, as a NURBS face.
     pub(crate) fn tried(&self, face: FaceId) -> bool {
         self.read.contains_key(&face)
@@ -1650,6 +1685,37 @@ fn edges_stay(
         if !(e.accuracy().is_none_or(|r| record_allows(r, zone))
             && edge_on(e, s, tol, budget, stop)?)
         {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// [`edges_stay`] on a cylinder, which an edge that is an ellipse is proved to stay on too.
+///
+/// # Errors
+///
+/// As [`edges_stay`].
+fn rim_edges_stay(
+    f: Face<'_>,
+    s: &Surface,
+    tol: f64,
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    for u in f.uses() {
+        stop.check().map_err(|_| Halt::Stopped)?;
+        budget.charge(1).map_err(Halt::Exhausted)?;
+        let e = u.edge();
+        let stays = match e.shape() {
+            EdgeShape::Curve {
+                curve: curve @ Curve::Ellipse(_),
+                interval,
+            } => gap_within(curve, *interval, s, tol, budget, stop)?,
+            _ => edge_on(e, s, tol, budget, stop)?,
+        };
+        if !(stays && e.accuracy().is_none_or(|r| record_allows(r, zone))) {
             return Ok(false);
         }
     }
@@ -2628,8 +2694,11 @@ pub(crate) fn flatten(
     };
     let with = planes.as_slice();
     let on = on.as_ref().unwrap_or(body);
-    let given = kept_lines(on, with, tol, &mut cx.budget(), cx.stop);
-    let done = scx_local::replace_faces_given(on, with, given, cx)?;
+    let mut own = cx.budget();
+    let given = noted(&mut own, cx, |own, cx| {
+        kept_lines(on, with, tol, own, cx.stop)
+    });
+    let done = replaced(on, with, given, &mut own, cx)?;
     let changes = match first {
         Some(first) => first.then(done.changes, &done.body, |o| o),
         None => done.changes,
@@ -2661,22 +2730,92 @@ pub(crate) fn flatten_beside_procedural(
                 .any(|u| u.edge().fins().any(|x| procedural(x.face)))
         })
     });
+    put_and_flattened(body, [&beside, &others], tol, cx)
+}
+
+/// [`flatten`] where a vertex may lie off the plane of a face at it by more than `tol`, as it may within the
+/// body's resolution: at the narrow strip a Boolean leaves where a cylinder touches a wall. Met again the
+/// planes would move it by more than [`flatten`] allows. So the edges of every face of `with` at such a vertex
+/// stay as they are ([`put_on`]), and the others are flattened after them.
+///
+/// perf: #4685: a unit for each use of the faces of `with`, and one more where there is such a vertex
+///
+/// # Errors
+///
+/// Those of [`flatten`]; a budget spent or a stop.
+pub(crate) fn flatten_holding(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
+    let mut own = cx.budget();
+    let (held, others) = noted(&mut own, cx, |own, cx| {
+        let mut pay = || {
+            cx.stop.check().map_err(|_| LocalError::Stopped)?;
+            own.charge(1)
+                .map_err(|e| LocalError::from(CurveError::Exhausted(e)))
+        };
+        let mut off: BTreeSet<VertexId> = BTreeSet::new();
+        for (face, s) in with {
+            let Surface::Plane(plane) = s else { continue };
+            let (o, n) = (plane.frame().origin(), Vec3::from(plane.frame().z()));
+            for u in body.face(*face).into_iter().flat_map(Face::uses) {
+                pay()?;
+                let e = u.edge();
+                let far = [e.start(), e.end()]
+                    .into_iter()
+                    .filter(|v| (v.point() - o).dot(n).abs() > tol);
+                off.extend(far.map(scx_brep::Vertex::id));
+            }
+        }
+        let (mut held, mut others) = (Vec::new(), Vec::new());
+        for (face, s) in with {
+            let mut at = false;
+            if !off.is_empty() {
+                for u in body.face(*face).into_iter().flat_map(Face::uses) {
+                    pay()?;
+                    at |= u.edge().ends().iter().any(|v| off.contains(v));
+                }
+            }
+            let to = if at { &mut held } else { &mut others };
+            to.push((*face, s.clone()));
+        }
+        Ok::<_, LocalError>((held, others))
+    })?;
+    put_and_flattened(body, [&held, &others], tol, cx)
+}
+
+/// `body` with the faces `beside` on their surfaces, every edge as it is ([`put_on`]), and then `others`
+/// flattened. The two edits are composed on what the first steps left of the context's budget, and the work is
+/// noted in the scratch.
+///
+/// # Errors
+///
+/// Those of [`flatten`]; a budget spent or a stop in the composition.
+fn put_and_flattened(
+    body: &Brep,
+    [beside, others]: [&[(FaceId, Surface)]; 2],
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
     if beside.is_empty() {
-        return flatten(body, with, tol, cx);
+        return flatten(body, others, tol, cx);
     }
     let since = cx.scratch.charged();
-    let (on, first) = put_on(body, &beside, cx)?;
-    let (on, first) = held_still(body, &beside, on, first, tol)?;
+    let (on, first) = put_on(body, beside, cx)?;
+    let (on, first) = held_still(body, beside, on, first, tol)?;
     if others.is_empty() {
         return Ok((on, first));
     }
-    let (done, then) = flatten(&on, &others, tol, cx)?;
+    let (done, then) = flatten(&on, others, tol, cx)?;
     let mut budget = cx.budget();
     budget.record(cx.scratch.charged().saturating_sub(since));
-    let spent = budget.used();
+    let spent = budget.uncounted();
     let mut meter = scx_local::Meter::new(&mut budget, cx.stop);
     let changes = first.then_by(then, &done, |o| o, |n| meter.spend(n));
-    cx.scratch.note_charged(budget.used().saturating_sub(spent));
+    cx.scratch
+        .note_charged(budget.uncounted().saturating_sub(spent));
     Ok((done, changes?))
 }
 
@@ -2692,8 +2831,32 @@ pub(crate) fn flatten_given(
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes), LocalError> {
-    let done = scx_local::replace_faces_given(body, with, given, cx)?;
+    let done = replaced(body, with, given, &mut cx.budget(), cx)?;
     held_still(body, with, done.body, done.changes, tol)
+}
+
+/// [`scx_local::replace_faces_given`] on what `budget` has left, its work charged there and noted in the
+/// scratch once.
+///
+/// # Errors
+///
+/// The replacement's, or a spent budget.
+pub(crate) fn replaced(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    given: BTreeMap<EdgeId, Curve>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_local::Replaced>, LocalError> {
+    on_balance(
+        budget,
+        cx,
+        |cx| scx_local::replace_faces_given(body, with, given, cx),
+        |r| r.as_ref().map_or(0, |d| d.report.work),
+    )
+    .map_err(|Exhausted { limit }| {
+        LocalError::Boolean(scx_boolean::BooleanError::Exhausted { limit })
+    })?
 }
 
 /// `at`, `body` with the faces `with` on their planes, where no edge or face moved past `tol`.
@@ -2738,7 +2901,9 @@ pub(crate) fn put_on(
     walls: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes), LocalError> {
-    put_on_under(body, walls, &mut cx.budget(), cx)
+    noted(&mut cx.budget(), cx, |own, cx| {
+        put_on_under(body, walls, own, cx)
+    })
 }
 
 /// [`put_on`] on the caller's budget, shared with the proof and the filling.
@@ -2796,8 +2961,8 @@ pub(crate) fn put_on_under(
 }
 
 /// The lines, circles and ellipses of the edges between a face of `with` and a face left on another kind
-/// than a plane, where the curve is still on the new plane: taken as they are instead of traced
-/// again ([`flatten`], and the crease trim's own replacement). A circle (a post's top rim
+/// than a plane, or one in the same plane, where the curve is still on the new plane: taken as they are
+/// instead of traced again ([`flatten`], and the crease trim's own replacement). A circle (a post's top rim
 /// beside its wall, row `PF7233`) traced again is not the curve it was, which [`edge_stays`]
 /// refuses; it is kept where all of it is within `tol / 2` of the plane ([`stays_on`]). So is an ellipse
 /// (a round of varying radius ended on a wall, row `PF9730`: traced again it moved 2e-8), and any
@@ -2851,13 +3016,22 @@ pub(crate) fn kept_lines(
                 continue;
             };
             // two planes meet in their line again; beside any other surface the curve the edge
-            // has is taken
-            let takes = e.fins().any(|x| {
-                !on.contains_key(&x.face)
-                    && body
-                        .face(x.face)
-                        .is_some_and(|g| !matches!(g.surface(), Surface::Plane(_)))
-            });
+            // has is taken, and between two faces of one plane, which meet in no line of their own (#4597)
+            let normal = |g: FaceId| {
+                let own = body.face(g).map(Face::surface);
+                match on.get(&g).copied().or(own) {
+                    Some(Surface::Plane(p)) => Some(Vec3::from(p.frame().z())),
+                    _ => None,
+                }
+            };
+            let mine = normal(face);
+            let takes = e
+                .fins()
+                .filter(|x| x.face != face)
+                .any(|x| match (mine, normal(x.face)) {
+                    (Some(a), Some(b)) => a.cross(b).length() <= crate::crease::SMOOTH,
+                    (_, other) => other.is_none() && !on.contains_key(&x.face),
+                });
             if !takes {
                 continue;
             }
@@ -2988,6 +3162,22 @@ fn stays_within(
     if !reads {
         return Ok(false);
     }
+    gap_within(curve, over, s, tol, budget, stop)
+}
+
+/// Whether the certified gap of `curve` over `over` to `s` is within `tol`.
+///
+/// # Errors
+///
+/// As [`stays_within`].
+fn gap_within(
+    curve: &Curve,
+    over: Extent1d,
+    s: &Surface,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
     match curve_surface_gap(curve, &over, s, Aim::near(tol), budget, stop) {
         Ok(b) => Ok(b.upper() <= tol),
         Err(GapError::Undecided {

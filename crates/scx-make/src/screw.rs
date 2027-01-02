@@ -1180,16 +1180,7 @@ fn clearance(
 /// any other kind.
 fn plane_distance(s: &Segment, q: Point2) -> Option<f64> {
     match *s {
-        Segment::Line { start, end } => {
-            let d = end - start;
-            let len2 = d.x * d.x + d.y * d.y;
-            let t = if len2 > 0.0 {
-                (((q - start).x * d.x + (q - start).y * d.y) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            Some(dist(q, start + d * t))
-        }
+        Segment::Line { start, end } => Some(scx_num::line::distance_to_segment_2d(q, start, end)),
         Segment::Arc {
             centre,
             start,
@@ -1624,7 +1615,6 @@ impl Carry {
 
 impl Plan {
     /// The screw's checks and its layout, or the layout of turns that meet.
-    #[allow(clippy::too_many_lines)]
     fn decide(
         region: &Region,
         frame: &Frame,

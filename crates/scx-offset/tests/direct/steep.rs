@@ -155,7 +155,7 @@ fn the_diagonal_cut_consumes_two_walls_and_an_empty_cut_is_refused() {
         );
         let mut low = PlainCx::with_budget(1);
         assert!(
-            matches!(move_faces(b, &[lid], diagonal, &mut low.cx(cx.doc)),
+            matches!(scx_local::move_faces_with(b, &[lid], diagonal, scx_local::PastEnd::AsBefore, &mut low.cx(cx.doc)),
             Err(LocalError::Unsupported(LocalCause::Move(MoveUnsupported::ClipBudget { face }))) if face == lid)
         );
         assert_eq!(low.charged(), 2);

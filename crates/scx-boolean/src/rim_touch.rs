@@ -498,19 +498,13 @@ fn apart(ed: Edge<'_>, g: Face<'_>, w: Face<'_>) -> bool {
         (b.frame().origin() + along * from.dot(along) - a.frame().origin()).cross(z)
     };
     let (from, to) = (axis(interval.min()), axis(interval.max()));
-    let run = to - from;
-    let square = run.dot(run);
-    let least = if square > 0.0 {
-        (-from.dot(run) / square).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (from + run * least).length() > a.radius().mm() + b.radius().mm()
+    let least = scx_num::line::distance_to_segment(Point3::ORIGIN, from.to_point(), to.to_point());
+    least > a.radius().mm() + b.radius().mm()
 }
 
 /// The face `ed` is a seam of: its two uses are that face's, one each way. An open wall's free edge has one use,
 /// and is where the wall ends.
-pub(crate) fn seam_of(ed: Edge<'_>) -> Option<FaceId> {
+pub(crate) fn seam_of<S: scx_brep::Stage>(ed: Edge<'_, S>) -> Option<FaceId> {
     // perf: an edge with a third use is no seam, however many more it has
     match ed.fins().take(3).collect::<Vec<_>>().as_slice() {
         [x, y] if x.face == y.face && x.sense != y.sense => Some(x.face),

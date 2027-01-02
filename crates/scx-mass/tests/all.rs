@@ -20,6 +20,7 @@ mod length_tp;
 mod long_turns;
 mod memo;
 mod moved;
+mod offset_slivers;
 mod passed_lines;
 mod pin_railed_shell;
 mod placed;

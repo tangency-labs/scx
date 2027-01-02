@@ -1402,6 +1402,31 @@ fn the_five_edge_round_on_this_part_is_the_pins() {
     assert!((v - pin).abs() <= 1e-8, "{v} against {pin}");
 }
 
+/// The same call with the fold's own edge, between the wide block's side and the step's slope: three
+/// rounds of 1 end at [`TURN`], where the slope's and the cove's change support at the cove's split.
+/// Each has a support of another there as the one plane beside it. That plane is cut back by the
+/// other's round, so it ends no round (#2724): the corner does. The volume is the case's, the middle
+/// between the ball in the corner and no blend of it, within half their span. The cove is split at
+/// the step, or one face.
+#[test]
+fn three_rounds_at_the_folds_end_meet_in_their_corner() {
+    let fold = [FOLD[1], FOLD[2], FOLD[0]];
+    for part in [part(), merged()] {
+        let asks = set_ask(&part, &[DOWN, COVE, SLOPE, UP, fold], round(1.0));
+        let of = asks[0].edges.iter();
+        let ends = of.filter(|e| {
+            let ends = part.edge(**e).unwrap().ends();
+            (ends.iter()).any(|v| part.vertex(*v).unwrap().point().distance(TURN) < 1e-6)
+        });
+        assert_eq!(ends.count(), 3);
+        let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
+        sound(&out);
+        let v = vol(&out);
+        let near = (v - 33_225.652_392_3).abs() <= 0.037_053_6;
+        assert!(near, "{v} {:?} {:?}", counts(&part), counts(&out));
+    }
+}
+
 /// The ask for `at`'s edges together, `size` a chamfer or a round.
 fn set_ask(part: &Brep, at: &[[f64; 3]], size: Size) -> [BlendAsk; 1] {
     let section = match size {

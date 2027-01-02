@@ -159,18 +159,10 @@ enum Reach {
 /// else the least of the ends' distances to the other.
 fn segments_apart(p: [[f64; 2]; 2], q: [[f64; 2]; 2]) -> f64 {
     let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
-    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
     let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
     let to_segment = |x: [f64; 2], a: [f64; 2], b: [f64; 2]| {
-        let d = sub(b, a);
-        let dd = dot(d, d);
-        let t = if dd > 0.0 {
-            (dot(sub(x, a), d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let f = sub(x, [a[0] + d[0] * t, a[1] + d[1] * t]);
-        dot(f, f).sqrt()
+        let [x, a, b] = [x, a, b].map(Point2::from_array);
+        scx_num::line::distance_to_segment_2d(x, a, b)
     };
     let (dp, dq) = (sub(p[1], p[0]), sub(q[1], q[0]));
     let den = cross(dp, dq);
@@ -223,7 +215,6 @@ fn clearing(dh: f64, rate: f64, eps: f64, slant: f64, lambda: f64) -> f64 {
 /// apart. `None` where the module's cases do not hold (the general method answers those).
 // perf: a pair decided here that the check refused before is now scored along its curves:
 // the 281-turn lead screw coil's last pair (its corner path) costs +5.3% instructions (PF1572).
-#[allow(clippy::too_many_lines)]
 pub(super) fn meridian_pair(
     x: &Procedural,
     ae: &Extent2d,

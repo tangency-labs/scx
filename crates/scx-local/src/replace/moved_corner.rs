@@ -141,6 +141,10 @@ pub(crate) struct Moves {
     /// ([`super::Work::seam_passes`]), written the other way round for the caller to cut the
     /// breakout; `None` where the caller cuts none, and such an edge is refused.
     pub(super) passed: Option<BTreeSet<EdgeId>>,
+    /// Whether a body is offset inward whole, as for a shell's cavity
+    /// ([`super::Offsetting::Body`] with `inset`): an edge whose ends pass each other may stay one,
+    /// turned over ([`super::ear`]).
+    pub(super) inset: bool,
 }
 
 impl Moves {
@@ -155,6 +159,7 @@ impl Moves {
             places: BTreeMap::new(),
             pointed: BTreeMap::new(),
             passed: None,
+            inset: false,
         }
     }
 }

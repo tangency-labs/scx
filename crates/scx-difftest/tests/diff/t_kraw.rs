@@ -18,15 +18,17 @@
 //! the true root, unique in its region (labelled `better`, and listed), unproved still, or
 //! the failure injected past the pin's last call.
 //!
-//! `contraction`'s norm is NaN where a row of `C` has a NaN end (row PF2066), where the pin's
-//! `std::max` drops that row; `kz_operator` and `kz_taylor` judge each such input by
-//! [`operator_better`] and [`taylor_better`]: the rest of the answer is the pin's to the bit.
+//! An entry of `C` past the largest double has that double as its near end, where the pin has a NaN
+//! and `contraction`'s norm loses the row (row PF2066, #4802). `kz_operator` and `kz_taylor` judge
+//! each such input by [`operator_past_largest`] and [`taylor_past_largest`]: scx's own answer to the
+//! bit, and the norm that `C`'s own entries give.
 #![allow(clippy::type_complexity)] // the callbacks' types, as the pin writes them
 
 use crate::diff;
-use crate::harness::{List, Out, RecBetter, Tol, Verdict, want};
+use crate::harness::{Applies, List, Out, PinDefect, RecBetter, Tol, Verdict, want};
 use crate::pin_err::PinError;
 use crate::solvers::{Class, pin_error};
+use crate::t_interval::own;
 #[cfg(scx_pin_recorder)]
 use solidcore::SolidError;
 use std::sync::Mutex;
@@ -328,50 +330,34 @@ fn inject(fail: usize, k: usize) -> Option<bool> {
     (!fail.is_multiple_of(3) && k == fail / 3).then_some(fail % 3 == 1)
 }
 
-/// `contraction`'s norm as the pin forms it, from scx's `C`: each row's `|C_ij|` summed with
-/// [`XIvl::mag`] (which drops a NaN high end) and the rows joined by `std::max` (which drops a
-/// NaN row met after a finite one).
-fn pin_norm<T: scx_algo::krawczyk::KNumber, const N: usize>(c: &[[T; N]; N]) -> f64 {
-    use scx_num::interval::{cmax, round_up};
-    let mut q = 0.0_f64;
-    for ci in c {
-        let mut row = 0.0_f64;
-        for cij in ci {
-            row = round_up(row + cij.hull().mag());
-        }
-        q = cmax(q, row);
-    }
-    q
+/// Whether `q` is the norm of `C`: the largest of its rows' sums of `|C_ij|`, rounded up as they grow.
+fn is_norm<T: scx_algo::krawczyk::KNumber, const N: usize>(c: &[[T; N]; N], q: f64) -> bool {
+    use scx_num::interval::round_up;
+    let sum = |row: &[T; N]| row.iter().fold(0.0, |s, x| round_up(s + x.hull().mag()));
+    let rows = c.map(|row| sum(&row));
+    rows.iter().all(|&r| r <= q) && rows.contains(&q)
 }
 
-const NAN_ROW: &str = "row PF2066: a row of C with a NaN end has no bound, so scx's norm is NaN \
-                       (no proof) where the pin's std::max drops the row";
-
-/// Whether scx's norm `q` of `C` is the NaN of row PF2066 where the pin's is not.
-fn nan_row<T: scx_algo::krawczyk::KNumber, const N: usize>(c: &[[T; N]; N], q: f64) -> bool {
-    q.is_nan() && !pin_norm(c).is_nan()
-}
+const PAST_LARGEST: &str = "an entry of C past the largest double has no bound, so scx's norm is \
+                            infinite (no proof) where the pin has a NaN or drops the row";
 
 type OpArgs = ([f64; 4], [f64; 4], [f64; 4], [f64; 6]);
 type OpOut = (([[XIvl; 2]; 2], f64), [XIvl; 2], [XIvl; 2], [XIvl; 2]);
 
-/// `kz_operator`'s differences (row PF2066): scx's norm is NaN where a row of `C` has a NaN
-/// end, and every other output is the pin's to the bit, with the pin's norm formed from
-/// scx's `C` as the pin forms it.
-fn operator_better() -> RecBetter<OpArgs, OpOut> {
-    fn check(_: &OpArgs, x: &OpOut, pin: &Out) -> Result<Verdict, String> {
-        let ((c, q), s, p, k) = *x;
-        if !nan_row(&c, q) {
-            return Err(format!("scx's norm {q} is not row PF2066's NaN"));
-        }
-        if !recorded(pin, ((c, pin_norm(&c)), s, p, k)) {
-            return Err("more than the norm differs from the pin's".to_owned());
-        }
-        Ok(Verdict::Labelled(NAN_ROW))
-    }
-    RecBetter {
-        reason: NAN_ROW,
-        check,
+/// `kz_operator`'s differences: scx's own answer to the bit ([`own`]), and the norm `C`'s.
+fn operator_past_largest() -> PinDefect<OpArgs, OpOut> {
+    PinDefect {
+        reason: PAST_LARGEST,
+        applies: Applies::Disagreeing,
+        check: |a, x| {
+            own(a, &want(x))?;
+            let (c, q) = x.0;
+            if is_norm(&c, q) {
+                Ok(())
+            } else {
+                Err(format!("{q} is not the norm of {c:?}"))
+            }
+        },
     }
 }
 
@@ -384,21 +370,20 @@ type TaylorOut = (
     [Tm; 1],
 );
 
-/// `kz_taylor`'s differences, as [`operator_better`]'s, in either call.
-fn taylor_better() -> RecBetter<TaylorArgs, TaylorOut> {
-    fn check(_: &TaylorArgs, x: &TaylorOut, pin: &Out) -> Result<Verdict, String> {
-        let (h, (cm, q, ci, qi), s, p) = *x;
-        if !nan_row(&cm, q) && !nan_row(&ci, qi) {
-            return Err(format!("neither norm ({q}, {qi}) is row PF2066's NaN"));
-        }
-        if !recorded(pin, (h, (cm, pin_norm(&cm), ci, pin_norm(&ci)), s, p)) {
-            return Err("more than the norms differ from the pin's".to_owned());
-        }
-        Ok(Verdict::Labelled(NAN_ROW))
-    }
-    RecBetter {
-        reason: NAN_ROW,
-        check,
+/// `kz_taylor`'s differences, as [`operator_past_largest`]'s, in both calls.
+fn taylor_past_largest() -> PinDefect<TaylorArgs, TaylorOut> {
+    PinDefect {
+        reason: PAST_LARGEST,
+        applies: Applies::Disagreeing,
+        check: |a, x| {
+            own(a, &want(x))?;
+            let (cm, q, ci, qi) = x.1;
+            if is_norm(&cm, q) && is_norm(&ci, qi) {
+                Ok(())
+            } else {
+                Err(format!("{q} or {qi} is not the norm of its matrix"))
+            }
+        },
     }
 }
 
@@ -669,7 +654,7 @@ diff!(
 diff!(
     kz_operator,
     recorded,
-    better = operator_better,
+    pin_defect = operator_past_largest,
     |y: [f64; 4], jl: [f64; 4], jw: [f64; 4], x: [f64; 6]| {
         use m::interval::Ivl;
         let y = [[y[0], y[1]], [y[2], y[3]]];
@@ -697,7 +682,7 @@ diff!(
 diff!(
     kz_taylor,
     recorded,
-    better = taylor_better,
+    pin_defect = taylor_past_largest,
     |c: List<[f64; 2]>, rem: [f64; 2], y: f64, d: [f64; 2]| {
         use m::krawczyk::KNumber;
         let t = m::tm(&c, rem);

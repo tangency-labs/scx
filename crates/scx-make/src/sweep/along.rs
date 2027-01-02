@@ -46,6 +46,10 @@
 //!   about its centre by the end scale, so its wall is a band of an exact cylinder or cone
 //!   ([`Axial`]), decided up front; its rims are circle arcs, its vertices' paths the rows of
 //!   the walls beside it, run by the twist's angle so the band's pcurves are angle lines.
+//! - **Flat walls** ([`flat_wall`]): on a straight path with no twist every point of the profile
+//!   runs straight, all of them to one point (or side by side at an end scale of 1), so the wall
+//!   of a straight side is a plane at any end scale (#4503). It is held as one, and every
+//!   vertex's path there is a line.
 //! - **Caps** are the profile at each end, in the planes square to the path there.
 //! - **A chain** ([`Profile::Chain`], [`sweep_open`](crate::sweep_open), KC-18 item 2) has
 //!   its walls alone, as one sheet with no caps: an open chain's run has one more vertex than
@@ -66,6 +70,7 @@ use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
 use scx_num::cert::Recorded;
 use scx_num::certified::{Bounded, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
@@ -91,6 +96,11 @@ use crate::sweep::walls::{Profile, Run, SweepFaces, farthest, rail_length, reach
 use crate::sweep::within::{Within, part};
 
 mod coils;
+
+/// How far (mm) a path, or a side given as a curve, may be from a line, or a side's end from
+/// parallel to its start, for the side's wall to be a plane: the rounding of their points, far
+/// within the zone, so the wall's edges lie in its plane as they are.
+const STRAIGHT: f64 = 1e-9;
 
 /// One wall: its generator (running against the loop), the generator's range, and the
 /// generator placed at the path's end over the same range.
@@ -202,6 +212,9 @@ fn interval(a: f64, b: f64) -> Result<Extent1d, MakeError> {
 /// open `path` of lines and arcs by `shape` (perpendicular), with `end` the end's placement:
 /// a region's walls and caps as a solid, a chain's walls alone as one sheet.
 ///
+/// `promotes` is whether a side given as a curve may be read as the straight line it is
+/// ([`scx_brep::op::Settings::promotes`]).
+///
 /// # Errors
 ///
 /// - [`Unsupported::HelixPiece`] for a helix piece (module [`super`]'s docs).
@@ -222,7 +235,7 @@ pub(super) fn build(
     path: &Path,
     shape: &Shape,
     (at, placed): (&[f64], &[Placement]),
-    doc: Document,
+    (doc, promotes): (Document, bool),
 ) -> Result<Made<SweepFaces>, MakeError> {
     let res = doc.resolution();
     let end = placed.last().ok_or(MakeError::Defect(Defect::Interval))?;
@@ -352,6 +365,25 @@ pub(super) fn build(
         _ => false,
     });
 
+    // and with no twist, every point of the profile runs straight ([`flat_wall`]). A line after the first
+    // turns the profile by its angle to the first, and one held to a direction by more than that the nearer
+    // the direction is to the path
+    let held = matches!(shape.orientation, Orientation::Direction { .. });
+    let wide = far * shape.end_scale.max(1.0);
+    let fanned = straight
+        && !oblique
+        && shape.twist == 0.0
+        && !(held && path.joints().nth(1).is_some())
+        && path.joints().all(|(piece, ..)| match *piece {
+            Piece::Line { from, to } => {
+                let way = to - from;
+                off_line(from) <= STRAIGHT
+                    && off_line(to) <= STRAIGHT
+                    && way.cross(t0).length() * wide <= STRAIGHT * way.length()
+            }
+            _ => false,
+        });
+
     let swing = |v: Vec3| end.apply(v);
     let drawn = |with: bool| Drawn {
         lift: &lift,
@@ -419,6 +451,8 @@ pub(super) fn build(
         with,
         shape,
         pinched,
+        fanned,
+        promotes,
     };
     for lp in &loops {
         let r = loop_walls(&mut asm, lp, &run, &mut pins, None)?;
@@ -623,6 +657,8 @@ pub(super) fn build_runs(
             with,
             shape,
             pinched,
+            fanned: false,
+            promotes: false,
         };
         let mut pins: Vec<Pin> = Vec::new();
         let mut made = Vec::with_capacity(loops.len());
@@ -1117,6 +1153,11 @@ struct Carried<'a> {
     with: bool,
     shape: &'a Shape,
     pinched: Option<&'a Region>,
+    /// whether the path is one line, has no twist and carries the profile without turning it:
+    /// every point of the profile then runs straight
+    fanned: bool,
+    /// whether a side given as a curve may be read as the straight line it is
+    promotes: bool,
 }
 
 /// One loop's walls: its faces in the profile's given order, its rims at the path's two
@@ -1150,6 +1191,8 @@ fn loop_walls(
         with,
         shape,
         pinched,
+        fanned,
+        promotes,
     } = *run;
     if let ([w], [g]) = (lp.walls.as_slice(), lp.given.as_slice())
         && let [g] = g.as_slice()
@@ -1176,8 +1219,11 @@ fn loop_walls(
     // wall `k` a band ([`Axial`]): no procedural surface, no net
     let is_band = |k: usize| lp.walls.get(k).is_some_and(|w| w.axial.is_some());
     let mut surfaces: Vec<Option<Arc<Procedural>>> = Vec::with_capacity(n);
+    let mut flats: Vec<Option<Plane>> = Vec::with_capacity(n);
     for w in &lp.walls {
-        if w.axial.is_some() {
+        let flat = if fanned { flat_wall(w, promotes) } else { None };
+        flats.push(flat);
+        if w.axial.is_some() || flat.is_some() {
             surfaces.push(None);
             continue;
         }
@@ -1254,11 +1300,7 @@ fn loop_walls(
             Some(j % n)
         };
         let by_band = before.is_some_and(is_band) || after.is_some_and(is_band);
-        let (s, wall) = surfaces
-            .get(w)
-            .and_then(Option::as_ref)
-            .zip(lp.walls.get(w))
-            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let wall = lp.walls.get(w).ok_or(MakeError::Defect(Defect::Interval))?;
         let v = if from_end {
             wall.range.max()
         } else {
@@ -1294,7 +1336,26 @@ fn loop_walls(
                 from = to;
             }
             out
+        } else if fanned {
+            let end_of = |v: &[Point3]| {
+                v.get(j % nv.max(1))
+                    .copied()
+                    .ok_or(MakeError::Defect(Defect::Interval))
+            };
+            let (a, b) = (end_of(&lp.starts)?, end_of(&lp.ends)?);
+            let over = interval(0.0, 1.0)?;
+            vec![Rail {
+                edge: asm.edge(Curve::Line(Line::new(a, b - a)?), over, [first, last])?,
+                u_at_zero: 0.0,
+                per: length,
+                over,
+                bound: None,
+            }]
         } else {
+            let s = surfaces
+                .get(w)
+                .and_then(Option::as_ref)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
             let row = s
                 .net()
                 .iso(ParamAxis::V, v)
@@ -1373,7 +1434,7 @@ fn loop_walls(
     }
     let mut per: Vec<Option<FaceId>> = vec![None; lp.segments];
     let mut ring = Vec::with_capacity(n);
-    for (i, (w, s)) in lp.walls.iter().zip(&surfaces).enumerate() {
+    for (i, ((w, s), flat)) in lp.walls.iter().zip(&surfaces).zip(&flats).enumerate() {
         let pc = |o: Point2, d: Vec2, iv: Extent1d| -> Result<UseGeom, MakeError> {
             Ok(UseGeom::Pcurve {
                 curve: Curve2::Line(Line2::new(o, d)?),
@@ -1428,6 +1489,17 @@ fn loop_walls(
             name(&mut per, lp.given.get(i), face)?;
             continue;
         }
+        if let Some(flat) = flat {
+            let mut ring_of: Vec<(EdgeId, Sense)> = Vec::new();
+            ring_of.extend(rail(p_lo)?.iter().map(|r| (r.edge, Sense::Forward)));
+            ring_of.push((get(&rims1, i)?, Sense::Forward));
+            ring_of.extend(rail(p_hi)?.iter().rev().map(|r| (r.edge, Sense::Reversed)));
+            ring_of.push((get(&rims0, i)?, Sense::Reversed));
+            let face = asm.face(Surface::Plane(*flat), &[ring_of])?;
+            ring.push(face);
+            name(&mut per, lp.given.get(i), face)?;
+            continue;
+        }
         let s = s.as_ref().ok_or(MakeError::Defect(Defect::Interval))?;
         for r in rail(p_lo)? {
             uses.push(on_rail(r, Sense::Forward, along_at(r, lo)?));
@@ -1461,6 +1533,36 @@ fn loop_walls(
         ring,
         ends: [v0, v1],
     })
+}
+
+/// The plane that the wall `w` of a straight side is, where the path is one line and turns
+/// nothing ([`Carried::fanned`]): each point then runs straight from `w.generator` to its like on
+/// `w.end`, and where those two are parallel all of them run in one plane. `None` for a side that
+/// is not straight, and for one that turns: a profile leaning from the path is only sized across
+/// it, so a side that leans along the path turns with it. A side given as a curve is straight
+/// where its control points are, its weights being positive, and is only looked at so where
+/// `promotes`. The plane faces as the swept wall does: the path's way crossed with the
+/// generator's.
+fn flat_wall(w: &Wall, promotes: bool) -> Option<Plane> {
+    if w.round.is_some() || w.axial.is_some() || w.conic.is_some() {
+        return None;
+    }
+    let ends = |c: &Curve| [c.point(w.range.min()), c.point(w.range.max())];
+    let ([a, b], [c, d]) = (ends(&w.generator), ends(&w.end));
+    let way = (b - a).normalized()?;
+    let aside = |from: Point3, q: Point3| (q - from).cross(*way).length() <= STRAIGHT;
+    let straight = |from: Point3, side: &Curve| match side {
+        Curve::Line(_) => true,
+        Curve::Nurbs(n) if promotes => n
+            .points()
+            .iter()
+            .all(|&[x, y, z]| aside(from, Point3::new(x, y, z))),
+        _ => false,
+    };
+    if !(aside(c, d) && straight(a, &w.generator) && straight(c, &w.end)) {
+        return None;
+    }
+    Frame::new(a, (c - a).cross(*way), *way).map(Plane::new)
 }
 
 /// The kinks of the wall `s` strictly inside `along` where a vertex's path turns: every
@@ -1900,22 +2002,14 @@ pub(super) fn sections_apart(
     // the in-plane offsets' box along the plane's axes, from the hull and tips (which hold
     // the profile)
     let (ux, uy) = (plane.x().as_vec(), plane.y().as_vec());
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    for &q in hull.iter().chain(tips) {
-        let d = q - foot;
-        for (k, v) in [d.dot(ux), d.dot(uy)].into_iter().enumerate() {
-            if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
-                *l = l.min(v);
-                *h = h.max(v);
-            }
-        }
-    }
-    let ([l0, l1], [h0, h1]) = (lo, hi);
-    let spread = (l0 <= h0 && l1 <= h1).then_some(super::Spread {
+    let offsets = (hull.iter().chain(tips))
+        .map(|&q| q - foot)
+        .map(|d| Point2::new(d.dot(ux), d.dot(uy)));
+    let spread = Extent2d::hull(offsets).map(|b| super::Spread {
         x: ux,
         y: uy,
-        lo,
-        hi,
+        lo: b.min().to_array(),
+        hi: b.max().to_array(),
     });
     let sections = super::Sections {
         reach,

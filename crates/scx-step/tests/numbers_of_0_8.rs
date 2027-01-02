@@ -20,6 +20,8 @@ struct Known {
     shells: &'static [&'static [u64]],
     /// The faces 0.8.0 had, in the order of the file.
     had: &'static [u64],
+    /// Those it had with gaps closed, where they were others.
+    had_closed: Option<&'static [u64]>,
     /// Those of them that are in the body no more.
     gone: &'static [u64],
     kind: SolidOrSheet,
@@ -27,7 +29,7 @@ struct Known {
     faces: usize,
 }
 
-const FILES: [Known; 4] = [
+const FILES: [Known; 12] = [
     // A half rod with a wall of no width (#121) between two edges on one arc of a closed spline.
     // 0.8.0 refused the solid and gave the sheet of all five faces.
     Known {
@@ -35,6 +37,7 @@ const FILES: [Known; 4] = [
         text: include_str!("numbers_of_0_8/wall_on_a_closed_spline.step"),
         shells: &[&[93, 98, 107, 114, 121]],
         had: &[93, 98, 107, 114, 121],
+        had_closed: None,
         gone: &[121],
         kind: SolidOrSheet::Solid,
         faces: 4,
@@ -46,6 +49,7 @@ const FILES: [Known; 4] = [
         text: include_str!("numbers_of_0_8/open_rim_in_a_ring.step"),
         shells: &[&[41, 42]],
         had: &[42],
+        had_closed: None,
         gone: &[],
         kind: SolidOrSheet::Sheet,
         faces: 2,
@@ -56,6 +60,7 @@ const FILES: [Known; 4] = [
         text: include_str!("numbers_of_0_8/rod_with_open_rims.step"),
         shells: &[&[69, 70, 71]],
         had: &[],
+        had_closed: None,
         gone: &[],
         kind: SolidOrSheet::Solid,
         faces: 3,
@@ -74,9 +79,109 @@ const FILES: [Known; 4] = [
             139, 182, 204, 221, 238, 250, 291, 331, 353, 370, 387, 399, 441, 481, 503, 520, 537,
             549,
         ],
+        had_closed: None,
         gone: &[291, 331, 353, 370, 387, 399],
         kind: SolidOrSheet::Solid,
         faces: 12,
+    },
+    // A disk (#41) in a ring, the rim between them open by 0.005, under the stated 0.01, with an edge
+    // over the gap. With gaps closed 0.8.0 took that edge for the whole rim, and the ring was face 0.
+    Known {
+        name: "rim_open_by_its_short_edge",
+        text: include_str!("numbers_of_0_8/rim_open_by_its_short_edge.step"),
+        shells: &[&[41, 42]],
+        had: &[41, 42],
+        had_closed: Some(&[42]),
+        gone: &[],
+        kind: SolidOrSheet::Sheet,
+        faces: 2,
+    },
+    // A disk (#40) in a ring, its rim of straight sides closed, a short edge over the joint between two
+    // vertices 0.008 apart. With gaps closed 0.8.0 took that edge for the whole rim too.
+    Known {
+        name: "short_edge_over_a_joint",
+        text: include_str!("numbers_of_0_8/short_edge_over_a_joint.step"),
+        shells: &[&[40, 41]],
+        had: &[40, 41],
+        had_closed: Some(&[41]),
+        gone: &[],
+        kind: SolidOrSheet::Sheet,
+        faces: 2,
+    },
+    // The same, the first of the two sides of the short edge over 5e-9 of the parameter: 0.8.0 took
+    // the vertex at its end to the joint.
+    Known {
+        name: "side_of_next_to_no_parameter",
+        text: include_str!("numbers_of_0_8/side_of_next_to_no_parameter.step"),
+        shells: &[&[40, 41]],
+        had: &[40, 41],
+        had_closed: Some(&[41]),
+        gone: &[],
+        kind: SolidOrSheet::Sheet,
+        faces: 2,
+    },
+    // A pin 4 high, its side (#41) a cone from radius 1.5 to 1.506, its upper rim of radius 1.514, in
+    // a file that states 0.01. 0.8.0 took the cone for the cylinder of radius 1.5, which the rim lies
+    // 0.014 off, refused the solid and gave the sheet of its two flats: number 1 was the top (#43),
+    // which is face 2 of the solid now. The cone lies 0.008 off the rim, within what the file states.
+    Known {
+        name: "shallow_cone_off_its_rim",
+        text: include_str!("numbers_of_0_8/shallow_cone_off_its_rim.step"),
+        shells: &[&[41, 42, 43]],
+        had: &[42, 43],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 3,
+    },
+    // The same with the cone written as a spline, which 0.8.0 took for the cylinder half way.
+    Known {
+        name: "shallow_spline_off_its_rim",
+        text: include_str!("numbers_of_0_8/shallow_spline_off_its_rim.step"),
+        shells: &[&[41, 42, 43]],
+        had: &[42, 43],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 3,
+    },
+    // A cone written as a spline, from radius 5 to 0.004, and the flat (#43) at its tip, in a file that
+    // states 0.01. 0.8.0 drew the side (#41) to a point and had the flat all the same: each number
+    // names the face it had, the side's the side alone, not the flat beside it.
+    Known {
+        name: "cut_tip_within_the_accuracy",
+        text: include_str!("numbers_of_0_8/cut_tip_within_the_accuracy.step"),
+        shells: &[&[41, 42, 43]],
+        had: &[41, 42, 43],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 3,
+    },
+    // A cube of polygons whose top steps up by 0.002 half way (#40), in a file that states 0.1. 0.8.0
+    // refused the loops with a side no longer than that, of the step and the two walls beside it, and
+    // gave the sheet of the other five faces.
+    Known {
+        name: "step_under_the_accuracy",
+        text: include_str!("numbers_of_0_8/step_under_the_accuracy.step"),
+        shells: &[&[19, 26, 33, 40, 47, 54, 61, 68]],
+        had: &[19, 26, 33, 47, 54],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 8,
+    },
+    // The same with a step of 5e-6, thinner than the resolution: its face is left out, and it was none
+    // of the five.
+    Known {
+        name: "step_thinner_than_the_resolution",
+        text: include_str!("numbers_of_0_8/step_thinner_than_the_resolution.step"),
+        shells: &[&[19, 26, 33, 40, 47, 54, 61, 68]],
+        had: &[19, 26, 33, 47, 54],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 7,
     },
 ];
 
@@ -103,14 +208,15 @@ fn list(ids: &[u64]) -> String {
 fn a_number_of_0_8_names_its_face_or_none() {
     let app = ReadOptions::default().healing().closing_gaps();
     let options = [
-        ReadOptions::default(),
-        ReadOptions::default().closing_gaps(),
-        ReadOptions::default().keeping_refused_as_surfaces(),
-        app.keeping_refused_as_surfaces(),
+        (ReadOptions::default(), false),
+        (ReadOptions::default().closing_gaps(), true),
+        (ReadOptions::default().keeping_refused_as_surfaces(), false),
+        (app.keeping_refused_as_surfaces(), true),
     ];
     for file in &FILES {
         for turned in [false, true] {
-            let (mut text, mut had) = (file.text.to_owned(), Vec::new());
+            let closed = file.had_closed.unwrap_or(file.had);
+            let (mut text, mut had) = (file.text.to_owned(), [Vec::new(), Vec::new()]);
             for shell in file.shells {
                 let mut faces = shell.to_vec();
                 if turned {
@@ -119,18 +225,19 @@ fn a_number_of_0_8_names_its_face_or_none() {
                     assert_eq!(text.matches(&from).count(), 1);
                     text = text.replace(&from, &to);
                 }
-                faces.retain(|f| file.had.contains(f));
-                had.extend(faces);
+                for (had, of) in had.iter_mut().zip([file.had, closed]) {
+                    had.extend(faces.iter().copied().filter(|f| of.contains(f)));
+                }
             }
             for proofs in [Proofs::Prove, Proofs::Sample] {
-                for opts in &options {
+                for (opts, closing) in &options {
                     let what = format!("{}, {turned}, {proofs:?}, {opts:?}", file.name);
                     let now = opened(&text, opts, proofs);
                     let old = opened(&text, &opts.numbering_by(Numbering::V0_8), proofs);
                     let shape = |b: &Built| format!("{:?} {:?} {:?}", b.body, b.notes, b.findings);
                     assert_eq!(shape(&now), shape(&old), "{what}");
                     assert_eq!((old.kind, old.body.faces().len()), (file.kind, file.faces));
-                    named(&old, &had, file.gone, &what);
+                    named(&old, &had[usize::from(*closing)], file.gone, &what);
                 }
             }
         }

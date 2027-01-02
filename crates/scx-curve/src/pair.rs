@@ -264,9 +264,9 @@ impl Pair<'_> {
         let taylor = sum_sq(wm)
             .add_ulp(gs.mul_ulp(ds))
             .add_ulp(gt.mul_ulp(dt))
-            .add_ulp(hss.mul_ulp(square(ds)))
+            .add_ulp(hss.mul_ulp(ds.square_ulp()))
             .add_ulp(hst.mul_ulp(ds.mul_ulp(dt)).times_point(2.0))
-            .add_ulp(htt.mul_ulp(square(dt)));
+            .add_ulp(htt.mul_ulp(dt.square_ulp()));
         let f = meet(natural, taylor);
         let root = Ivl::new(cmax(f.lo, 0.0), f.hi).sqrt();
         let bound = Ivl::outward_ulp(root.lo, root.hi);
@@ -370,7 +370,9 @@ fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
 
 /// `|a|²` enclosed, never below zero.
 fn sum_sq(a: [Ivl; 3]) -> Ivl {
-    square(a[0]).add_ulp(square(a[1])).add_ulp(square(a[2]))
+    a[0].square_ulp()
+        .add_ulp(a[1].square_ulp())
+        .add_ulp(a[2].square_ulp())
 }
 
 /// The common part of two enclosures of one value; the first where they miss each other
@@ -391,12 +393,6 @@ fn diameter(p: Point3<Ivl>) -> f64 {
     let side = |x: Ivl| Ivl::from(x.hi).sub_ulp(Ivl::from(x.lo));
     let r = sum_sq([side(p.x), side(p.y), side(p.z)]).sqrt();
     Ivl::outward_ulp(r.lo, r.hi).hi
-}
-
-/// `x²` enclosed, never below zero.
-fn square(x: Ivl) -> Ivl {
-    let m = Ivl::new(x.mig(), x.mag());
-    m.mul_ulp(m)
 }
 
 // ---- pair zeros ---------------------------------------------------------------------------

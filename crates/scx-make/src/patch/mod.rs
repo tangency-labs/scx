@@ -629,17 +629,29 @@ pub enum PatchRefusal {
         /// The strength given.
         strength: f64,
     },
-    /// A tangent strength above 1 would fold the surface: its normal vanishes (to the field's
-    /// fitting tolerance) where the surface at strength 1 is shown regular (the pin's
-    /// `StrengthFolds`, #24168; `folds`).
+    /// A tangent strength would fold the surface. One above 1: its normal vanishes (to the
+    /// field's fitting tolerance) where the surface at strength 1 is shown regular (the pin's
+    /// `StrengthFolds`, #24168; `folds`). On a loft also any other, where the full check would
+    /// name the surface as folded; where none was given, no shortened one was found that fits.
     StrengthFolds {
         /// The held curve whose strength makes the fold: the checked one nearest it.
         curve: usize,
-        /// The strength given.
+        /// The strength given, 1 where none was.
         strength: f64,
-        /// An estimate of the largest strength that fits there (the other strengths above 1
-        /// brought toward 1 in the same proportion).
+        /// The largest strength found to fit there: above 1 an estimate, the other strengths
+        /// above 1 brought toward 1 in the same proportion; else found by building the surface
+        /// at it ([`STRENGTH_STEP`](across::STRENGTH_STEP)), and where none fits beside the other
+        /// curve's tangent, with that one brought down to it too. 0 where none was found.
         largest: f64,
+    },
+    /// The surface through a network's curves turns back on itself (#4531): beside this place its
+    /// normals are more than a right angle apart. Every curve is met; it is the sheet between them
+    /// that folds. Not every sheet that runs through itself is found, and a smooth bend that isn't
+    /// told from a turn within 1/4096 of a patch may be refused too (module docs of `gordon`, "It runs
+    /// on").
+    SurfaceTurnsBack {
+        /// The surface's parameters there.
+        uv: [f64; 2],
     },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
     /// points included: the largest bound reached. Or a held loft whose curves were brought to
@@ -783,8 +795,9 @@ pub enum PatchUnsupported {
         v: usize,
     },
     /// A tangent strength above 1 that the fold check could not decide: the surface is not
-    /// shown regular there nor shown to fold while strength 1 is shown regular, or the check's
-    /// work ran out (the pin's `StrengthNotProved`, #24168).
+    /// shown regular there nor shown to fold while strength 1 is shown regular, the check's
+    /// work ran out, or the surface's degree is too high for the check to read (above 32, above 16
+    /// with weights) (the pin's `StrengthNotProved`, #24168).
     StrengthNotProved {
         /// The held curve.
         curve: usize,
@@ -986,6 +999,7 @@ impl PatchError {
             | R::CreasedCorner { .. }
             | R::StrengthOutOfRange { .. }
             | R::StrengthFolds { .. }
+            | R::SurfaceTurnsBack { .. }
             | R::PastTolerance { .. }
             | R::Domain(_)
             | R::CornerDerivative { .. }
@@ -1033,6 +1047,7 @@ impl PatchError {
             Self::Refused(PatchRefusal::CreasedCorner { .. }) => "patch_creased_corner",
             Self::Refused(PatchRefusal::StrengthOutOfRange { .. }) => "patch_strength_range",
             Self::Refused(PatchRefusal::StrengthFolds { .. }) => "patch_strength_folds",
+            Self::Refused(PatchRefusal::SurfaceTurnsBack { .. }) => "patch_surface_turns_back",
             Self::Refused(PatchRefusal::Domain(_)) => "patch_coons_domain",
             Self::Refused(PatchRefusal::CornerDerivative { .. }) => "patch_corner_derivative",
             Self::Refused(PatchRefusal::Twist { .. }) => "patch_twist",
@@ -1127,17 +1142,20 @@ const fn defect(why: &'static str) -> PatchError {
     PatchError::Defect { why }
 }
 
-pub use across::{AcrossFace, HeldLoftFaces, MAX_STRENGTH, MIN_STRENGTH, loft_curves_across};
+pub use across::{
+    AcrossFace, HeldLoftFaces, MAX_STRENGTH, MIN_STRENGTH, STRENGTH_STEP, loft_curves_across,
+};
 pub use bicubic::{
     CORNER_TOLERANCE, CoonsCurve, CoonsData, Corners, TWIST_TOLERANCE, coons_bicubic,
     cross_derivative, fit_cross_ends,
 };
 pub use coons::{coons, coons_by_length, coons_chamfer};
 pub use dome::{LoopDome, LoopPointFn, MAX_CONTACT, dome_loop};
+pub use folds::surface_turns_back;
 pub use gordon::rings::{Seamed, is_ring, seamed, tube};
 pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,
-    gordon_across, loft_curves,
+    gordon_across, gordon_across_or_flat, gordon_or_flat, loft_curves,
 };
 pub use iso::{
     IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_CROWN, MAX_ISO_SPANS, MIN_CROWN, SpokeFoot,

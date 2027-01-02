@@ -67,7 +67,7 @@ mod use_proof;
 mod view;
 
 pub use body::{FaceNode, FaceTree};
-pub use boundary::{PaidRegion, UvSide};
+pub use boundary::{OnBoundary, PaidRegion, UvSide, UvWay};
 pub use brep::Brep;
 pub use cells::knot_point;
 pub use changes::{
@@ -100,7 +100,7 @@ pub use pcurve::{
 };
 pub use pinch::{Pinch, pinched};
 pub use proof::{Contacts, ContractProof};
-pub use query::{CellSides, flat_surface_by};
+pub use query::{CellSides, LoopsRegion, flat_surface_by};
 pub use record::{
     CrossingRun, CrossingRuns, EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin,
     LoopRecord, MadeOver, RegionRecord, ShellRecord, UseGeom, VertexRecord,

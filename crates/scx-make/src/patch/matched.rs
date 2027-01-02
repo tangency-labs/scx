@@ -8,9 +8,9 @@
 //! - **The plane and grid.** The surface is `S(u, v) = o + u x + v y + h(u, v) n`, `h` a
 //!   bicubic B-spline on a uniform clamped grid over the projected loop's box (padded by a
 //!   hundredth each way), its control heights the unknowns. `o` is the fitted stations'
-//!   centroid, `n` their Newell normal turned so its largest component is positive, `x`
-//!   towards the station farthest from `o` in the plane. Its parameters are plane
-//!   coordinates, so an edge's pcurve is the edge projected onto the plane.
+//!   centroid, `n` their Newell normal turned so its largest component is positive (the first
+//!   of equal ones), `x` towards the station farthest from `o` in the plane. Its parameters are
+//!   plane coordinates, so an edge's pcurve is the edge projected onto the plane.
 //! - **The rows** at each station are linear in the heights: G0 `h = height`; G1
 //!   `h_u = -N.x / N.n`, `h_v = -N.y / N.n` (the face's unit normal `N` on `n`'s side); G2
 //!   `(a^2 h_uu + 2ab h_uv + b^2 h_vv) = kappa / N.n` along the leave direction `w`
@@ -72,8 +72,10 @@
 
 use scx_forms::fill::linkage::Jet;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::ordered_solve::Band;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -488,49 +490,95 @@ fn unsupported_shape() -> PatchError {
     PatchError::Unsupported(PatchUnsupported::NotHeightField)
 }
 
-/// The pin's `loop_frame` of the loop of points `fit`.
-pub(super) fn loop_frame(fit: &[Point3]) -> Result<LoopFrame, PatchError> {
+/// The sum of `parts`, the same bits in whatever order they come, and its exact negative when
+/// every part is negated: what is positive and what is negative is added up apart, each from the
+/// smallest to the largest.
+fn even_sum(parts: impl Iterator<Item = Vec3>) -> Vec3 {
+    let parts: Vec<[f64; 3]> = parts.map(Vec3::to_array).collect();
+    let [x, y, z] = [0, 1, 2].map(|d: usize| {
+        let mut sizes: Vec<f64> = parts.iter().filter_map(|p| p.get(d).copied()).collect();
+        sizes.sort_unstable_by(|a, b| a.abs().total_cmp(&b.abs()));
+        let (up, down) = sizes.iter().fold((0.0, 0.0), |(up, down), &c| {
+            if c < 0.0 {
+                (up, down - c)
+            } else {
+                (up + c, down)
+            }
+        });
+        up - down
+    });
+    Vec3::new(x, y, z)
+}
+
+/// Twice the area the loop of points `fit` encloses, along its normal, and the points' centroid.
+/// No bit of either hangs on the point the loop starts with or the way round it runs, but for
+/// the area's sign.
+fn enclosed(fit: &[Point3]) -> (Point3, Vec3) {
+    let m = fit.len();
+    let sum = even_sum(fit.iter().map(|p| p.to_vec()));
+    let o = Point3::new(0.0, 0.0, 0.0) + sum * (1.0 / m.max(1) as f64);
+    let at = |k: usize| fit.get(k % m.max(1)).copied().unwrap_or(o);
+    let area = even_sum((0..m).map(|k| (at(k) - o).cross(at(k + 1) - o)));
+    (o, area)
+}
+
+/// The pin's `loop_frame` of the loop of points `fit`, the same bits from whichever of the points
+/// the loop starts and whichever way round it runs: the pin adds up in the loop's order, so there
+/// rounding still decides where the normal's parts are 1e-9 apart, at the edge of what counts as
+/// equal ([`Vec3::canonical_axis_direction`]).
+fn loop_frame(fit: &[Point3]) -> Result<LoopFrame, PatchError> {
+    sided_frame(fit, fit)
+}
+
+/// [`loop_frame`] of the stations `fit`, its normal on the side the stations `between` them give.
+/// `fit` holds each side's first point and not its last, so at a joint its point comes from the
+/// other side when the loop runs the other way, and may differ in the last bit; `between` holds no
+/// joint, and a side read from its other end has the same points there.
+pub(super) fn sided_frame(fit: &[Point3], between: &[Point3]) -> Result<LoopFrame, PatchError> {
     let m = fit.len();
     if m < 3 {
         return Err(unsupported_shape());
     }
-    let sum = fit
-        .iter()
-        .fold(Vec3::new(0.0, 0.0, 0.0), |a, p| a + p.to_vec());
-    let o = Point3::new(0.0, 0.0, 0.0) + sum * (1.0 / m as f64);
-    let at = |k: usize| fit.get(k % m).copied().unwrap_or(o);
-    let area = (0..m).fold(Vec3::new(0.0, 0.0, 0.0), |a, k| {
-        a + (at(k) - o).cross(at(k + 1) - o)
-    });
+    let (o, area) = enclosed(fit);
     let normal = area.normalized().ok_or_else(unsupported_shape)?.as_vec();
-    let largest = [normal.x, normal.y, normal.z]
-        .into_iter()
-        .fold(0.0f64, |a, c| if c.abs() > a.abs() { c } else { a });
-    let counter_clockwise = largest > 0.0;
-    let n = if counter_clockwise { normal } else { -normal };
+    // On a plane at 45 degrees two parts are of one size: the first decides, not rounding, which
+    // follows the point the loop starts with. (Adding nothing makes a zero of either sign one.)
+    let side = enclosed(between)
+        .1
+        .normalized()
+        .map_or(normal, scx_num::math::UnitVec3::as_vec);
+    let n = if side.canonical_axis_direction().dot(normal) < 0.0 {
+        -normal
+    } else {
+        normal
+    } + Vec3::new(0.0, 0.0, 0.0);
+    let counter_clockwise = n.dot(normal) > 0.0;
     let flat = |p: &Point3| {
         let d = *p - o;
         d - n * d.dot(n)
     };
-    // Ties broken by height, then by coordinates, as the pin breaks them.
-    let key = |p: &Point3| (flat(p).length(), (*p - o).dot(n));
-    let reach = fit.iter().map(|p| key(p).0).fold(0.0, f64::max);
+    // Points as far as each other are told apart by their height, then by the first coordinate
+    // they differ in, as the pin tells them. Each time every point near the largest stays:
+    // compared two by two, the choice would hang on the order where a point is near two that are
+    // not near each other. What is left after all five lies together, and `x` runs between them.
+    let reach = fit.iter().map(|p| flat(p).length()).fold(0.0, f64::max);
     let near = 1e-9 * reach;
-    let far = fit.iter().fold(None::<&Point3>, |best, p| match best {
-        None => Some(p),
-        Some(b) => {
-            let ((db, hb), (dp, hp)) = (key(b), key(p));
-            let better = if (dp - db).abs() > near {
-                dp > db
-            } else if (hp - hb).abs() > near {
-                hp > hb
-            } else {
-                (p.x, p.y, p.z) > (b.x, b.y, b.z)
-            };
-            Some(if better { p } else { b })
-        }
-    });
-    let far = far.map(flat).ok_or_else(unsupported_shape)?;
+    let ranks: [&dyn Fn(&Point3) -> f64; 5] = [
+        &|p| flat(p).length(),
+        &|p| (*p - o).dot(n),
+        &|p| p.x,
+        &|p| p.y,
+        &|p| p.z,
+    ];
+    let mut far: Vec<&Point3> = fit.iter().collect();
+    for rank in ranks {
+        let most = far
+            .iter()
+            .map(|p| rank(p))
+            .fold(f64::NEG_INFINITY, f64::max);
+        far.retain(|p| rank(p) >= most - near);
+    }
+    let far = even_sum(far.into_iter().map(flat));
     let x = far.normalized().ok_or_else(unsupported_shape)?.as_vec();
     let y = n.cross(x);
     Ok(LoopFrame {
@@ -1180,7 +1228,12 @@ fn fit_round(
         .map(|(s, _)| s.point)
         .collect();
     let points: Vec<Point3> = all.iter().map(|(s, _)| s.point).collect();
-    let frame = loop_frame(&fitted)?;
+    let between: Vec<Point3> = all
+        .iter()
+        .filter(|(_, f)| !*f)
+        .map(|(s, _)| s.point)
+        .collect();
+    let frame = sided_frame(&fitted, &between)?;
     // Through points the pin fills by its general fill, whose domain is turned (module docs).
     let frame = if spec.points.is_empty() {
         frame
@@ -1219,32 +1272,19 @@ fn fit_round(
     } else {
         MAX_MATCHED_SPANS
     };
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    for q in &uv {
-        for ((l, h), c) in lo.iter_mut().zip(hi.iter_mut()).zip(q) {
-            *l = l.min(*c);
-            *h = h.max(*c);
-        }
-    }
+    let over = Extent2d::hull(uv.iter().map(|&q| Point2::from(q))).ok_or_else(unsupported_shape)?;
     // The pin's matched fill pads each way by a hundredth of its extent; its general fill
     // (through points) by a twentieth of the longer extent.
-    let longest = (hi[0] - lo[0]).max(hi[1] - lo[1]);
-    for (l, h) in lo.iter_mut().zip(hi.iter_mut()) {
-        let pad = if spec.points.is_empty() {
-            0.01 * (*h - *l)
-        } else {
-            0.05 * longest
-        };
-        *l -= pad;
-        *h += pad;
-    }
-    if !(lo[0] < hi[0]
-        && lo[1] < hi[1]
-        && (hi[0] - lo[0]).is_finite()
-        && (hi[1] - lo[1]).is_finite())
-    {
-        return Err(unsupported_shape());
-    }
+    let pad = if spec.points.is_empty() {
+        Vec2::new(0.01 * over.x_length(), 0.01 * over.y_length())
+    } else {
+        let by = 0.05 * over.x_length().max(over.y_length());
+        Vec2::new(by, by)
+    };
+    let (lo, hi) = (over.expanded_vec(pad))
+        .filter(|b| b.x_length() > 0.0 && b.y_length() > 0.0 && b.size().is_finite())
+        .map(|b| (b.min().to_array(), b.max().to_array()))
+        .ok_or_else(unsupported_shape)?;
     // The fitted stations' largest step each way: a grid finer than half of it waits for
     // denser sampling.
     let fq: Vec<[f64; 2]> = rows.iter().filter(|r| r.fitted).map(|r| r.q).collect();
@@ -1531,6 +1571,143 @@ fn segment_meets_rect(p: [f64; 2], q: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> b
         }
     }
     true
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::{LoopFrame, loop_frame};
+    use scx_num::vector3d::{Point3, Vec3};
+
+    /// A loop has one frame from each of its lines and both ways round, each line run from the
+    /// same end every time. On planes at 45 degrees two parts of the normal are of one size. The
+    /// kite's two far corners are as far out as each other, and on its slope their `x` is the
+    /// same: rounding chose which one the first axis runs to.
+    #[test]
+    fn a_loops_frame_is_the_same_from_every_start_and_either_way_round() {
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let quad = [[-15.0, 15.0], [10.0, 10.0], [-10.0, -25.0], [-30.0, 30.0]];
+        let kite = [[16.4, -42.7], [25.762, -12.5], [16.4, 17.7], [-3.23, -12.5]];
+        let unit = |v: Vec3| v.normalized().unwrap().as_vec();
+        // The kite's slope: its normal along (3, 2, 5), `v` level in x, `u = v x n`.
+        let n = unit(Vec3::new(3.0, 2.0, 5.0));
+        let v = unit(n.cross(Vec3::X));
+        let planes = [
+            (
+                quad,
+                Vec3::X,
+                Vec3::new(0.0, half, half),
+                Vec3::new(0.0, half, -half),
+            ),
+            (
+                quad,
+                Vec3::new(half, 0.0, half),
+                Vec3::Y,
+                Vec3::new(half, 0.0, -half),
+            ),
+            (
+                quad,
+                Vec3::new(half, half, 0.0),
+                Vec3::Z,
+                Vec3::new(half, -half, 0.0),
+            ),
+            (kite, v.cross(n), v, n),
+        ];
+        for (corners, u, v, normal) in planes {
+            let at = corners.map(|[x, y]| Point3::new(3.7, -1.3, 2.9) + u * x + v * y);
+            let frame = |start: usize, back: bool| {
+                let points: Vec<Point3> = (0..96)
+                    .map(|i| (i / 24, (i % 24) as f64 / 24.0))
+                    .map(|(k, t)| {
+                        if back {
+                            ((start + 3 - k) % 4, 1.0 - t)
+                        } else {
+                            ((start + k) % 4, t)
+                        }
+                    })
+                    .map(|(k, t)| at[k] + (at[(k + 1) % 4] - at[k]) * t)
+                    .collect();
+                loop_frame(&points).unwrap()
+            };
+            let first = frame(0, false);
+            assert!((first.n - normal).length() < 1e-9, "{:?}", first.n);
+            for start in 0..4 {
+                for back in [false, true] {
+                    let this = frame(start, back);
+                    let apart = (this.n - first.n).length().max((this.x - first.x).length());
+                    assert!(
+                        apart < 1e-9,
+                        "from {start}, back {back}, on {normal:?}: {apart:e} apart"
+                    );
+                    assert_eq!(this.counter_clockwise, first.counter_clockwise != back);
+                }
+            }
+        }
+    }
+
+    /// Where the normal's first part is smaller than its largest by the 1e-9 that still counts as
+    /// equal, the last bit decides the side. The same points in any cyclic order and either way
+    /// round have to give that bit alike: the two neighbouring slopes between which the side
+    /// changes are looked for, near the origin and far from it, and each has one frame.
+    #[test]
+    fn a_loops_frame_is_the_same_to_the_bit_where_the_tie_ends() {
+        let bits = |f: &LoopFrame| {
+            let o = f.o.to_vec();
+            [o, f.x, f.y, f.n].map(|v| v.to_array().map(f64::to_bits))
+        };
+        let corners = [[-17.1, -21.3], [22.9, -21.3], [22.9, 26.2], [-17.1, 26.2]];
+        let mut moved = Vec::new();
+        for (ox, turn) in [
+            (3.7, 1.0),
+            (9e6, 1.0),
+            (-4.1e5, 1.0),
+            (3.7, -1.0),
+            (9e6, -1.0),
+        ] {
+            let o = Point3::new(ox, -1.3, 2.9);
+            let mut side = |e: f64| {
+                let n = Vec3::new(turn, -turn * (1.0 + e), 0.0);
+                let n = n.normalized().unwrap().as_vec();
+                let v = n.cross(Vec3::Z);
+                let at = corners.map(|[x, y]| o + Vec3::Z * x + v * y);
+                let points: Vec<Point3> = (0..64)
+                    .map(|i| (i / 16, (i % 16) as f64 / 16.0))
+                    .map(|(k, t)| at[k] + (at[(k + 1) % 4] - at[k]) * t)
+                    .collect();
+                let first = loop_frame(&points).unwrap();
+                for start in 0..points.len() {
+                    for back in [false, true] {
+                        let mut given = points.clone();
+                        given.rotate_left(start);
+                        if back {
+                            given.reverse();
+                        }
+                        let this = loop_frame(&given).unwrap();
+                        if bits(&this) != bits(&first)
+                            || this.counter_clockwise != (first.counter_clockwise != back)
+                        {
+                            moved.push(format!("{ox} {turn} {e:e} from {start}, back {back}"));
+                        }
+                    }
+                }
+                first.n.x > 0.0
+            };
+            let (mut near, mut off) = (0.0, 1e-8);
+            assert!(side(near) && !side(off), "{ox} {turn}");
+            loop {
+                let middle = 0.5 * (near + off);
+                if middle <= near || middle >= off {
+                    break;
+                }
+                if side(middle) {
+                    near = middle;
+                } else {
+                    off = middle;
+                }
+            }
+            assert!((near - 1e-9).abs() < 1e-9, "{ox} {turn}: {near:e}");
+        }
+        assert!(moved.is_empty(), "{}: {:?}", moved.len(), moved.first());
+    }
 }
 
 #[cfg(test)]

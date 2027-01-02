@@ -164,6 +164,8 @@ impl Reading<'_> {
             other => {
                 let mut rec = geom::Recognize {
                     accuracy: scx_num::units::Accuracy::ZERO,
+                    kind: geom::KIND,
+                    rims: Vec::new(),
                     hull: None,
                     budget: &mut *budget,
                     stop,
@@ -320,7 +322,8 @@ impl Reading<'_> {
             Some(at.foot().at)
         };
         let (s, t) = (foot(from)?, foot(to)?);
-        if s <= t || self.asm.over_the_gap(&curve, [s, t], [from, to]) {
+        let ends = [from, to];
+        if s <= t || (self.asm.over_the_gap(&curve, [s, t], ends, budget, stop)).ok()? {
             return None;
         }
         let pieces = [(s, whole.max()), (whole.min(), t)]
@@ -364,6 +367,8 @@ impl Reading<'_> {
         let (basis, turned) = geom::untrimmed(&read);
         let mut rec = geom::Recognize {
             accuracy: scx_num::units::Accuracy::ZERO,
+            kind: geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget,
             stop,

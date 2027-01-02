@@ -177,3 +177,22 @@ fn a_stay_up_to_the_zones_edge_is_no_longer_than_its_parts() {
     }
     assert!(over > 0, "no length tells the sums apart");
 }
+
+/// The quadratic through (0, 0, 0), (-a/2, 2, 0) and (a, 0, 0) is at (0, 1, 0) in its middle, so the tube
+/// about its chord doesn't leave that point out. From a chord of 1e155 on, the square of its length is past
+/// the largest double: that proves nothing, and neither does a point or a pole as far away.
+#[test]
+fn a_tube_about_a_chord_past_all_squares_proves_nothing() {
+    let pole = |x: f64, y: f64| ([x, y, 0.0, 1.0], [0.0; 4]);
+    let on = Vec3::new(0.0, 1.0, 0.0);
+    for a in [1.0, 1e153, 1e155, 1e200, 1e308] {
+        let net = [pole(0.0, 0.0), pole(-0.5 * a, 2.0), pole(a, 0.0)];
+        let off = tube(&net, on);
+        assert!(off.is_none_or(|off| off <= 0.0), "{a:e}: {off:?}");
+        assert_eq!(off.is_none(), a > 1e154, "{a:e}: {off:?}");
+    }
+    let net = |x: f64| [pole(0.0, 0.0), pole(x, 2.0), pole(1.0, 0.0)];
+    assert_eq!(tube(&net(0.5), Vec3::new(1e200, 1e200, 0.0)), None);
+    assert_eq!(tube(&net(-1e200), on), None);
+    assert!(tube(&net(0.5), Vec3::new(0.0, 9.0, 0.0)).is_some_and(|off| off > 6.9));
+}

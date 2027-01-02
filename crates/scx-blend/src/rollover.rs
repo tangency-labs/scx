@@ -41,6 +41,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use crate::balance::{nested, on_balance};
 use crate::{Bend, BlendAsk, InsertError, MadeCorner, MadeFace, Plan};
 
 /// What [`concave`] answers: the body, its changes, the made faces and fills (none).
@@ -122,7 +123,6 @@ pub(crate) fn normal_at(s: &Surface, q: Point3) -> Option<Vec3> {
 }
 
 /// The plan's concave chain the second pass takes, read off the body (module docs).
-#[allow(clippy::too_many_lines)]
 fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<(Roll, Vec<FaceId>)> {
     let chains = plan.chains();
     let first = chains.first()?;
@@ -449,7 +449,7 @@ pub(crate) fn concave(
         return Ok(None);
     };
     let span = Span::new(Length::from_mm(-r), Length::from_mm(2.0 * r));
-    let prism = match extrude(&face, &flat, span, cx) {
+    let prism = match on_balance(budget, cx, |cx| extrude(&face, &flat, span, cx), |_| 0)? {
         Ok(prism) => prism,
         Err(e) if crate::carry_on::stops(e.kind()) => {
             return Err(crate::carry_on::stopped(e.kind(), cx));
@@ -458,7 +458,9 @@ pub(crate) fn concave(
     };
     budget.charge(1)?;
     cx.stop.check()?;
-    let cut = match boolean(&w.body, &prism.body, BooleanOp::Intersect, cx) {
+    let cut = match nested(budget, cx, |cx| {
+        boolean(&w.body, &prism.body, BooleanOp::Intersect, cx)
+    }) {
         Ok(cut) => cut,
         Err(e) if crate::carry_on::stops(e.kind()) => {
             return Err(crate::carry_on::stopped(e.kind(), cx));
@@ -474,7 +476,9 @@ pub(crate) fn concave(
         return Ok(None);
     };
     budget.charge(1)?;
-    let done = match boolean(body, &cut.body, BooleanOp::Union, cx) {
+    let done = match nested(budget, cx, |cx| {
+        boolean(body, &cut.body, BooleanOp::Union, cx)
+    }) {
         Ok(done) => done,
         Err(e) if crate::carry_on::stops(e.kind()) => {
             return Err(crate::carry_on::stopped(e.kind(), cx));

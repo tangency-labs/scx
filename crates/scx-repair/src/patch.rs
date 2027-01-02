@@ -195,6 +195,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::line::distance_to_segment;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -590,8 +591,9 @@ pub fn patch_on_face(
 /// pin's `crown_loop_sheet`, solidcore #34060, #37444). The sheet has to be flat: that is the
 /// caller's to see to, only its one face and one loop are counted. The dome is fitted so that its
 /// highest point comes to `crown` times the loop's size from the loop's plane, along the plane's
-/// normal (its largest component positive), and so that it keeps the loop's plane along the loop
-/// to `contact` (to the third order at most); both are what the fit aims at, not bounds. Where no
+/// normal (its largest component positive; of those within a billionth of the largest, relative,
+/// the first in the order x, y, z), and so that it keeps the loop's plane along the loop to
+/// `contact` (to the third order at most); both are what the fit aims at, not bounds. Where no
 /// dome is found the crowned height field is taken, which meets the loop in position only. The
 /// face is new, on the sheet's own edges, and faces the way the flat one did. A crown of 0 gives
 /// the sheet back as it is.
@@ -990,8 +992,11 @@ fn patch(
         (joined, changes, Vec::new(), Vec::new(), 0)
     };
     if let Host::Flat(sheet) = host {
+        let used = budget.used();
         for &fill in placed.iter().flat_map(|(_, _, p)| &p.faces) {
-            sheet.clear(body, (&result, fill), *cx.doc, &mut budget, cx.stop)?;
+            sheet
+                .clear(body, (&result, fill), *cx.doc, &mut budget, cx.stop)
+                .map_err(|e| at_item(e, last, used))?;
         }
     }
     // The caps' raises come first: they are made before the closing stitch's.
@@ -3221,7 +3226,7 @@ fn rises_unseen(curve: &Curve, over: Extent1d) -> Option<f64> {
     // How far each station stands off its neighbours' chord; the side's two ends have one.
     let mut stands = vec![0.0f64];
     stands.extend(stations.windows(3).filter_map(|w| match w {
-        [a, p, b] => Some(off_chord(*p, *a, *b)),
+        [a, p, b] => Some(distance_to_segment(*p, *a, *b)),
         _ => None,
     }));
     stands.push(0.0);
@@ -3239,23 +3244,11 @@ fn rises_unseen(curve: &Curve, over: Extent1d) -> Option<f64> {
         let rise = step
             .points()
             .iter()
-            .map(|p| off_chord(Point3::from_array(*p), a, b))
+            .map(|p| distance_to_segment(Point3::from_array(*p), a, b))
             .fold(0.0, f64::max);
         most = most.max(rise - before.max(after));
     }
     Some(most)
-}
-
-/// The distance of `p` from the segment `a` to `b`.
-fn off_chord(p: Point3, a: Point3, b: Point3) -> f64 {
-    let (d, v) = (b - a, p - a);
-    let along = d.dot(d);
-    let t = if along > 0.0 {
-        (v.dot(d) / along).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (v - d * t).length()
 }
 
 /// Whether `curve` is one piece over `within`: a NURBS curve with no knot inside it, or any

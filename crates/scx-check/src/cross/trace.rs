@@ -23,7 +23,8 @@ use super::corner::Local;
 use super::joints::Joints;
 use super::meeting::{Ended, Kept, Meeting, Question};
 use super::{
-    Halt, Tried, WITHIN, band, beside_owed, crease_clean, crown, keep_for_last, on_share, widened,
+    Halt, Tried, WITHIN, band, beside_owed, crease_clean, crown, keep_for_last, on_share, parting,
+    widened,
 };
 use crate::error::CheckError;
 use crate::findings::{Undecided, Why};
@@ -87,9 +88,16 @@ impl Answers {
         out: &mut Found,
     ) -> Result<(), Ended> {
         let &Meeting {
-            ia, ib, allowed, ..
+            a,
+            b,
+            ia,
+            ib,
+            res,
+            allowed,
+            ..
         } = asking.meeting;
         let (meeting, [sa, sb]) = (asking.meeting, asking.surfaces);
+        let ([ba, bb], shared) = (&meeting.bounds, &asking.joints.shared);
         let [pad_a, pad_b] = asking.nets.pads;
         match asked {
             // A net within a bound of its face widens each branch's distance from the
@@ -124,11 +132,28 @@ impl Answers {
                 return Err(Ended::Answered);
             }
             Err(cause) => {
-                out.undecided.push(Undecided::SsiRefused {
-                    a: ia,
-                    b: ib,
-                    cause,
-                });
+                // Two faces proved to part from an edge they share cross nowhere, whatever the
+                // tracer could not follow beside it (module `parting`, row PF13385).
+                // perf: asked only for a pair that is undecided else.
+                let part = !shared.is_empty()
+                    && match parting::faces_only_part(
+                        [a.surface(), b.surface()],
+                        [&ba.list, &bb.list],
+                        shared,
+                        [allowed, res.zone().mm()],
+                        budget,
+                        stop,
+                    ) {
+                        Ok(part) => part,
+                        Err(h) => return meeting.halt(h, out),
+                    };
+                if !part {
+                    out.undecided.push(Undecided::SsiRefused {
+                        a: ia,
+                        b: ib,
+                        cause,
+                    });
+                }
                 return Err(Ended::Answered);
             }
         }

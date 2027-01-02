@@ -21,7 +21,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{Span as Heights, extrude};
@@ -29,12 +29,13 @@ use scx_testkit::bodies::made::{Span as Heights, extrude};
 use super::{cuboid, pt};
 use crate::BooleanError;
 use crate::contact::{
-    Contact, Found, Member, On, Scanned, Span, drop_runs, runs_beside_an_edge,
-    runs_grazing_from_a_vertex,
+    Contact, Found, Member, On, Scanned, Span, Touched, drop_runs, runs_beside_an_edge,
+    runs_grazing_from_a_vertex, within_gap,
 };
 use crate::geom::{Operands, Side};
+use crate::points::touch_from_end;
 use crate::round_start::{
-    Strip, leaves_with_its_faces, off_past_an_eighth, starts_off_level, stays_beside,
+    Strip, leaves_with_its_faces, level_within, off_past_an_eighth, starts_off_level, stays_beside,
 };
 
 const RISE: f64 = 0.01;
@@ -153,7 +154,7 @@ impl Bodies {
             tangent,
             sampled: [None, None],
             banded: false,
-            off_end: None,
+            off_end: [false; 2],
             placed_by: None,
             closing: false,
             by_section: false,
@@ -793,4 +794,253 @@ fn the_work_of_a_grazing_start_does_not_grow_with_its_face() {
     stop.set();
     let stopped = asked(8, Budget::unlimited(), &stop);
     assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+}
+
+/// A parabola over a line, 10 long and so high at its middle, as far from the line as it is high: no
+/// bound off its control points, twice as high, tells it from the reach.
+fn bow(high: f64) -> [(Curve, Extent1d); 2] {
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let poles = vec![[0.0, 0.0, 0.0], [5.0, 0.0, 2.0 * high], [10.0, 0.0, 0.0]];
+    let bow = spline(vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2, poles);
+    let line = Line::new(pt([0.0, 0.0, 0.0]), Vec3::X * 10.0).unwrap();
+    [(bow, over), (Curve::Line(line), over)]
+}
+
+/// A curve a hundredth under the reach from a line is within it, one a hundredth over is not, nor is one
+/// the reach itself away, which the search leaves open. Each says so on the units it takes; on any fewer
+/// the budget has run out, and on a set stop the search was stopped: never that the two are apart.
+#[test]
+fn a_gap_the_budget_or_the_stop_ends_is_not_a_gap_past_the_reach() {
+    let reach = 1e-5;
+    for (share, within) in [(0.99, true), (1.0, false), (1.01, false)] {
+        let [(a, ta), (b, tb)] = bow(share * reach);
+        for pair in [[(&a, &ta), (&b, &tb)], [(&b, &tb), (&a, &ta)]] {
+            let ask = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let got = within_gap(pair[0], pair[1], reach, &mut budget, stop);
+                (got, budget.used())
+            };
+            let (got, took) = ask(u64::MAX, &Stop::new());
+            assert_eq!(got.unwrap(), within, "{share}");
+            assert!(took > 1, "{share}: {took}");
+            assert_eq!(ask(took, &Stop::new()).0.unwrap(), within, "{share}");
+            for limit in 0..took {
+                let (got, _) = ask(limit, &Stop::new());
+                let spent = matches!(got, Err(BooleanError::Exhausted { .. }));
+                assert!(spent, "{share}, {limit} of {took}: {got:?}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            let (got, _) = ask(u64::MAX, &stop);
+            assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+        }
+    }
+}
+
+/// The short run goes while its end stands a hundredth under the reach over the top, and stays from a
+/// hundredth over it on; a budget too short to tell is told, whichever search it ends.
+#[test]
+fn a_run_stays_or_goes_by_the_reach_and_not_by_the_budget() {
+    let w = bodies();
+    for (share, goes) in [(0.99, true), (1.01, false)] {
+        let x = share * w.reach / RISE;
+        let spans = [w.span(w.flat, 10.0), w.span(w.rising, x)];
+        let hits = [w.hit(w.rising, x, false)];
+        let want = if goes { vec![w.rising] } else { vec![] };
+        assert_eq!(w.gone(&spans, &hits), want, "{share}");
+        let found = Found {
+            contacts: hits.to_vec(),
+            spans: spans.to_vec(),
+            ..Found::default()
+        };
+        let ask = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let gone = runs_beside_an_edge(w.ops(), &found, &mut budget, &Stop::new());
+            (gone, budget.used())
+        };
+        let (_, took) = ask(u64::MAX);
+        assert!(took > 0, "{share}");
+        for limit in 0..took {
+            let (gone, _) = ask(limit);
+            let spent = matches!(gone, Err(BooleanError::Exhausted { .. }));
+            assert!(spent, "{share}, {limit} of {took}: {gone:?}");
+        }
+    }
+}
+
+/// A touch of an edge with a flat face is the contact of the edge's end vertex where the edge stays within
+/// the rounding of the plane from there to it (issue 4648): on the bottom edge it is, however far out; on the
+/// edge that rises 1 in 100 it is only as far as the rounding reaches, 1e-10 here but not 1e-4. It takes a
+/// contact of the vertex with that face, and neither the order of the contacts nor that of the operands counts.
+#[test]
+fn a_touch_level_with_its_edges_end_is_that_ends() {
+    let w = bodies();
+    let swapped = Operands { a: &w.b, b: &w.a };
+    let walls: Vec<FaceId> = w.a.faces().map(scx_brep::Face::id).collect();
+    let pairs: Vec<_> = walls.iter().map(|&f| (f, w.top)).collect();
+    let back: Vec<_> = walls.iter().map(|&f| (w.top, f)).collect();
+    let (here, there) = (Touched::of(w.ops(), &pairs), Touched::of(swapped, &back));
+    let turned = |c: &Contact| Contact {
+        members: [c.members[1], c.members[0]],
+        ..*c
+    };
+    for (edge, x, is_ends) in [
+        (w.flat, 1e-4, true),
+        (w.flat, 3.0, true),
+        (w.rising, 1e-12, true),
+        (w.rising, 1e-4, false),
+    ] {
+        let touch = w.hit(edge, x, true);
+        let mut tip = w.hit(edge, 0.0, false);
+        let ends = w.a.edge(edge).unwrap();
+        let v = [ends.start(), ends.end()]
+            .into_iter()
+            .find(|v| v.point().distance(tip.members[0].point) < 1e-9)
+            .unwrap()
+            .id();
+        tip.members[0].on = On::Vertex(v);
+        // a place within the contact's own reading of the vertex is the vertex's without this rule
+        let is_ends = is_ends && x > w.reach;
+        for contacts in [vec![touch, tip], vec![tip, touch]] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let got =
+                touch_from_end(w.ops(), &here, &contacts, &touch, &mut budget, &stop).unwrap();
+            assert_eq!(got.as_ref().map(|t| t.vertex), is_ends.then_some(v), "{x}");
+            assert!(got.is_none_or(|t| !t.removes && t.side == Side::A));
+            let used = budget.used();
+            for limit in 0..used {
+                let mut short = Budget::new(limit);
+                let got = touch_from_end(w.ops(), &here, &contacts, &touch, &mut short, &stop);
+                assert!(
+                    matches!(got, Err(BooleanError::Exhausted { .. })),
+                    "{limit}"
+                );
+            }
+            let other: Vec<_> = contacts.iter().map(turned).collect();
+            let touch = turned(&touch);
+            let got = touch_from_end(swapped, &there, &other, &touch, &mut budget, &stop).unwrap();
+            assert_eq!(
+                got.map(|t| (t.side, t.vertex)),
+                is_ends.then_some((Side::B, v))
+            );
+        }
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let alone = touch_from_end(w.ops(), &here, &[touch], &touch, &mut budget, &stop);
+        assert_eq!(alone.unwrap(), None, "no contact of the vertex");
+        if is_ends {
+            stop.set();
+            let ended = touch_from_end(w.ops(), &here, &[touch, tip], &touch, &mut budget, &stop);
+            assert!(matches!(ended, Err(BooleanError::Cancelled)));
+        }
+    }
+}
+
+/// The face may be a net as well as a plane: a touch on the bottom edge is its end's, one on the rising edge
+/// is not. Reading whether the net is flat is paid for by its points.
+#[test]
+fn a_touch_on_a_flat_net_is_its_edges_ends_as_on_a_plane() {
+    let mut w = bodies();
+    let face = w.b.face(w.top).unwrap();
+    let flat = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+    let mut took = Vec::new();
+    for cuts in [0, 15, 63] {
+        let mut net = flat.clone();
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let (lo, hi) = {
+                let d = net.domain();
+                let over = match axis {
+                    ParamAxis::U => d.x_interval(),
+                    ParamAxis::V => d.y_interval(),
+                };
+                (over.min(), over.max())
+            };
+            for i in 1..=cuts {
+                let t = lo + (hi - lo) * f64::from(i) / f64::from(cuts + 1);
+                net = net.insert_knot(axis, t, 1).unwrap();
+            }
+        }
+        let points = net.points().points().len() as u64;
+        let mut draft = w.b.clone().into_draft();
+        draft.face_mut(w.top).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        w.b = draft
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0;
+        let pairs: Vec<_> = w.a.faces().map(|f| (f.id(), w.top)).collect();
+        let touched = Touched::of(w.ops(), &pairs);
+        for (edge, is_ends) in [(w.flat, true), (w.rising, false)] {
+            let (touch, mut tip) = (w.hit(edge, 1e-4, true), w.hit(edge, 0.0, false));
+            let ends = w.a.edge(edge).unwrap();
+            let near = |v: &scx_brep::Vertex<'_>| v.point().distance(tip.members[0].point) < 1e-9;
+            let v = [ends.start(), ends.end()]
+                .into_iter()
+                .find(near)
+                .unwrap()
+                .id();
+            tip.members[0].on = On::Vertex(v);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let contacts = [touch, tip];
+            let got = touch_from_end(w.ops(), &touched, &contacts, &touch, &mut budget, &stop);
+            assert_eq!(
+                got.unwrap().map(|t| t.vertex),
+                is_ends.then_some(v),
+                "{cuts}"
+            );
+            assert!(budget.used() >= points / 64, "{cuts}");
+            took.push(budget.used());
+        }
+    }
+    // 4, 289 and 4225 points: the work past the net's own is the same for each
+    assert_eq!(
+        [took[2] - took[0], took[4] - took[0]],
+        [293 / 64, 4229 / 64]
+    );
+}
+
+/// A run is level where every point that holds it is within the distance asked, not only its two ends, and
+/// whichever way round and whichever way the plane faces it is asked. What is proved is that distance and a
+/// rounding.
+#[test]
+fn a_run_is_level_only_where_all_of_it_is() {
+    let bezier = |z: [f64; 5]| {
+        let poles = (0..5).map(|i| [0.25 * f64::from(i), 0.0, z[i as usize]]);
+        spline([[0.0; 5], [1.0; 5]].concat(), 4, poles.collect())
+    };
+    // z = h x^4, and a bow that is back in the plane at its end
+    let power = |h| bezier([0.0, 0.0, 0.0, 0.0, h]);
+    let bow = |h| bezier([0.0, 0.0, h, 0.0, 0.0]);
+    let most = 1e-12;
+    for (curve, to, level) in [
+        (power(1e-3), 1e-3, true),
+        (power(1e-3), 1e-2, false),
+        (power(0.9e-12), 1.0, true),
+        (bow(1e-9), 1.0, false),
+        (bow(0.9e-12), 1.0, true),
+    ] {
+        for up in [Vec3::Z, -Vec3::Z] {
+            let plane = Plane::new(Frame::new(pt([3.0, 1.0, 0.0]), up, Vec3::X).unwrap());
+            for run in [[0.0, to], [to, 0.0]] {
+                let ask = |budget: &mut Budget, stop: &Stop| {
+                    level_within(&curve, run, &plane, most, budget, stop)
+                };
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let got = ask(&mut budget, &stop).unwrap();
+                assert_eq!(got.is_some(), level, "{run:?} {up:?}");
+                assert!(
+                    got.is_none_or(|d| (most..1.1 * most).contains(&d)),
+                    "{got:?}"
+                );
+                if level {
+                    for limit in 0..budget.used() {
+                        let short = ask(&mut Budget::new(limit), &stop);
+                        assert!(matches!(short, Err(BooleanError::Exhausted { .. })));
+                    }
+                    stop.set();
+                    let ended = ask(&mut budget, &stop);
+                    assert!(matches!(ended, Err(BooleanError::Cancelled)));
+                }
+            }
+        }
+    }
 }

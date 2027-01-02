@@ -61,6 +61,7 @@
 use scx_brep::{Edge, EdgeId, Face, FaceId, FaceSide, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::line::nearest_on_segments;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{BallAtPlane, Contact, Intersection, IntersectionCurve, ball_at_plane};
@@ -234,11 +235,8 @@ fn rim_within(
             scx_brep::EdgeShape::Curve { curve, interval } => match curve {
                 scx_curve::Curve::Line(_) => {
                     let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
-                    let ab = b - a;
-                    let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
-                    let t = if t.is_finite() { t } else { 0.0 };
-                    (a + ab * t).distance(p) <= reach
-                        && tube.is_none_or(|(seg, r)| segments_apart([a, b], seg) <= r)
+                    scx_num::line::distance_to_segment(p, a, b) <= reach
+                        && tube.is_none_or(|(seg, r)| within(segments_apart([a, b], seg), r))
                 }
                 scx_curve::Curve::Circle(c) => {
                     let f = c.frame();
@@ -399,34 +397,19 @@ fn neck_tube(
     ))
 }
 
-/// The distance between the segments `[a, b]` and `[c, d]`: the closed form (the nearest
-/// parameters of the two lines, each clamped to its segment and the other re-read from it).
+/// Whether a distance read as `apart` may be within `reach`: one that overflowed to NaN tells
+/// nothing, so it may.
+const fn within(apart: f64, reach: f64) -> bool {
+    apart.is_nan() || apart <= reach
+}
+
+/// The distance between the segments `[a, b]` and `[c, d]`, by their nearest points: no less
+/// than the true one but for rounding, and up to some 2e-8 of their length more where they are
+/// all but parallel ([`nearest_on_segments`]). NaN where the squares of their lengths multiplied
+/// overflow.
 fn segments_apart([a, b]: [Point3; 2], [c, d]: [Point3; 2]) -> f64 {
-    let (u, v, r) = (b - a, d - c, a - c);
-    let (uu, vv, uv, ur, vr) = (u.dot(u), v.dot(v), u.dot(v), u.dot(r), v.dot(r));
-    let clamp = |x: f64| {
-        if x.is_finite() {
-            x.clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    };
-    let det = uu * vv - uv * uv;
-    // Ericson, Real-Time Collision Detection 5.1.9: the nearest `sa` of the lines (any, for
-    // parallel ones), its `tc`; where `tc` leaves its segment, clamped and `sa` re-read.
-    let sa = if det > 0.0 {
-        clamp((uv * vr - vv * ur) / det)
-    } else {
-        0.0
-    };
-    let t = (vr + uv * sa) / vv;
-    let (sa, tc) = if (0.0..=1.0).contains(&t) {
-        (sa, t)
-    } else {
-        let tc = clamp(t);
-        (clamp((uv * tc - ur) / uu), tc)
-    };
-    (a + u * sa).distance(c + v * tc)
+    let [s, t] = nearest_on_segments([a, b], [c, d]);
+    (a + (b - a) * s).distance(c + (d - c) * t)
 }
 
 /// PF3553: a plane face and a torus face whose touch is clipped off the plane face, where the
@@ -1769,4 +1752,27 @@ pub(crate) fn seam_crossings(
             .filter(|&t| t <= span.max())
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rim_is_within_a_tube_at_equality_and_where_its_distance_overflows() {
+        let at = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let tube = [at(-1.0, 0.0), at(1.0, 0.0)];
+        // 2 away, along it and across it
+        for rim in [[at(-3.0, 2.0), at(3.0, 2.0)], [at(0.0, 2.0), at(0.0, 5.0)]] {
+            for rim in [rim, [rim[1], rim[0]]] {
+                let apart = segments_apart(rim, tube);
+                assert_eq!(apart, 2.0);
+                assert!(within(apart, 2.0) && !within(apart, 2.0_f64.next_down()));
+            }
+        }
+        // two that cross, so long that the numbers overflow: not taken for far ones
+        let long = [at(-1e80, 0.0), at(1e80, 0.0)];
+        let apart = segments_apart(long, [at(0.0, -1e80), at(0.0, 1e80)]);
+        assert!(apart.is_nan() && within(apart, 2.0));
+    }
 }

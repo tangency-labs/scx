@@ -20,6 +20,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -554,6 +555,52 @@ fn a_smooth_edge_asked_is_refused_by_name() {
         ),
         "{err:?}"
     );
+}
+
+/// A prism 20 high over a regular polygon of `n` corners 500 from its axis, and a round of 0.2 along
+/// every edge of its foot.
+fn polygon_s_foot(n: u32) -> (Brep, BlendAsk) {
+    let corner = |i: u32| {
+        let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
+        [500.0 * fmath::cos(a), 500.0 * fmath::sin(a)]
+    };
+    let body = prism(&(0..n).map(corner).collect::<Vec<_>>(), 20.0);
+    let foot = (body.edges())
+        .filter(|e| e.start().point().z == 0.0 && e.end().point().z == 0.0)
+        .map(scx_brep::Edge::id)
+        .collect();
+    (body, ask(foot, 0.2))
+}
+
+/// The plan of a plain polygon is paid in step with its edges (row `PF12088`): what each corner asks of the
+/// plan's chains is looked up, not searched for, so 2,304 edges fit a grant of 10,000,000 many
+/// times over. Every grant held here is the least one. 34 units at each corner ask where the straight rails
+/// run on past it come to the side edge (`runout::run_on`, row `PF13337`).
+#[test]
+fn a_polygon_s_plan_costs_as_much_for_each_edge_however_many() {
+    for (n, least) in [(128, 12_136), (512, 48_424), (2_304, 216_576)] {
+        let (body, foot) = polygon_s_foot(n);
+        let asks = [foot];
+        let of = |grant: u64| {
+            let mut budget = Budget::new(grant);
+            let made = plan(&body, &asks, mm(5e-6), &mut budget, &Stop::new());
+            (made, budget.charged())
+        };
+        let (made, work) = of(10_000_000);
+        let corners = made.unwrap();
+        let corners = corners.corners();
+        assert_eq!(corners.len(), usize::try_from(n).unwrap());
+        assert!(corners.iter().all(|c| c.kind() == CornerKind::Turn));
+        assert_eq!(work, least, "{n}");
+        assert!(of(least).0.is_ok(), "{n}");
+        for short in [least - 1, least / 2, least / 16, 0] {
+            let err = of(short).0.unwrap_err();
+            assert!(
+                matches!(err, PlanError::Exhausted(_)),
+                "{n}, {short}: {err:?}"
+            );
+        }
+    }
 }
 
 #[test]

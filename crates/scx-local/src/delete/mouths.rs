@@ -367,13 +367,11 @@ fn hull(c: &Curve, a: f64, b: f64) -> Result<Vec<Point3>, LocalError> {
     if let Curve::Nurbs(n) = c {
         let d = n.domain();
         let near = NEAR * d.length();
-        let mut part = NurbsCurve::clone(n);
-        if b < d.max() - near {
-            part = part.split(b).map_err(|_| LocalDefect::NoBox)?.0;
-        }
-        if a > d.min() + near {
-            part = part.split(a).map_err(|_| LocalDefect::NoBox)?.1;
-        }
+        // an end of the range that is the domain's but for rounding is not cut
+        let from = if a > d.min() + near { a } else { d.min() };
+        let to = if b < d.max() - near { b } else { d.max() };
+        let over = Extent1d::new(from, to).ok_or(LocalDefect::NoBox)?;
+        let part = n.trimmed(over).map_err(|_| LocalDefect::NoBox)?;
         return Ok(part.points().iter().map(|p| Point3::from(*p)).collect());
     }
     let step = (b - a) / HULL_PARTS;

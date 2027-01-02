@@ -10,12 +10,14 @@ use std::collections::BTreeSet;
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::{Brep, FaceId, FaceSide};
-use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces};
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces, move_faces_with};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
+use scx_offset::{
+    Join, OffsetError, OffsetUnsupported, PastEnd, direct, offset_faces, offset_faces_with,
+};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -59,24 +61,36 @@ fn facing(b: &Brep, out: Vec3, at: f64) -> FaceId {
 /// What the three entries make of `f` of `b` moved out by `d`: `scx_local`'s move, the direct move and
 /// Offset Face, in both proof modes.
 fn each(b: &Brep, f: FaceId, d: f64) -> Vec<(String, Result<Brep, OffsetError>)> {
+    each_past(b, f, d, PastEnd::Stop)
+}
+
+/// [`each`], with the choice past an end.
+fn each_past(
+    b: &Brep,
+    f: FaceId,
+    d: f64,
+    past: PastEnd,
+) -> Vec<(String, Result<Brep, OffsetError>)> {
     let mut out = vec![];
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let by = Motion::Offset(mm(d));
         out.push((
             format!("plain {proofs:?}"),
-            run(proofs, |cx| move_faces(b, &[f], by, cx).map(|m| m.body))
-                .map_err(OffsetError::Local),
+            run(proofs, |cx| {
+                move_faces_with(b, &[f], by, past, cx).map(|m| m.body)
+            })
+            .map_err(OffsetError::Local),
         ));
         out.push((
             format!("direct {proofs:?}"),
             run(proofs, |cx| {
-                direct::move_faces(b, &[f], by, cx).map(|m| m.body)
+                direct::move_faces_with(b, &[f], by, past, cx).map(|m| m.body)
             }),
         ));
         out.push((
             format!("offset {proofs:?}"),
             run(proofs, |cx| {
-                offset_faces(b, &[(f, mm(d))], Join::Extend, cx).map(|m| m.body)
+                offset_faces_with(b, &[(f, mm(d))], Join::Extend, past, cx).map(|m| m.body)
             }),
         ));
     }
@@ -672,7 +686,10 @@ type Fold<'a> = (&'a str, &'a dyn Fn(f64) -> f64, &'a [f64]);
 /// A pocket's side wall moved outwards, where the next wall opens and the roof folds on the way: past the corner,
 /// or at the corner and once more. The side of the cut would stand off the fold there. The plain and the
 /// direct move refuse it by name, and Offset Face is right or refuses it; short of a fold past the corner every
-/// entry moves the wall.
+/// entry moves the wall. So it is for a saved feature.
+///
+/// A new move stops at the plane of the level roof, which is beside the wall up to the corner: the space it opens is 8 high all
+/// along, over the roof that falls and under the one that rises.
 #[test]
 fn a_wall_out_past_a_fold_of_the_roof_is_refused_by_name() {
     // The pocket is x -10 to 20, y 0 to 6 and to 6 + x / 4 from x = 0 on, z 0 to the roof.
@@ -709,7 +726,19 @@ fn a_wall_out_past_a_fold_of_the_roof_is_refused_by_name() {
         for d in [0.4, 0.8, 1.7] {
             let want = volume(&b) - more(roof, d);
             // Offset Face has its own way past a fold (row PF11636).
+            let stops = volume(&b) - 10. * d * 8. - 8. * 2. * d * d;
             for (how, made) in each(&b, wall, -d) {
+                let of = format!("{what} {how} {d}, stopped");
+                match made {
+                    Ok(made) => {
+                        let got = volume(&made);
+                        assert!((got - stops).abs() < 1e-6, "{of}: {got} for {stops}");
+                    }
+                    // Folded at the corner itself, the roof there is read as none that ends beside the wall.
+                    Err(e) => assert!(at.len() == 2 && e.to_string().contains("past"), "{of}: {e}"),
+                }
+            }
+            for (how, made) in each_past(&b, wall, -d, PastEnd::AsBefore) {
                 if how.starts_with("offset") {
                     continue;
                 }

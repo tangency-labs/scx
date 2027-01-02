@@ -116,7 +116,7 @@ fn lines_are_tried_between_joints() {
     let tried = between([quarter.clone(), quarter.clone()].concat());
     assert_eq!(tried.len(), MOST_ROUND);
     for a in &tried {
-        let off = |j: &f64| (a - j + PI).rem_euclid(TAU) - PI;
+        let off = |j: &f64| wrap_angle(a - j);
         assert!(
             quarter.iter().all(|j| off(j).abs() > 0.99 * PI / 64.0),
             "{a}"

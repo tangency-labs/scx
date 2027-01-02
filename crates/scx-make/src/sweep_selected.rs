@@ -1060,9 +1060,7 @@ fn turned_surface(
         // sector of an annulus), refused where it passes within the zone of the axis.
         let h = 0.5 * (hp + hq);
         let centre = origin + axis * h;
-        let d = q - p;
-        let s = ((centre - p).dot(d) / d.dot(d)).clamp(0.0, 1.0);
-        if (p + d * s - centre).length() <= zone {
+        if scx_num::line::distance_to_segment(centre, p, q) <= zone {
             return Err(meets);
         }
         let frame = Frame::new(centre, axis, radial).ok_or(SweepSolidError::Defect {
@@ -1312,13 +1310,8 @@ fn revolved(
         // `[0, 1]`.
         let flat = |v: Vec3| v - axis * v.dot(axis);
         let (w, d) = (flat(p - origin), flat(q - p));
-        let dd = d.dot(d);
-        let s = if dd > 0.0 {
-            (-w.dot(d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        if (w + d * s).length() <= zone {
+        let (near, _) = scx_num::line::nearest_on_run(Point3::ORIGIN, w.to_point(), d);
+        if near.to_vec().length() <= zone {
             return Err(meets());
         }
         Revolution::new(curve, interval, origin, axis)

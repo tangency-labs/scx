@@ -6,7 +6,10 @@
 // bound. The pin's planar path (each round solved afresh, the raw slack) reaches the same
 // solution of a strictly convex programme by more work. The work counters come back with the
 // outcome ([`Solve`]); a dimension that does not match, or a table read past its end, is a
-// [`QpError`]. The arithmetic, and the order of every sum, are the pin's.
+// [`QpError`]. An infinite pivot of `G` is refused (the pin gives its unknown 0). A solution is
+// given only where each row meets a limit with no `y` in it (`shown`), and an infeasibility is
+// `proven` only where it excludes each `y` up to a size of 1000 (`SIZE`). The arithmetic of the
+// steps, and the order of every sum, are the pin's.
 //! Strictly convex quadratic programmes, `min 1/2 y' G y + g' y` subject to `C y >= b`, by the
 //! dual active-set method of Goldfarb and Idnani: from the unconstrained minimum, the most
 //! violated row joins each step and rows whose multipliers would turn negative leave.
@@ -14,7 +17,8 @@
 //! [`dual_qp`] solves over a source of many rows of which few bind ([`QpRows`]): on a working
 //! set, the rows violated at its solution added (the most violated first, up to [`BLOCK`] at a
 //! time) until none is. Its answer is the full programme's: a solution meets every row, and a
-//! working set with no solution is one the full set has none of either.
+//! working set with no solution is one the full set has none of either. [`dual_qp_until`] is the
+//! same solve, which a [`Stop`] ends.
 //!
 //! | Rust | solidcore (`blend::blend_setback::qp`) |
 //! |---|---|
@@ -26,10 +30,11 @@
 
 use core::fmt;
 
+use crate::budget::Stop;
+use crate::dense::{CholeskyError, cholesky_factor};
 use crate::error::ErrorKind;
 use crate::fmath;
 use crate::matrix::Matrix;
-use crate::vector3d::sqrt;
 
 /// The most rows taken into the working set in one round (the pin's).
 pub const BLOCK: usize = 2000;
@@ -39,33 +44,44 @@ const ROUNDS: usize = 200;
 const NONE: f64 = 1.0e-14;
 /// The relative slack of an infeasibility shown from the rows themselves (the pin's).
 const PROOF: f64 = 1.0e-9;
+/// An infeasibility shown from the rows excludes each `y` whose `|y_k|` add up to 1000: the excess
+/// is more than this times what is left of the combination. The rest of 1024 pays for rounding.
+const SIZE: f64 = 1024.0;
+/// The most a row misses by after [`QpOutcome::Solved`], past `tol`, as a part of its own largest
+/// numbers. No `y` is in it, so a far `y` cannot hide that rows contradict. The price is a far
+/// answer whose error moves a row by more than this, and is refused: at 1e10 the last bit of a
+/// number is 2e-6.
+const LIMIT: f64 = 1.0e-6;
 
 /// What a programme came to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum QpOutcome {
-    /// Every row holds at `y`, but for the tolerance and for rounding: the computed
-    /// `C_i y - b_i`, plus `(n + 1) EPSILON` times the sum of the `|C_ik y_k|` and `|b_i|`, is
-    /// finite and at least `-tol`. Where these terms are large, a row can miss by more than
-    /// `tol` (`y >= 1e16 + 8` passes at `y = 1e16`). Each number of `y` is finite.
+    /// Every row holds at `y`, but for the tolerance and for a part of the row: the exact
+    /// `C_i y - b_i` is at least `-(tol + 1e-6 (c_i + |b_i|))`, `c_i` the largest `|C_ik|`, but for
+    /// underflow and the rounding of that limit (`y >= 1e16 + 8` passes at `y = 1e16`). The limit
+    /// does not depend on `y`: rows that contradict by more have no `Solved`. Each number of `y`
+    /// is finite.
     Solved(Vec<f64>),
     /// No `y` meets the rows, or no progress within the step limit, or a number of the
-    /// programme, of `y` or of a row's slack that is not finite; `proven`: shown infeasible
+    /// programme, of `y` or of a row's slack that is not finite, or a far `y` whose error moves a
+    /// row past the limit of [`QpOutcome::Solved`]; `proven`: shown infeasible
     /// from the rows themselves (a row a nonnegative combination of rows already held exceeds).
     Infeasible {
-        /// Shown from the rows themselves: no `y` whose `|y_k|` add up to 1 or less meets them
+        /// Shown from the rows themselves: no `y` whose `|y_k|` add up to 1000 or less meets them
         /// exactly. The check allows for its own rounding, so rows whose terms cancel can be
         /// infeasible and not `proven`. It does not exclude a larger `y` (`1e-15 y >= 1` is
         /// `proven`, and `y = 1e15` meets it), or one that meets them only within the tolerance.
         proven: bool,
     },
-    /// `G` is not positive definite.
+    /// `G` is not positive definite. One with an infinite pivot counts as that.
     NotDefinite,
 }
 
 /// The deterministic work a solve did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct QpWork {
-    /// Rows built, by the scans and by the working set ([`QpRows::rows_built`]).
+    /// Rows built, by the scans, by the working set and by the last look at a far `y`
+    /// ([`QpRows::rows_built`]).
     pub rows_built: usize,
     /// The most rows the working set held.
     pub peak_rows_held: usize,
@@ -89,6 +105,8 @@ pub enum QpError {
     Dimensions,
     /// A table read past its end: the solver's own fault.
     Defect,
+    /// The caller's [`Stop`] was set ([`dual_qp_until`]): it says nothing of the programme.
+    Stopped,
 }
 
 impl QpError {
@@ -98,6 +116,7 @@ impl QpError {
         match self {
             Self::Dimensions => ErrorKind::Refused,
             Self::Defect => ErrorKind::Defect,
+            Self::Stopped => ErrorKind::Cancelled,
         }
     }
 }
@@ -107,6 +126,7 @@ impl fmt::Display for QpError {
         f.write_str(match self {
             Self::Dimensions => "a quadratic programme's dimensions do not match",
             Self::Defect => "a quadratic programme read past a table's end",
+            Self::Stopped => "the caller stopped a quadratic programme",
         })
     }
 }
@@ -193,8 +213,8 @@ fn scan(
 }
 
 /// The rows of a programme, addressed by stable slots, some of which hold no row. A slot's
-/// coefficients and right-hand side do not change between a scan and its joining the working
-/// set.
+/// coefficients and right-hand side do not change during a solve: a row is built for a scan, again
+/// when it joins the working set, and again for the last look at a far `y`.
 pub trait QpRows {
     /// The number of slots, those with no row included.
     fn slot_count(&self) -> usize;
@@ -280,25 +300,13 @@ struct State {
 
 /// The start: `G = L L'`, `J = L^-T` and the unconstrained minimum `y = -J J' g`; `None` where
 /// `G` is not positive definite.
-#[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN pivot is not positive
 fn start(gm: &[f64], g: &[f64], n: usize) -> Result<Option<State>> {
-    let mut l = vec![0.0; n * n];
-    for j in 0..n {
-        let mut s = at(gm, j * n + j)?;
-        for k in 0..j {
-            s -= at(&l, j * n + k)? * at(&l, j * n + k)?;
-        }
-        if !(s > 0.0) {
-            return Ok(None);
-        }
-        *at_mut(&mut l, j * n + j)? = sqrt(s);
-        for i in j + 1..n {
-            let mut t = at(gm, i * n + j)?;
-            for k in 0..j {
-                t -= at(&l, i * n + k)? * at(&l, j * n + k)?;
-            }
-            *at_mut(&mut l, i * n + j)? = t / at(&l, j * n + j)?;
-        }
+    let mut l = gm.to_vec();
+    match cholesky_factor(&mut l, n) {
+        Ok(()) => {}
+        Err(CholeskyError::NotDefinite { .. }) => return Ok(None),
+        // [`dual_qp`] has refused a `G` of another size
+        Err(CholeskyError::Shape { .. }) => return Err(QpError::Defect),
     }
     let mut jm = vec![0.0; n * n];
     for c in 0..n {
@@ -344,11 +352,28 @@ fn givens(a: &mut f64, b: &mut f64) -> (f64, f64) {
     (cs, sn)
 }
 
+/// The largest size of a number of `v`; 0 for none.
+fn largest(v: &[f64]) -> f64 {
+    let mut out = 0.0_f64;
+    for &x in v {
+        out = out.max(x.abs());
+    }
+    out
+}
+
 impl State {
     /// The method's steps over the held rows `C y >= b` (`C` `m x n`, row-major), a row taken as
-    /// violated only past its own rounding bound ([`violation`]).
-    #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // the pin's one function
-    fn run(&mut self, cm: &[f64], b: &[f64], tol: f64, steps: &mut usize) -> Result<QpOutcome> {
+    /// violated only past its own rounding bound ([`violation`]). `stop` is asked before and after
+    /// each scan of them and once a row that leaves.
+    #[allow(clippy::many_single_char_names)]
+    fn run(
+        &mut self,
+        cm: &[f64],
+        b: &[f64],
+        tol: f64,
+        steps: &mut usize,
+        stop: &Stop,
+    ) -> Result<QpOutcome> {
         let n = self.n;
         let m = b.len();
         let Self {
@@ -372,6 +397,7 @@ impl State {
         };
         let max_steps = 50 * (m + n) + 1000;
         for _ in 0..max_steps {
+            stop.check().map_err(|_| QpError::Stopped)?;
             *steps = steps.saturating_add(1);
             // perf: SD89, every held row is read again at each step (thousands of steps over
             // thousands of rows on large degenerate programmes); the rows are summed four
@@ -398,6 +424,7 @@ impl State {
             }
             let mut up = 0.0;
             loop {
+                stop.check().map_err(|_| QpError::Stopped)?;
                 let q = active.len();
                 for (c, dc) in d.iter_mut().enumerate() {
                     let mut s = 0.0;
@@ -477,10 +504,10 @@ impl State {
                     let excess = bp - bound;
                     sound &= excess.is_finite();
                     // where the terms cancel, their rounding can be more than the relative slack
-                    let rounding = (q + 1) as f64 * f64::EPSILON * (size + reach + bp.abs());
-                    let proven = sound
-                        && resid <= PROOF * scale
-                        && excess > PROOF * (scale + bp.abs()) + rounding;
+                    let unit = (q + 1) as f64 * f64::EPSILON;
+                    let rounding = unit * (size + reach + bp.abs());
+                    let most = (PROOF * (scale + bp.abs())).max(SIZE * (resid + unit * size));
+                    let proven = sound && resid <= PROOF * scale && excess > most + rounding;
                     return Ok(QpOutcome::Infeasible { proven });
                 }
                 if t2 != f64::INFINITY {
@@ -559,15 +586,91 @@ impl State {
 /// [`QpError::Dimensions`] where `G` is not square, `g` not as long as its side, or a row not
 /// as long as `g`; [`QpError::Defect`] for the solver's own fault.
 pub fn dual_qp(gm: &Matrix, g: &[f64], rows: &impl QpRows, tol: f64) -> Result<Solve> {
+    dual_qp_until(gm, g, rows, tol, &Stop::new())
+}
+
+/// [`dual_qp`], asking `stop` before the setup, before and after each scan of `rows`, at each step
+/// of the dual method and before each row of the last look at a far `y`, and again before any
+/// outcome but [`QpOutcome::Solved`]: the same bits while it is clear.
+///
+/// # Errors
+/// As for [`dual_qp`], and [`QpError::Stopped`] where `stop` is found set.
+pub fn dual_qp_until(
+    gm: &Matrix,
+    g: &[f64],
+    rows: &impl QpRows,
+    tol: f64,
+    stop: &Stop,
+) -> Result<Solve> {
     let n = g.len();
     if gm.num_rows() != n || gm.num_columns() != n {
         return Err(QpError::Dimensions);
     }
+    stop.check().map_err(|_| QpError::Stopped)?;
     let before = rows.rows_built();
     let mut work = QpWork::default();
-    let outcome = solve(gm.as_slice(), g, rows, n, tol, &mut work)?;
+    let outcome = solve(gm.as_slice(), g, rows, n, tol, &mut work, stop)?;
+    // the one way out for a programme without a solution, whatever ended it: a stop set by now is
+    // told, and not taken for what the programme came to
+    if !matches!(outcome, QpOutcome::Solved(_)) {
+        stop.check().map_err(|_| QpError::Stopped)?;
+    }
     work.rows_built = rows.rows_built().saturating_sub(before);
     Ok(Solve { outcome, work })
+}
+
+/// Whether a row is met at `y` but for `tol` and [`LIMIT`], with all of its rounding against it.
+///
+/// Without underflow, the sum `C_i y - b_i` is exactly `s` and the errors `e` and `f` of all its
+/// terms. `low` adds these, and its roundings come to at most `y.len()` halves of an `EPSILON` of
+/// `size`: `2 (y.len() + 1)` is more than four times that, and the rest pays for the rounding of
+/// `size` and of this test. One `EPSILON` of `sum` is for the roundings of `sum` and of `least`,
+/// half each. So a far `y` is refused for a miss, not for the size of the terms that cancel.
+fn kept(row: &[f64], b: f64, y: &[f64], tol: f64) -> bool {
+    let (mut s, mut low, mut size) = (-b, 0.0, 0.0);
+    for (&c, &yk) in row.iter().zip(y) {
+        let (t, e) = crate::eft::two_prod(c, yk);
+        let (next, f) = crate::eft::two_sum(s, t);
+        s = next;
+        low += e + f;
+        size += e.abs() + f.abs();
+    }
+    let sum = s + low;
+    let least = sum - f64::EPSILON * (sum.abs() + 2.0 * (y.len() + 1) as f64 * size);
+    let limit = tol + LIMIT * (largest(row) + b.abs());
+    least.is_finite() && -limit <= least
+}
+
+/// Whether the rounding of each row at `y` is at most a part [`LIMIT`] of the row's own largest
+/// numbers, from the size of `y` alone: no term is more than `max_k |C_ik|` times its `|y_k|`. The
+/// rounding counts twice, in the test of [`QpRows::violated`] and in its slack. The other factor
+/// of 2 pays for the rounding of this test.
+fn near(y: &[f64]) -> bool {
+    let mut size = 1.0;
+    for &yk in y {
+        size += yk.abs();
+    }
+    4.0 * ((y.len() + 1) as f64 * f64::EPSILON) * size <= LIMIT
+}
+
+/// Whether each row of `rows` is met at `y` but for `tol` and [`LIMIT`], where
+/// [`QpRows::violated`] names none. At a `y` that is not [`near`], each row is built for it, those
+/// that `violated` skips too, and `stop` is asked before each slot.
+fn shown(rows: &impl QpRows, y: &[f64], tol: f64, stop: &Stop) -> Result<bool> {
+    if near(y) {
+        return Ok(true);
+    }
+    let mut row = Vec::new();
+    for slot in 0..rows.slot_count() {
+        stop.check().map_err(|_| QpError::Stopped)?;
+        let Some(b) = rows.row(slot, &mut row) else {
+            continue;
+        };
+        if !kept(&row, b, y, tol) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// [`dual_qp`]'s rounds.
@@ -578,6 +681,7 @@ fn solve(
     n: usize,
     tol: f64,
     work: &mut QpWork,
+    stop: &Stop,
 ) -> Result<QpOutcome> {
     let mut taken = vec![false; rows.slot_count()];
     let mut held = 0;
@@ -591,10 +695,14 @@ fn solve(
     let mut sb: Vec<f64> = Vec::new();
     let mut row = Vec::new();
     for _ in 0..ROUNDS {
+        stop.check().map_err(|_| QpError::Stopped)?;
         let mut violated = rows.violated(&y, tol, &taken)?;
+        stop.check().map_err(|_| QpError::Stopped)?;
         if violated.is_empty() {
-            // an infinite `y` can meet a row, and a NaN `tol` compares with no slack
-            return Ok(if y.iter().all(|v| v.is_finite()) && !tol.is_nan() {
+            // an infinite `y` can meet a row, a NaN `tol` compares with no slack, and the rounding
+            // of a far `y` can hide a miss of any size
+            let finite = y.iter().all(|v| v.is_finite()) && !tol.is_nan();
+            return Ok(if finite && shown(rows, &y, tol, stop)? {
                 QpOutcome::Solved(y)
             } else {
                 QpOutcome::Infeasible { proven: false }
@@ -613,7 +721,7 @@ fn solve(
             sb.push(b);
         }
         work.peak_rows_held = work.peak_rows_held.max(held);
-        match state.run(&sc, &sb, tol, &mut work.steps)? {
+        match state.run(&sc, &sb, tol, &mut work.steps, stop)? {
             QpOutcome::Solved(next) => y = next,
             other => return Ok(other),
         }

@@ -8,16 +8,17 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Draft, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_local::{
-    Continuation, ExtendUnsupported, Extended, LocalCause, LocalError, Measure, extend_sheet,
+    Continuation, ExtendRefusal, ExtendUnsupported, Extended, LocalCause, LocalError, LocalRefusal,
+    Measure, extend_sheet,
 };
 use scx_make::{Bound, face};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -27,6 +28,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::interpolate_periodic;
 use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_stitch::{Want, stitch};
 use scx_surface::{Cone, Cylinder, Extrusion, Plane, Procedural, Sphere, Surface};
@@ -197,24 +199,38 @@ fn grown(
     d: f64,
     settings: &Settings,
 ) -> Result<Done<Extended>, LocalError> {
+    measured(b, picks, d, Measure::AllAlong, settings)
+}
+
+fn measured(
+    b: &Brep,
+    picks: &[EdgeId],
+    d: f64,
+    measure: Measure,
+    settings: &Settings,
+) -> Result<Done<Extended>, LocalError> {
     let (dc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&dc, settings, &mut scratch, &stop, &NoTrace);
-    extend_sheet(
-        b,
-        picks,
-        mm(d),
-        Continuation::Natural,
-        Measure::AllAlong,
-        &mut cx,
-    )
+    extend_sheet(b, picks, mm(d), Continuation::Natural, measure, &mut cx)
+}
+
+/// Whether `x` says that a face may run back through itself.
+fn owes_run_back(x: &Done<Extended>) -> bool {
+    let owes = |w: &Warning| {
+        matches!(
+            w.kind,
+            WarningKind::Sampled {
+                owed: Owed::RunsBack
+            }
+        )
+    };
+    x.report.warnings.iter().any(owes)
 }
 
 /// `b` extended by `d` past its whole rim and past each arc of it alone: one answer, of the area
-/// `want`, with every arc still an edge. A spline face that goes all round `touches` itself at its
-/// seam, and whether it runs back through itself is not proved there, a rim in one piece or not
-/// (`scx_local::ExtendUnsupported::RunBackUndecided`): such a refusal is let pass, and sampled it is
-/// built.
-fn grows(what: &str, b: &Brep, touches: bool, d: f64, want: f64) {
+/// `want`, with every arc still an edge. A spline face that goes all round touches itself at its
+/// seam; that it does not run back through itself is proved there too, so nothing is owed for it.
+fn grows(what: &str, b: &Brep, d: f64, want: f64) {
     let arcs = rim(b);
     let picks = core::iter::once(arcs.clone()).chain(arcs.iter().map(|&e| vec![e]));
     for picked in picks {
@@ -222,20 +238,8 @@ fn grows(what: &str, b: &Brep, touches: bool, d: f64, want: f64) {
             let what = format!("{what}, {picked:?} of {}, {proofs:?}", arcs.len());
             let settings = Settings::new().with_proofs(proofs);
             let got = grown(b, &picked, d, &settings);
-            if touches && proofs == Proofs::Prove {
-                let undecided = |e: &LocalError| {
-                    matches!(
-                        e,
-                        LocalError::Unsupported(LocalCause::Extend(
-                            ExtendUnsupported::RunBackUndecided(_)
-                        ))
-                    )
-                };
-                if got.as_ref().is_err_and(undecided) {
-                    continue;
-                }
-            }
             let x = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!(!owes_run_back(&x), "{what}: {:?}", x.report.warnings);
             let got = total_area(&x.body);
             assert!((got - want).abs() < 1e-6, "{what}: {got} vs {want}");
             assert_eq!(class(&x.body), Class::Sheet, "{what}");
@@ -260,7 +264,7 @@ fn the_free_rim_of_a_lidded_tube_extends_wherever_the_lid_has_its_vertex() {
             let b = cut(Wall { net, ..TUBE }.lidded(), &[degrees]);
             assert_eq!(rim(&b).len(), if degrees == 0.0 { 1 } else { 2 });
             let what = format!("net {net}, the rim's vertex at {degrees}");
-            grows(&what, &b, net, 5.0, TUBE.area(5.0, true));
+            grows(&what, &b, 5.0, TUBE.area(5.0, true));
         }
     }
 }
@@ -295,7 +299,7 @@ fn a_rim_in_several_arcs_extends_as_one() {
                         let b = if lid { wall.lidded() } else { wall.sheet() };
                         let b = cut(b, cuts);
                         let what = format!("{wall:?}, cuts {cuts:?}, lid {lid}");
-                        grows(&what, &b, net && faces == 1, 1.5, wall.area(1.5, lid));
+                        grows(&what, &b, 1.5, wall.area(1.5, lid));
                     }
                 }
             }
@@ -313,7 +317,7 @@ fn a_shorter_wider_tube_with_a_lid_extends_too() {
     };
     let b = cut(tube.lidded(), &[97.0]);
     let want = PI * (2.0 * 7.25 * 18.3 + 7.25 * 7.25);
-    grows("7.25 by 13.5", &b, false, 4.8, want);
+    grows("7.25 by 13.5", &b, 4.8, want);
 }
 
 /// Two closed splines: a smooth one through four points, and a drop, with a corner of 56 degrees at
@@ -372,14 +376,17 @@ fn a_tube_on_a_closed_spline_extends_past_its_rim() {
                 ("turned", &turned),
                 ("two edges", &halved),
             ] {
-                for measure in [Measure::AllAlong, Measure::AtMiddle] {
-                    let what = format!("{name} {kind}, {what}, {measure:?}");
-                    let settings = Settings::new().with_proofs(Proofs::Sample);
+                let asked = BOTH.map(|p| [(p, Measure::AllAlong), (p, Measure::AtMiddle)]);
+                for (proofs, measure) in asked.into_iter().flatten() {
+                    let what = format!("{name} {kind}, {what}, {measure:?}, {proofs:?}");
+                    let settings = Settings::new().with_proofs(proofs);
                     let (dc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
                     let mut cx = Cx::new(&dc, &settings, &mut scratch, &stop, &NoTrace);
                     let how = Continuation::Natural;
                     let got = extend_sheet(b, &[one], mm(7.0), how, measure, &mut cx);
-                    let got = got.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
+                    let got = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert!(!owes_run_back(&got), "{what}: {:?}", got.report.warnings);
+                    let got = got.body;
                     let area = total_area(&got);
                     assert!((area - want).abs() < 1e-6, "{what}: {area} vs {want}");
                     assert_eq!(got.edges().len(), b.edges().len(), "{what}");
@@ -495,4 +502,107 @@ fn a_rim_in_arcs_is_paid_for_and_can_be_stopped() {
         assert_eq!(found, Some(kind), "{grant}: {got:?}");
     }
     assert!((run(least, false).unwrap() - TUBE.area(5.0, true)).abs() < 1e-6);
+}
+
+/// A spline wall that closes on itself and narrows down to its rim: half as wide and a fifth as deep
+/// every 20 down, so that its long sides meet in a line 25 below the top. The rim, in one edge and cut
+/// in two, is extended to short of that line and is refused past it, in both modes, the wall one way
+/// round and mirrored.
+#[test]
+fn a_closed_wall_is_extended_up_to_where_its_sides_meet() {
+    let ring = [
+        [30.0, 0.0],
+        [30.0, 10.0],
+        [15.0, 20.0],
+        [0.0, 20.0],
+        [-15.0, 20.0],
+        [-30.0, 10.0],
+        [-30.0, 0.0],
+        [-30.0, -10.0],
+        [-15.0, -20.0],
+        [0.0, -20.0],
+        [15.0, -20.0],
+        [30.0, -10.0],
+        [30.0, 0.0],
+    ];
+    let inner = [0.25, 0.5, 0.75].map(|k| [k; 3]).concat();
+    let round = KnotVector::new(3, [vec![0.0; 4], inner, vec![1.0; 4]].concat()).unwrap();
+    let down = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    for side in [1.0, -1.0] {
+        // from 20 above the rim's plane, where it is whole, to it
+        let at = |[x, y]: [f64; 2]| [[side * x, y, 20.0], [side * x * 0.5, y * 0.2, 0.0]];
+        let net = Net::new(13, 2, ring.into_iter().flat_map(at).collect()).unwrap();
+        let n = NurbsSurface::new(round.clone(), down.clone(), net, None).unwrap();
+        let over = n.domain();
+        let b = procedural_sheet(&Surface::Nurbs(Arc::new(n)), over);
+        let halved = {
+            let mut d = b.edit();
+            d.split_edge(rim(&b)[0], 0.425).unwrap();
+            d.finish(&doc()).unwrap().0
+        };
+        for b in [&b, &halved] {
+            for proofs in BOTH {
+                let what = format!("{side} {} {proofs:?}", b.edges().len());
+                let settings = Settings::new().with_proofs(proofs);
+                // measured down the wall at the middle of the rim, where it leans by 15 in 20: 4
+                // ends 3.2 below the rim and 8 ends 6.4 below it, the line lies 5 below it
+                let to = |d| measured(b, &rim(b), d, Measure::AtMiddle, &settings);
+                let short = to(4.0).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert!(!owes_run_back(&short), "{what}");
+                let full =
+                    scx_check::check(&short.body, &mut PlainCx::new().cx(&doc()), Scope::Full);
+                assert!(full.unwrap().is_clean(), "{what}");
+                let past = to(8.0).map(|x| total_area(&x.body));
+                assert!(
+                    matches!(
+                        past,
+                        Err(LocalError::Refused(LocalRefusal::Extend(
+                            ExtendRefusal::RunsBack(_)
+                        )))
+                    ),
+                    "{what}: {past:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The proof across the seam is paid for by the call and can be stopped: the least grant that extends
+/// a closed spline tube under exact proofs, one less, and a stop.
+#[test]
+fn the_proof_across_a_seam_is_paid_for_and_can_be_stopped() {
+    let b = Wall { net: true, ..TUBE }.lidded();
+    let run = |grant: u64, stopped: bool| {
+        let (dc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let settings = Settings::new().with_budget(grant);
+        let settings = settings.with_proofs(Proofs::Prove);
+        let mut cx = Cx::new(&dc, &settings, &mut scratch, &stop, &NoTrace);
+        let (picks, natural) = (rim(&b), Continuation::Natural);
+        extend_sheet(&b, &picks, mm(5.0), natural, Measure::AllAlong, &mut cx)
+            .map(|x| total_area(&x.body))
+    };
+    let (mut short, mut enough) = (0, 1 << 24);
+    while enough - short > 1 {
+        let grant = u64::midpoint(short, enough);
+        if run(grant, false).is_ok() {
+            enough = grant;
+        } else {
+            short = grant;
+        }
+    }
+    // eight cells round the old wall and eight round the new part, each with each
+    assert!(enough > 136, "{enough}");
+    for (grant, stopped, kind) in [
+        (short, false, ErrorKind::Exhausted),
+        (short / 2, false, ErrorKind::Exhausted),
+        (u64::MAX, true, ErrorKind::Cancelled),
+    ] {
+        let got = run(grant, stopped);
+        let found = got.as_ref().err().map(LocalError::kind);
+        assert_eq!(found, Some(kind), "{grant}: {got:?}");
+    }
+    assert!((run(enough, false).unwrap() - TUBE.area(5.0, true)).abs() < 1e-6);
 }

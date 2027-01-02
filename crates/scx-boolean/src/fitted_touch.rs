@@ -30,6 +30,7 @@ use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::round_up;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -103,20 +104,12 @@ fn one_place(places: &[Place], apart: f64) -> Option<usize> {
     if places.len() < 2 {
         return places.len().checked_sub(1);
     }
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    let mut loose = 0.0_f64;
-    for x in places {
-        for ((lo, hi), x) in lo.iter_mut().zip(&mut hi).zip([x.by.x, x.by.y, x.by.z]) {
-            *lo = lo.min(x);
-            *hi = hi.max(x);
-        }
-        loose = loose.max(x.loose);
-    }
-    let [lo, hi] = [lo, hi].map(|[x, y, z]| Vec3::new(x, y, z));
+    let wide = Extent3d::hull(places.iter().map(|x| Point3::from(x.by.to_array())));
+    let loose = places.iter().fold(0.0_f64, |m, x| m.max(x.loose));
     let read = places
         .iter()
         .all(|x| x.by.length().is_finite() && x.loose.is_finite());
-    let one = read && (hi - lo).length() + 2.0 * loose <= apart;
+    let one = read && wide.is_some_and(|b| b.size().length() + 2.0 * loose <= apart);
     let key = |x: &Place| [x.by.x, x.by.y, x.by.z, x.at.x, x.at.y, x.at.z];
     let least = places.iter().enumerate().min_by(|(_, a), (_, b)| {
         let by = key(a).into_iter().zip(key(b)).map(|(a, b)| a.total_cmp(&b));

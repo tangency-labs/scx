@@ -16,6 +16,7 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::interval::Ivl;
+use scx_num::quadrature::gauss_legendre;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 
 use crate::Segment;
@@ -617,7 +618,9 @@ impl Segment {
                 // x^2 y' is of degree 3n - 1: a rule of k points is exact to 2k - 1
                 let rule = gauss_legendre((3 * degree).div_ceil(2) + 1);
                 let (mut area, mut mx, mut my) = (0.0, 0.0, 0.0);
-                for (s, w) in rule {
+                for (x, w) in rule {
+                    // from [-1, 1] to the segment's own [0, 1]
+                    let (s, w) = (0.5 + 0.5 * x, 0.5 * w);
                     let q = self.point_at(s) - o;
                     let d = self.derivative_at(s);
                     area += w * 0.5 * q.cross(d);
@@ -646,36 +649,6 @@ fn minus_sin(d: f64) -> f64 {
     } else {
         d - scx_num::fmath::sin_cos(d).0
     }
-}
-
-/// The `n`-point Gauss-Legendre rule on `[0, 1]`: nodes and weights, each node a root of
-/// the Legendre polynomial by Newton's method from its asymptotic guess.
-fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
-    let mut out = Vec::with_capacity(n);
-    #[allow(clippy::cast_precision_loss, reason = "n is at most 20")]
-    let nf = n as f64;
-    for i in 1..=n {
-        #[allow(clippy::cast_precision_loss, reason = "i is at most 20")]
-        let mut x =
-            scx_num::fmath::sin_cos(core::f64::consts::PI * (i as f64 - 0.25) / (nf + 0.5)).1;
-        let mut dp = 1.0;
-        for _ in 0..100 {
-            let (mut p0, mut p1) = (1.0, x);
-            for j in 2..=n {
-                #[allow(clippy::cast_precision_loss, reason = "j is at most 20")]
-                let jf = j as f64;
-                (p0, p1) = (p1, ((2.0 * jf - 1.0) * x * p1 - (jf - 1.0) * p0) / jf);
-            }
-            dp = nf * (x * p1 - p0) / (x * x - 1.0);
-            let dx = p1 / dp;
-            x -= dx;
-            if dx.abs() < 1e-16 {
-                break;
-            }
-        }
-        out.push((0.5 * (1.0 - x), 1.0 / ((1.0 - x * x) * dp * dp)));
-    }
-    out
 }
 
 /// The signed area and first moment about `o` of `segments` ([`Segment::sector_moment`] summed).

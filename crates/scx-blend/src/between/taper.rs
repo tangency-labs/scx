@@ -1079,7 +1079,7 @@ pub(super) fn fill(
 ) -> Result<Filled, BetweenError> {
     let zone = body.resolution().zone().mm();
     let [a, b] = sides;
-    let before = budget.used();
+    let before = budget.uncounted();
     for side in sides {
         outlines_paid(body, side, budget, cx.stop)?;
     }
@@ -1270,7 +1270,7 @@ pub(super) fn fill(
         (_, e) => unmade(e, &gap, (sizes, halves), levels[0]),
     })?;
     cx.scratch
-        .note_charged(budget.used().saturating_sub(before));
+        .note_charged(budget.uncounted().saturating_sub(before));
     let united = united(body, &made.body, budget, cx)?;
     let corners = [levels[0], levels[1]].map(|z| gap.corners(&tracks, z));
     let lies_at = |f: FaceId, level: &Level| {

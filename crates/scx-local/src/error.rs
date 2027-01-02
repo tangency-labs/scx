@@ -639,6 +639,10 @@ impl fmt::Display for LocalError {
             Self::Refused(LocalRefusal::Net(NetRefusal::FaceFolds { face })) => {
                 write!(f, "edit refused: face {face} would fold over itself")
             }
+            Self::Refused(LocalRefusal::Net(NetRefusal::RangeChanged { face, .. })) => write!(
+                f,
+                "edit refused: it moves a side of {face}, whose parameter range changed since it was made"
+            ),
             Self::Refused(LocalRefusal::Net(NetRefusal::Unsound { at })) => {
                 write!(f, "edit refused: it would leave no sound solid at {at}")
             }
@@ -758,6 +762,22 @@ impl fmt::Display for MoveRefusal {
             }
             Self::NoSolid { .. } => f.write_str("the move leaves no solid"),
             Self::Touches { .. } => f.write_str("the move would leave the body touching itself"),
+            Self::PastFold { way, cause, .. } => {
+                let (chosen, other) = if *way == crate::PastEnd::CutThrough {
+                    ("cut through to the next face", "stop there")
+                } else {
+                    ("stop there", "cut through to the next face")
+                };
+                write!(
+                    f,
+                    "the moved face goes past the end of a face beside it, and to {chosen}, as chosen, is not built here; \
+                     the other choice, to {other}, was not tried and may be refused too"
+                )?;
+                match cause {
+                    Some(cause) => write!(f, " ({cause})"),
+                    None => Ok(()),
+                }
+            }
             Self::PassesAsNet { .. } => f.write_str(
                 "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and a face \
                  of the body it makes can't be put back on the NURBS surface it came from",
@@ -1180,6 +1200,9 @@ impl fmt::Display for ExtendUnsupported {
             Self::Along(_) => "a side running on past a corner would run along an edge of a face next to it",
             Self::CornerSecondPick(_) => "the extended faces can't meet at their corner: a face with another picked edge would have to move on to meet its neighbour at a corner (it grows once, by one distance, past all its picked edges)",
             Self::CornerShallow(_) => "the extended faces can't meet at their corner: a face would have to move its edge more than four times the distance to meet its neighbour at the corner (they meet the side they share at very different angles)",
+            Self::PoleOnRim(_) => "a ball's new rim runs so near a pole of the ball that the pole's side of it is not told, or through one where the ball's seam can't end",
+            Self::BallSeam(_) => "a ball's moved edges don't bound a part of it where its seam and poles are: a pole came into the face or left it, or an edge runs over one",
+            Self::BallRims(_) => "a ball's new rims are not circles apart from each other, so its seam can't be laid again",
             Self::CornerStill(_) => "the extended faces can't meet at their corner: a face's corner does not move along the side as its edge moves out",
             Self::CornerUnmet(_) => "the extended faces can't be made to meet exactly at their corner: a face's moved edge can't be found to the kernel's tolerance",
         })
@@ -1205,6 +1228,10 @@ impl fmt::Display for GapCause {
             Self::OtherCrossing { edge } => write!(
                 f,
                 "the new surfaces of edge {edge}'s faces meet for it only at another of their crossings"
+            ),
+            Self::MeetingEnded { edge, face } => write!(
+                f,
+                "edge {edge} no longer meets face {face} near its end, only farther on, past where it turns back"
             ),
             Self::NearTouch { vertex } => write!(
                 f,
@@ -1242,6 +1269,7 @@ impl fmt::Display for ReplaceRefusal {
             Self::LoopsUnchecked { .. } => "a curved face's loops could not be told apart within the check's budget",
             Self::TurnedOver { .. } => "a flat face's loops run the wrong way round on the new surface, so no loop bounds it from outside",
             Self::SeamPassed { .. } => "a seam's end on a broken rim was passed by the rim's next vertex",
+            Self::GapEndsPart { .. } => "two faces in one plane on either side of a closed gap would part; they move together",
             Self::EndsPassed { .. } => "an arc's new ends passed each other, consuming its rim",
         })
     }
@@ -1254,7 +1282,7 @@ impl fmt::Display for ReplaceUnsupported {
             Self::Section { cause, .. } => write!(f, "an edge's section is not made: {cause}"),
             Self::Undecided { .. } => f.write_str("no curve at a vertex was found to meet a surface there, and the intersection was not decided"),
             Self::NodeRunPastLimit { .. } => f.write_str("a vertex at a crossing node would need an accuracy past the ratio limit to hold the node run"),
-            Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close"),
+            Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close, or closes together with another edge's"),
             Self::KeptEdgeUnproved { .. } => f.write_str("a recorded edge kept on its curve is not proved within the ratio limit of its faces over its new run"),
             Self::EdgeMoves { .. } => f.write_str("an edge that must stay where it is would leave its curve past the tolerance"),
             Self::Collapsed { .. } => f.write_str("a collapsed edge at a vertex must be met by a curve"),

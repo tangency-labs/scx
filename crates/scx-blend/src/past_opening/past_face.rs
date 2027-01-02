@@ -389,7 +389,7 @@ pub(crate) fn carried(
         Ok(Some(done))
     };
     let done = on_columns();
-    budget.record(meter.used().saturating_sub(budget.used()));
+    meter.settle(budget);
     done
 }
 
@@ -1375,6 +1375,7 @@ fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Optio
         stands: stands.into_iter().collect(),
         supports: [wall(a)?, wall(b)?],
         lids: Vec::new(),
+        either: Vec::new(),
         // on a wall continued, inside the column's sides and top
         beyond: p.top.0,
         tolerance: near,

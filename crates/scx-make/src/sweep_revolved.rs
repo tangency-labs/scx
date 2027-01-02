@@ -57,7 +57,7 @@ use scx_num::math::Affine;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, RegionOp, Segment};
+use scx_planar::{Region, RegionBooleanError, RegionOp, Segment};
 use scx_stitch::{Want, stitch};
 use scx_surface::{Plane, Surface};
 
@@ -68,7 +68,7 @@ use crate::sweep_solid::{
     PARALLEL, Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, face_region,
     moved,
 };
-use crate::sweep_turn::{arc_form, fraction, on_circle};
+use crate::sweep_turn::{arc_form, fraction, of_read, on_circle};
 
 /// The line a body of revolution turns about: a point of it and its unit direction.
 #[derive(Debug, Clone, Copy)]
@@ -330,21 +330,34 @@ fn cut_regions(
     for face in cut.body.faces() {
         faces.push(face_region(face, frame, res)?);
     }
-    planar(&faces, &[], RegionOp::Union, cx)
+    // The first plane Boolean of these regions: a cubic among them is the body's, and not taken.
+    combined(&faces, &[], RegionOp::Union, SweepSolidError::Planar, cx)
 }
 
-/// The planar Boolean of `a` and `b`, its pieces' regions.
+/// The planar Boolean of `a` and `b`, its pieces' regions. Both are made from [`cut_regions`]'s,
+/// which hold no cubic, so one here is a defect ([`of_read`]).
 fn planar(
     a: &[Region],
     b: &[&Region],
     op: RegionOp,
     cx: &Cx<'_>,
 ) -> Result<Vec<Region>, SweepSolidError> {
+    combined(a, b, op, of_read, cx)
+}
+
+/// The planar Boolean of `a` and `b`, its pieces' regions, its error told by `told`.
+fn combined(
+    a: &[Region],
+    b: &[&Region],
+    op: RegionOp,
+    told: fn(RegionBooleanError) -> SweepSolidError,
+    cx: &Cx<'_>,
+) -> Result<Vec<Region>, SweepSolidError> {
     let mut budget = cx.budget();
     let refs: Vec<&Region> = a.iter().collect();
     crate::sweep_turn::unpinched(
         scx_planar::boolean(&refs, b, op, cx.doc.resolution(), &mut budget, cx.stop)
-            .map_err(SweepSolidError::Planar)?,
+            .map_err(told)?,
     )
 }
 
@@ -464,7 +477,7 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
         &mut budget,
         cx.stop,
     )
-    .map_err(SweepSolidError::Planar)?;
+    .map_err(of_read)?;
     if !outside.is_empty() {
         return Err(unsupported());
     }
@@ -476,7 +489,7 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
         &mut budget,
         cx.stop,
     )
-    .map_err(SweepSolidError::Planar)?;
+    .map_err(of_read)?;
     let mut gap: f64 = 0.0;
     for g in &gaps {
         for lp in core::iter::once(g.region.outer()).chain(g.region.holes()) {
@@ -1253,6 +1266,32 @@ pub(crate) fn along(
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// A cubic in a section cut through the axis is the body's: not supported. In a region made from
+    /// such a section, which was read without one, it is a defect.
+    #[test]
+    fn a_cubic_is_a_limit_in_the_section_and_a_defect_after_it() {
+        let doc = scx_brep::Document::default();
+        let p = Point2::new;
+        let sides = vec![
+            Segment::line(p(0.0, 0.0), p(4.0, 0.0)),
+            Segment::cubic(p(4.0, 0.0), p(5.0, 1.0), p(5.0, 3.0), p(4.0, 4.0)),
+            Segment::line(p(4.0, 4.0), p(0.0, 4.0)),
+            Segment::line(p(0.0, 4.0), p(0.0, 0.0)),
+        ];
+        let region = [Region::new(sides, Vec::new(), doc.resolution()).unwrap()];
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cx = plain.cx(&doc);
+        let first = combined(&region, &[], RegionOp::Union, SweepSolidError::Planar, &cx);
+        let first = first.unwrap_err();
+        assert_eq!(
+            first,
+            SweepSolidError::Planar(RegionBooleanError::GeneralCurve)
+        );
+        assert_eq!(first.kind(), scx_num::error::ErrorKind::Unsupported);
+        let later = planar(&region, &[], RegionOp::Union, &cx).unwrap_err();
+        assert_eq!(later.kind(), scx_num::error::ErrorKind::Defect, "{later:?}");
+    }
 
     /// A hollow of radius 1 to half its height and 4 above is a disc at every height where the
     /// step is level, and is not where it falls by 2^-14, by less than the zone, or by a fiftieth

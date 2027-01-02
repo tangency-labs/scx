@@ -14,6 +14,7 @@ use crate::cross::meeting::{Ended, Kept, Meeting};
 use crate::cross::trace::nets::Nets;
 use crate::cross::trace::strips::Strips;
 use crate::cross::{asks, band, corner};
+use crate::error::CheckError;
 use crate::findings::Undecided;
 use crate::gaps::{Found, Lifts};
 
@@ -64,6 +65,8 @@ impl Banding {
             meeting, shared, nets, strips, within, lifts, kept, budget, stop,
         );
         out.asked.short |= short;
+        // The bands' proofs end at a set stop with what was proved before it: no answer is made of it.
+        stop.check().map_err(|_| CheckError::Cancelled)?;
         let (nets, lifted) = (&nets.surfaces, nets.lifted);
         let [ia_box, ib_box] = strips.boxes;
         // A face trimmed past its seam has pcurves outside the one turn its box is cut to: its

@@ -71,6 +71,8 @@ REPRESENTATION_ITEM(''));",
 fn rec<'a>(budget: &'a mut Budget, stop: &'a Stop) -> Recognize<'a> {
     Recognize {
         accuracy: Accuracy::new(Length::from_mm(1e-7)).unwrap(),
+        kind: crate::geom::KIND,
+        rims: Vec::new(),
         hull: None,
         budget,
         stop,
@@ -241,6 +243,7 @@ fn a_patch_is_made_once_and_held_against_each_tolerance() {
     assert!(used[0] > 0 && used[0] == used[2], "{used:?}");
     let mut narrow = Recognize {
         accuracy: Accuracy::ZERO,
+        kind: crate::geom::KIND,
         ..rec(&mut budget, &stop)
     };
     assert!(matches!(
@@ -371,6 +374,7 @@ fn the_bound_grows_with_a_copy() {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(tol)).unwrap(),
+            kind: crate::geom::KIND,
             ..rec(&mut budget, &stop)
         };
         let mut locals = Locals::default();

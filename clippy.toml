@@ -6,6 +6,10 @@ allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 doc-valid-idents = ["SMLib", "NLib", "NVIDIA", "SolidCraft", "OpenUSD", ".."]
 
+# AGENTS.md ("Long functions"). Warn above 500 body lines (excluding blanks and comments);
+# justified exceptions carry `#[expect(clippy::too_many_lines, reason = "...")]`.
+too-many-lines-threshold = 500
+
 # docs/01-architecture.md §8.3. The platform's transcendental functions differ between
 # systems: `scx_fmath` replaces them, the same bits everywhere; f32 ones too, and the
 # `algebraic_*` methods, which are fast-math on stable Rust. HashMap iteration,

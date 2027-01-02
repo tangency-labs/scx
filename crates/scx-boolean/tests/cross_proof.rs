@@ -90,7 +90,7 @@ fn check(b: &Brep, base: Option<(&Brep, &[CrossProof])>, scope: Scope) -> Findin
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     match base {
-        Some((base, cross)) => scx_check::check_since(b, base, cross, &mut cx, scope),
+        Some((base, cross)) => scx_check::check_since(b, base, None, cross, &mut cx, scope),
         None => scx_check::check(b, &mut cx, scope),
     }
     .unwrap()

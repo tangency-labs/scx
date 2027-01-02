@@ -49,6 +49,7 @@ use scx_surface::blend::{Blend, Law, NetFit};
 use scx_surface::{BlendSurface, Definition, Procedural, Surface};
 
 use crate::RollWhy;
+use crate::balance::{nested, swept};
 use crate::crease::{CreaseError, oriented};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, closed_region};
 
@@ -652,12 +653,14 @@ pub(crate) fn net_region(
             vec![3, 0, 4, 7],
         ],
     );
-    let slab = polyhedron(&corners, &rings, cx)
-        .map_err(CreaseError::Make)?
-        .body;
-    let w_body = boolean(&long_region, &slab, BooleanOp::Intersect, cx)
-        .map_err(CreaseError::Boolean)?
-        .body;
+    let slab = swept(budget, cx, |cx| {
+        polyhedron(&corners, &rings, cx).map_err(CreaseError::Make)
+    })?
+    .body;
+    let w_body = nested(budget, cx, |cx| {
+        boolean(&long_region, &slab, BooleanOp::Intersect, cx).map_err(CreaseError::Boolean)
+    })?
+    .body;
     let round_face = w_body
         .faces()
         .find(|f| matches!(f.surface(), Surface::Procedural(_)))

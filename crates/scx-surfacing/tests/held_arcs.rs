@@ -9,7 +9,7 @@ use std::sync::Arc;
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
-use scx_curve::{Circle, Curve};
+use scx_curve::{Circle, Curve, Line};
 use scx_make::{AcrossFace, Bound, EndOrder, PatchSide, loft_curves_across};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
@@ -89,7 +89,7 @@ fn rim(half: f64, order: EndOrder) -> BoundaryCurve {
             body,
         },
         order,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -97,7 +97,7 @@ fn free(curve: Curve, over: Extent1d) -> BoundaryCurve {
     BoundaryCurve {
         source: CurveSource::Side(PatchSide::new(curve, over)),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -411,6 +411,76 @@ fn a_pipe_carried_on_through_lines_is_the_pipe() {
     }
 }
 
+/// A pipe's rim, the arc over it, and five lines up from the rim: at its ends, a quarter of the way
+/// in from each, and in the middle, the fourth moved by `6 off` of the half angle.
+fn five_lines(half: f64, order: EndOrder, off: f64) -> [Vec<BoundaryCurve>; 2] {
+    let v = [-1.0, -0.5, 0.0, 0.5 + 6.0 * off, 1.0].map(|x| {
+        let (s, c) = f64::sin_cos(half * x);
+        let foot = Point3::new(R * c, R * s, 0.0);
+        free(
+            Curve::Line(Line::new(foot, Vec3::Z).unwrap()),
+            extent(0.0, UP),
+        )
+    });
+    let c = Circle::new(frame(UP), Length::from_mm(R), Sense::Forward).unwrap();
+    let u = vec![
+        rim(half, order),
+        free(Curve::Circle(c), extent(-half, half)),
+    ];
+    [u, v.to_vec()]
+}
+
+/// The least span between the knots along the arcs of the surface through `u` and `v`, which is the
+/// pipe carried on, `10 (2 half) 15`, its full check clean.
+fn least_span(half: f64, [u, v]: &[Vec<BoundaryCurve>; 2], what: &str) -> f64 {
+    let got = clean_area(u, v, what);
+    let want = R * 2.0 * half * UP;
+    assert!(
+        (got - want).abs() < 1e-5 * want,
+        "{what}: {got}, not {want}"
+    );
+    let made = boundary_surface(u, v, &mut PlainCx::new().cx(&Document::default())).unwrap();
+    let Surface::Nurbs(n) = made.body.face(made.faces.face).unwrap().surface() else {
+        panic!("{what}: a spline surface");
+    };
+    let at: Vec<f64> = n
+        .knot_vector(ParamAxis::U)
+        .breakpoints()
+        .map(|b| b.0)
+        .collect();
+    at.iter()
+        .zip(at.iter().skip(1))
+        .map(|(a, b)| b - a)
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A pipe carried on through five lines has no span a rounding wide: the middle knot across the
+/// lines is the mean of three of their places, the arcs' own knot there is the middle itself, and
+/// the two were a rounding apart (#4400). The full check called that span a crease or a kink.
+#[test]
+fn a_pipe_carried_on_through_five_lines_has_each_knot_once() {
+    for half in [0.35, 1.25, 2.0] {
+        for order in [EndOrder::G1, EndOrder::G2] {
+            let what = format!("half {half}, {order:?}");
+            let least = least_span(half, &five_lines(half, order, 0.0), &what);
+            assert!(least > 1e-9, "{what}: {least:e}");
+        }
+    }
+}
+
+/// With one line moved a little the mean of the three places is another knot than the arcs' own,
+/// 1e-8 from it. The surface keeps both and is the same pipe.
+#[test]
+fn knots_that_are_two_stay_two_in_a_surface() {
+    for half in [0.35, 1.25, 2.0] {
+        for order in [EndOrder::G1, EndOrder::G2] {
+            let what = format!("half {half}, {order:?}, a line moved");
+            let least = least_span(half, &five_lines(half, order, 1e-8), &what);
+            assert!((least - 1e-8).abs() < 1e-10, "{what}: {least:e}");
+        }
+    }
+}
+
 /// A ball's wall and its copy as a spline give the same surface: the copy's rim has weights of
 /// another size than the arc over it, and a common factor of a curve's weights is not its shape.
 #[test]
@@ -435,7 +505,7 @@ fn a_balls_rim_and_its_spline_copy() {
                 body,
             },
             order: EndOrder::G1,
-            strength: 1.0,
+            strength: None,
         };
         let arc = Circle::new(frame(rim.z + UP), Length::from_mm(TOP), Sense::Forward).unwrap();
         let quarter = extent(-0.25 * PI, 0.25 * PI);
@@ -525,7 +595,7 @@ fn straight_edge(order: EndOrder) -> BoundaryCurve {
             body,
         },
         order,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -613,7 +683,7 @@ fn ring_part(r0: f64, r1: f64, half: f64, z: f64) -> BoundaryCurve {
             body,
         },
         order: EndOrder::G1,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -751,7 +821,7 @@ fn a_smooth_curve_beside_a_joint_keeps_its_place() {
             body,
             edges: &edges,
             order: EndOrder::G1,
-            strength: 1.0,
+            strength: None,
         };
         let made = loft_curves_across(&sides, [Some(across), None], &mut PlainCx::new().cx(&doc));
         let made = made.unwrap();

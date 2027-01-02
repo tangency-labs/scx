@@ -321,6 +321,8 @@ pub(crate) fn thin_at_contacts(
     let films: BTreeMap<[FaceId; 2], f64> =
         ff.coincident.iter().map(|c| (c.faces, c.film)).collect();
     let mut thin = Thin::default();
+    // What [`strip_depth`] says of a pair, read once.
+    let mut strips: BTreeMap<[FaceId; 2], f64> = BTreeMap::new();
     let solid_kept = kept;
     // PF3319: how much a tangent section's wall may thicken along it past its middle, per
     // pair: two cylinders' surfaces along a line section part by at most the line's length
@@ -478,8 +480,18 @@ pub(crate) fn thin_at_contacts(
                     // These pieces' alone: nothing is held for the pair ([`Thin::depths`]).
                     net.bound
                 } else if whole {
-                    let depth = pair_depth(ops, faces, side);
-                    if side.is_some() {
+                    let mut depth = pair_depth(ops, faces, side);
+                    let strip = depth >= zone;
+                    if strip {
+                        let known = strips.get(&faces).copied();
+                        let read = match known {
+                            Some(d) => d,
+                            None => strip_depth(ops, ff, faces, budget, stop)?,
+                        };
+                        strips.insert(faces, read);
+                        depth = depth.min(read);
+                    }
+                    if side.is_some() || (strip && depth < zone) {
                         thin.deepen(faces, depth);
                     }
                     depth
@@ -560,7 +572,15 @@ pub(crate) fn thin_at_contacts(
                 (1, i, own) if !a.section => ff.lying.get(i).zip(Some(own)),
                 _ => None,
             };
+            // #4242: a piece so short that its bends cannot carry the wall to the zone is bounded by those.
+            let brief = match (piece, a.depth) {
+                (Some((l, own)), [_, Some(mid), _]) => {
+                    mid + brief_spread(ops, l, own, a.at, budget, stop)?
+                }
+                _ => f64::INFINITY,
+            };
             let cap = match piece {
+                _ if brief < zone => brief,
                 Some((l, own)) => lying_cap(ops, l, own, zone, rule, labels, budget, stop)?,
                 None => f64::INFINITY,
             };
@@ -1096,6 +1116,73 @@ pub(crate) fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<
     off(face_a, face_b, side).min(off(face_b, face_a, side.map(|u| -u)))
 }
 
+/// The film between a plane face and a net face at most, over all that the pair shares: how far off the
+/// plane the net's own Bézier points over the shared regions are, for the net lies in their hull. A wall
+/// that shares a strip with the plane and goes off elsewhere is as far off it as the whole face for
+/// [`pair_depth`]; the solid the build leaves out of the pair lies between the pieces that are one place,
+/// which are the strip's. Infinite for any other pair, a region not known by its outline and a weight
+/// not proved positive.
+// perf: only for a pair whose film would be refused: a unit for each point of the net, and for each
+// region the points of the patches it meets, no more than those of the net's spans.
+fn strip_depth(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    faces: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, BooleanError> {
+    let (Some(a), Some(b)) = (ops.a.face(faces[0]), ops.b.face(faces[1])) else {
+        return Ok(f64::INFINITY);
+    };
+    let (plane, net, on_a) = match (a.surface(), b.surface()) {
+        (Surface::Plane(p), Surface::Nurbs(n)) => (p, n, false),
+        (Surface::Nurbs(n), Surface::Plane(p)) => (p, n, true),
+        _ => return Ok(f64::INFINITY),
+    };
+    let (o, z) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let (mut far, mut asked) = (0.0_f64, false);
+    for c in ff.coincident.iter().filter(|c| c.faces == faces) {
+        for region in &c.shared {
+            stop.check()?;
+            budget.charge(net.points().points().len() as u64)?;
+            let SharedRegion::Polygon(shared) = region else {
+                return Ok(f64::INFINITY);
+            };
+            let outline = if on_a { &shared.on_a } else { &shared.on_b };
+            let patches = scx_num::extent2d::Extent2d::hull(outline.iter().copied())
+                .and_then(|over| scx_nurbs_surface::bezier::patches_within(net, &over));
+            let Some(patches) = patches else {
+                return Ok(f64::INFINITY);
+            };
+            for ([x, y, zz, w], [ex, ey, ez, ew]) in patches.iter().flat_map(|p| &p.net) {
+                let least = w - ew;
+                if least.is_nan() || least <= 0.0 {
+                    return Ok(f64::INFINITY);
+                }
+                let q = Point3::new(x / w, y / w, zz / w);
+                let slack: f64 = [
+                    (z.x, q.x, o.x, ex),
+                    (z.y, q.y, o.y, ey),
+                    (z.z, q.z, o.z, ez),
+                ]
+                .iter()
+                .map(|(n, q, o, e)| {
+                    let stored = COORD_ROUNDINGS * f64::EPSILON * (q.abs() + o.abs());
+                    n.abs() * (stored + (*e + q.abs() * ew) / least)
+                })
+                .sum();
+                let height = (q - o).dot(z).abs() + slack;
+                if height.is_nan() {
+                    return Ok(f64::INFINITY);
+                }
+                far = far.max(height);
+                asked = true;
+            }
+        }
+    }
+    Ok(if asked { far } else { f64::INFINITY })
+}
+
 /// How much more than at `at`, its middle, a straight piece `curve` over `t` (a lying edge,
 /// or a tangent section) may stand off its surfaces `of` (PF3319, PF3347): a point's distance
 /// from a plane changes along a line by at most the distance moved times the cosine of the
@@ -1142,13 +1229,11 @@ fn line_spread(
                 };
                 // The line must stay off the axis between the ends, where `e` is undefined.
                 let (rp, rq) = (radial(p), radial(q));
-                let w = rq - rp;
-                let off = if w.length() == 0.0 {
-                    rp.length()
-                } else {
-                    let s = (-rp.dot(w) / w.dot(w)).clamp(0.0, 1.0);
-                    (rp + w * s).length()
-                };
+                let off = scx_num::line::distance_to_segment(
+                    Point3::ORIGIN,
+                    rp.to_point(),
+                    rq.to_point(),
+                );
                 if off == 0.0 {
                     return f64::INFINITY;
                 }
@@ -1167,6 +1252,67 @@ fn line_spread(
         };
     }
     reach * lean + stray
+}
+
+/// How much more than at `at`, its middle, the wall between the face `own` beside the lying piece `l` and the
+/// face it lies on may be thick along the piece, by the length of the piece (#4242: a round's rail 4e-5 long
+/// between two places it meets the next round at). A point's distance from a surface changes along a curve by at
+/// most the step times the cosine of the curve to the normal at the middle, and half the step squared times
+/// what the curve and the surface bend there ([`crate::contact::bend_bound`], which holds over the whole piece; a
+/// tenth more for a point off the surface by up to the resolution). Infinite for any curve but a line and a circle,
+/// a surface with no bend bound, and a step past a hundredth of a radius.
+// perf: two closed-form normals, for a piece that is refused otherwise.
+///
+/// # Errors
+///
+/// Those of the two feet.
+fn brief_spread(
+    ops: Operands<'_>,
+    l: &Lying,
+    own: FaceId,
+    at: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, BooleanError> {
+    let Some(EdgeShape::Curve { curve, .. }) =
+        ops.of(l.side).edge(l.edge).map(scx_brep::Edge::shape)
+    else {
+        return Ok(f64::INFINITY);
+    };
+    let Some(along) = curve.tangent_dir(l.t.mid(), Approach::Above) else {
+        return Ok(f64::INFINITY);
+    };
+    // how far either end is from the middle, along the curve
+    let (bend, step) = match curve {
+        scx_curve::Curve::Line(_) => {
+            let to = |t: f64| curve.point(t).distance(at);
+            (0.0, to(l.t.min()).max(to(l.t.max())))
+        }
+        scx_curve::Curve::Circle(c) => {
+            let r = c.radius().mm();
+            (1.0 / r, r * l.t.length() / 2.0)
+        }
+        _ => return Ok(f64::INFINITY),
+    };
+    let mut more = 0.0;
+    for (side, f) in [(l.side, own), (l.side.other(), l.face)] {
+        let Some(face) = ops.of(side).face(f) else {
+            return Ok(f64::INFINITY);
+        };
+        let Some(k) = crate::contact::bend_bound(face.surface(), at, 2.0 * step) else {
+            return Ok(f64::INFINITY);
+        };
+        if step * k.max(bend) > 0.01 {
+            return Ok(f64::INFINITY);
+        }
+        let (uv, _, _) = surface_foot(face, side, at, budget, stop)?;
+        let Some(n) = face.surface().normal(uv, [Approach::Above; 2]) else {
+            return Ok(f64::INFINITY);
+        };
+        more += step * (along.as_vec().dot(n.as_vec()).abs() + NORMAL_ROUNDING)
+            + 0.5 * step * step * (bend + 1.1 * k);
+    }
+    Ok(more)
 }
 
 /// The unit direction a net is extruded along, and how far its surface may stand off the exact
@@ -1843,11 +1989,8 @@ fn line_bend(
     let d = (q - p) / length;
     // The nearest a segment `a + s w` (`s` in [0, 1]) comes to the origin.
     let nearest = |a: Vec3, w: Vec3| {
-        if w.dot(w) == 0.0 {
-            a.length()
-        } else {
-            (a + w * (-a.dot(w) / w.dot(w)).clamp(0.0, 1.0)).length()
-        }
+        let (at, _) = scx_num::line::nearest_on_run(Point3::ORIGIN, a.to_point(), w);
+        at.to_vec().length()
     };
     let mut bend = 0.0;
     for s in of {

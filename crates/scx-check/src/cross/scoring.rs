@@ -11,7 +11,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_ssi::analytic::{Contact, Intersection, IntersectionCurve};
-use scx_ssi::general::{Branch, OnSurface, SharedRegion, Traced};
+use scx_ssi::general::{Branch, CurveBound, OnSurface, SharedRegion, Traced};
 use scx_surface::{Bracket, Surface};
 
 use super::apart::stand_apart;
@@ -20,9 +20,9 @@ use super::joints::Joints;
 use super::meeting::{Ended, Meeting};
 use super::trace::{Answers, Before};
 use super::{
-    Bound, FlatRead, Halt, Item, Lean, Pair, Scope, Target, beside, between, claim_of,
-    crossing_runs, crown, parting, scored, settles, shallow, span_of_box, spend, stretches_in,
-    unshared,
+    Bound, FlatRead, Halt, Item, Lean, Pair, Scope, Target, beside, between, branch_within,
+    claim_of, counted, crossing_runs, crown, parting, scored, settles, shallow, span_of_box, spend,
+    stretches_in, unshared,
 };
 use crate::clearance::Place;
 use crate::error::CheckError;
@@ -71,7 +71,7 @@ impl<'b> Pair<'b> {
         // A closed form's curve stands off only where it answers a near pair.
         let off = match &form.closed {
             Some(Intersection::Pieces { curves, .. }) => {
-                curves.iter().map(|c| claim_of(c.near)).fold(0.0, f64::max)
+                (curves.iter().map(|c| claim_of(counted(c, allowed)))).fold(0.0, f64::max)
             }
             _ => 0.0,
         };
@@ -142,9 +142,19 @@ fn leans([a, b]: [Face<'_>; 2], simpler: Option<&Simpler>) -> [Option<FlatRead>;
     }
 }
 
-/// The items scored for the crossing of `pair`, and how many of them are crossings answered: after
-/// those come the faces' boundaries on a surface they share, each against the other face. The pair ends
-/// here where the faces are proved to cross, to lie on each other or to stand apart.
+/// What is scored for the crossing of a pair.
+pub(super) struct ToScore<'s> {
+    /// The crossings answered, and after them the faces' boundaries on a surface they share, each
+    /// against the other face.
+    pub(super) items: Vec<Item<'s>>,
+    /// How many of the items are crossings answered.
+    pub(super) before: usize,
+    /// Whether the two faces are one surface anywhere.
+    pub(super) coincident: bool,
+}
+
+/// What is scored for the crossing of `pair`. The pair ends here where the faces are proved to cross, to
+/// lie on each other or to stand apart.
 pub(super) fn items<'s, 'b: 's>(
     meeting: &Meeting<'b>,
     joints: &Joints,
@@ -155,7 +165,7 @@ pub(super) fn items<'s, 'b: 's>(
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
-) -> Result<(Vec<Item<'s>>, usize), Ended> {
+) -> Result<ToScore<'s>, Ended> {
     let &Meeting { a, b, allowed, .. } = meeting;
     let limit = meeting.limit();
     let &Joints {
@@ -224,7 +234,7 @@ pub(super) fn items<'s, 'b: 's>(
             [a.surface(), b.surface()],
             [&pair.bounds[0].list, &pair.bounds[1].list],
             shared,
-            allowed,
+            [allowed, meeting.zone],
             budget,
             stop,
         );
@@ -234,7 +244,11 @@ pub(super) fn items<'s, 'b: 's>(
             Ok(true) => items.truncate(before),
         }
     }
-    Ok((items, before))
+    Ok(ToScore {
+        items,
+        before,
+        coincident: one.coincident,
+    })
 }
 
 /// Adds the crossing curves of the closed form, where it answers the pair, to `items`; whether it finds
@@ -267,12 +281,14 @@ fn of_closed_form<'s>(
             // wall a rounding off"), asked at the first circle left beside a smooth joint.
             let mut sides: Option<Option<beside::Sides>> = None;
             for c in curves.iter().filter(|c| c.contact == Contact::Transversal) {
-                let claim = claim_of(c.near);
+                let claim = claim_of(counted(c, allowed));
                 let spans = unshared(
                     &c.curve,
                     c.span,
                     shared_bounds,
-                    2.0 * allowed + claim,
+                    // Followed by where the curve is, not by where the true branch may be: a wider
+                    // reach would leave a crossing beside the edge unscored.
+                    2.0 * allowed + claim_of(c.near),
                     None,
                     None,
                     budget,
@@ -302,6 +318,8 @@ fn of_closed_form<'s>(
                 for (s0, s1) in spans {
                     items.push(Item {
                         claim,
+                        placed: branch_within(c, allowed).is_some()
+                            || c.on_surfaces.is_none_or(|d| d < c.near),
                         ..Item::on(&c.curve, s0, s1)
                     });
                 }
@@ -487,6 +505,7 @@ fn of_branches<'s>(
                 claim,
                 branch: Some((&br.pcurves, residual)),
                 away: br.certificate.away,
+                placed: matches!(br.certificate.curve, CurveBound::ToIntersection(_)),
                 ..Item::on(curve, s0, s1)
             });
         }

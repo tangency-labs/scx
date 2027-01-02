@@ -65,6 +65,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use crate::balance::nested;
 use crate::crease::{CreaseError, Lone, Nets, Under};
 use crate::flat::read_as;
 use crate::insert::reported;
@@ -134,7 +135,7 @@ pub(crate) fn find(
                 }
                 let taken = col.taken(body, (i, ask), &picked, &mut budget, cx);
                 if taken.is_err() {
-                    cx.scratch.note_unreported(budget.used());
+                    cx.scratch.note_unreported(budget.uncounted());
                 }
                 found = taken?;
                 if found.is_some() {
@@ -147,9 +148,9 @@ pub(crate) fn find(
     match &mut found {
         Some(f) => {
             f.work = budget.used();
-            cx.scratch.note_charged(f.work);
+            cx.scratch.note_charged(budget.uncounted());
         }
-        None => cx.scratch.note_unreported(budget.used()),
+        None => cx.scratch.note_unreported(budget.uncounted()),
     }
     Ok(found)
 }
@@ -993,12 +994,14 @@ pub(crate) fn build(
     let failed = |cause: CreaseError| cause.or(|cause| InsertError::FaceUsedUp { edge, cause });
     let mut budget = cx.budget();
     let region = found.blend.region(body, found.span, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     let (tool, band) = region
         .map_err(failed)?
         .ok_or_else(|| failed(CreaseError::NoRound))?;
-    let within = boolean(body, &tool, BooleanOp::Intersect, cx)
-        .map_err(|e| failed(CreaseError::Boolean(e)))?;
+    let within = nested(&mut budget, cx, |cx| {
+        boolean(body, &tool, BooleanOp::Intersect, cx)
+    })
+    .map_err(|e| failed(CreaseError::Boolean(e)))?;
     // the pieces the blend's face has in there
     let bands = made_from(&within, band);
     let held = region_of(&within, found.top).ok_or_else(|| failed(CreaseError::NoRound))?;
@@ -1021,9 +1024,11 @@ pub(crate) fn build(
     }
     let piece = crate::carry_on::piece(&within.body, held, cx)?
         .ok_or_else(|| failed(CreaseError::NoRound))?;
-    let cut = boolean(body, &piece, BooleanOp::Subtract, cx)
-        .map_err(|e| failed(CreaseError::Boolean(e)))?;
-    let work = found.work + budget.used() + within.report.work + cut.report.work;
+    let cut = nested(&mut budget, cx, |cx| {
+        boolean(body, &piece, BooleanOp::Subtract, cx)
+    })
+    .map_err(|e| failed(CreaseError::Boolean(e)))?;
+    let work = found.work + budget.charged();
     let faces: BTreeSet<FaceId> = bands.iter().flat_map(|b| made_from(&cut, *b)).collect();
     let definition = found
         .blend

@@ -84,16 +84,29 @@ struct End<'a> {
 /// As said; a spent budget and a stop; a step's defect.
 pub(crate) fn held(
     body: &Brep,
-    mut made: Blended,
-    (asks, opts, earlier): (&[BlendAsk], &BlendOptions, Earlier<'_>),
+    made: Blended,
+    picks: (&[BlendAsk], &BlendOptions, Earlier<'_>),
     before: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    if asks.iter().flat_map(|a| &a.edges).nth(1).is_none() {
+    if picks.0.iter().flat_map(|a| &a.edges).nth(1).is_none() {
         return Ok(made);
     }
-    let spent = cx.scratch.charged().saturating_sub(before);
-    let spent = spent.max(made.done.report.work);
+    let charged = cx.scratch.charged().saturating_sub(before);
+    let spent = charged.max(made.done.report.work);
+    // refused, no report carries what of the blend's work the scratch has not
+    held_from(body, made, picks, spent, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(spent - charged))
+}
+
+/// [`held`] of two picks or more, `spent` units gone.
+fn held_from(
+    body: &Brep,
+    mut made: Blended,
+    (asks, opts, earlier): (&[BlendAsk], &BlendOptions, Earlier<'_>),
+    spent: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // one balance; a defect of a step is the answer, named on the wall it was met at
     let mut m = Meter::new(cx, spent, true, None)?;
     let pairs = pairs(body, asks, &mut m, cx)?;
@@ -912,6 +925,15 @@ mod tests {
             stop.set();
             let stopped = look(None, &stop).0.unwrap_err();
             assert_eq!(stopped.kind(), ErrorKind::Cancelled, "{stopped:?}");
+            // 70 units of the blend are in its report alone: refused, they are told as in no report
+            let (doc, settings) = (Document::default(), Settings::new());
+            let mut scratch = Scratch::new();
+            scratch.note_charged(30);
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut blend = made.clone();
+            blend.done.report.work = 100;
+            held(&body, blend, (&asks, &opts, Earlier::default()), 0, cx).unwrap_err();
+            assert_eq!((cx.scratch.charged(), cx.scratch.unreported()), (30, 70));
             let stop = Stop::new();
             let all = steps(&stop, "pay", || drop(look(None, &stop)));
             assert!(all > 8, "{all}");

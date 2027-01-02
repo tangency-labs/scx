@@ -151,6 +151,7 @@ use crate::document::Document;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
 use crate::line_piece::LinePiece;
 use crate::op::Removed;
+use crate::paying::Purse;
 use crate::pcurve::{certified_gap, gap_budget};
 use crate::record::{
     CrossingRun, CrossingRuns, EdgeShape, EdgeUse, FaceRecord, LoopRecord, MadeOver, UseGeom,
@@ -825,17 +826,7 @@ impl Bounds {
         } else if self.grow == 1.0 && !certified {
             Arc::clone(rec)
         } else {
-            let basis = match rec.basis {
-                Basis::Certified(c) => Basis::Unproven(c),
-                b @ (Basis::Unproven(_)
-                | Basis::Measured
-                | Basis::Stated
-                | Basis::Sampled { .. }
-                | Basis::Deferred { .. }
-                | Basis::Decided { .. }
-                | Basis::Several(_)) => b,
-            };
-            rebound(rec, basis, |b| b * self.grow, entity)?
+            rebound(rec, rec.basis.unproven(), |b| b * self.grow, entity)?
         };
         Ok(Image {
             allowed: self.reach(Some(&scaled)),
@@ -998,16 +989,7 @@ fn rebound(
         bound: to(c.bound),
         ..c
     };
-    let basis = match basis {
-        Basis::Certified(c) => Basis::Certified(cert(c)),
-        Basis::Unproven(c) => Basis::Unproven(cert(c)),
-        b @ (Basis::Measured
-        | Basis::Stated
-        | Basis::Sampled { .. }
-        | Basis::Deferred { .. }
-        | Basis::Decided { .. }
-        | Basis::Several(_)) => b,
-    };
+    let basis = basis.map_cert(cert);
     let acc = Accuracy::new(to(rec.acc.length())).ok_or(TransformError::Overflow { entity })?;
     Ok(Arc::new(Recorded { acc, basis }))
 }
@@ -1783,7 +1765,8 @@ impl Draft {
             at.find(|&f| t.faces.get(f).is_some_and(|r| r.surface == *w))
         };
         let edit = |x: &Along| ContactEdit {
-            outgrown: super::outgrown(x, t, log, reach),
+            // Nobody pays, so nothing ends it.
+            outgrown: super::outgrown(x, t, log, reach, &mut Purse::free()).unwrap_or(true),
             known: x.edges.iter().all(|&e| as_noted(x, e)),
             walls: x.walls.iter().filter_map(|w| face_on(x, w)).collect(),
             lengths: (x.edges.iter())

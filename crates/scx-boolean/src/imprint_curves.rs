@@ -299,6 +299,25 @@ fn imprinted_on(
                 }
             }
         }
+        // An end at a corner may be a rounding short of both the edges that meet there, and so
+        // between the ends of neither: no meet tells it.
+        for t in [c.span.min(), c.span.max()] {
+            let end = c.curve.point(t);
+            let at = local(&frame, end).0;
+            // one outside the face's box is at none: a whole line's ends are far off
+            let [lo, hi] = reach;
+            let near = (lo.x - at.x).max(at.x - hi.x) <= 2.0 * coin
+                && (lo.y - at.y).max(at.y - hi.y) <= 2.0 * coin;
+            if c.closed || !near {
+                continue;
+            }
+            let on = marks.get(i).map_or(&[][..], Vec::as_slice);
+            if !told(on, at, coin, &mut || one_more(budget, stop))?
+                && at_corner(view, end, coin, budget, stop)?
+            {
+                note(&mut marks, &mut pts, i, at, coin);
+            }
+        }
         for (j, d) in cuts.iter().enumerate().skip(i + 1) {
             if touching.iter().any(|&(pair, _)| pair == [i, j]) {
                 continue;
@@ -341,6 +360,61 @@ fn imprinted_on(
     // Merged points for stage 5: each with what of the face passes through it.
     let (points, feet) = merged(body, view, &pts, &frame, budget, stop)?;
     imprint_kept(body, face, (points, feet), &kept, cx, budget)
+}
+
+/// The entries of a list read for one unit of budget and one look at the stop.
+const BLOCK: usize = 64;
+
+/// One unit of `budget`, after a look at `stop`.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn one_more(budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+    stop.check()?;
+    budget.charge(1).map_err(BooleanError::of_budget)
+}
+
+/// Whether one of a cut's `marks` is within `coin` of `at`. `pay` is asked before each [`BLOCK`].
+///
+/// # Errors
+///
+/// `pay`'s.
+fn told(
+    marks: &[(usize, Point2)],
+    at: Point2,
+    coin: f64,
+    pay: &mut impl FnMut() -> Result<(), BooleanError>,
+) -> Result<bool, BooleanError> {
+    for block in marks.chunks(BLOCK) {
+        pay()?;
+        if block.iter().any(|(_, q)| dist(*q, at) <= coin) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `end` is within `coin` of a vertex of the boundary of `view`: a unit of `budget` and a
+/// look at `stop` for each use read.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn at_corner(
+    view: scx_brep::Face<'_>,
+    end: Point3,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for u in view.uses() {
+        one_more(budget, stop)?;
+        if u.start().point().distance(end) <= coin {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the boundary of `view` passes one of its vertices more than once.
@@ -868,8 +942,36 @@ fn pieces(
     Ok(out)
 }
 
-/// The merged points of stage 5: each of `pts` moved onto the face's vertex it is within
-/// coincidence of, else on the edges of the face through it, else inside the face; and the
+/// The nearest to `at` of the vertices `verts` of `ops.a` that `at` is within coincidence of, and
+/// its place: two may be, where an edge is under twice that long. The first of equally near ones.
+/// All of them are read, and `pay` is asked before each [`BLOCK`].
+///
+/// # Errors
+///
+/// `pay`'s.
+fn nearest_vertex(
+    ops: Operands<'_>,
+    verts: &[VertexId],
+    at: Point3,
+    pay: &mut impl FnMut() -> Result<(), BooleanError>,
+) -> Result<Option<(VertexId, Point3)>, BooleanError> {
+    let mut near: Option<(f64, VertexId, Point3)> = None;
+    for block in verts.chunks(BLOCK) {
+        pay()?;
+        for &v in block {
+            let Some(vv) = ops.a.vertex(v) else { continue };
+            let c = ops.coincidence(recorded(vv.record().accuracy.as_deref()), None);
+            let d = vv.point().distance(at);
+            if d <= c && near.is_none_or(|n| d < n.0) {
+                near = Some((d, v, vv.point()));
+            }
+        }
+    }
+    Ok(near.map(|(_, v, p)| (v, p)))
+}
+
+/// The merged points of stage 5: each of `pts` moved onto the nearest of the face's vertices it is
+/// within coincidence of, else on the edges of the face through it, else inside the face; and the
 /// curved NURBS edges a point was placed on through its foot (owing
 /// [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot), as the Boolean's feet do: the
 /// pin drops the point on the curve and builds on it, 80 `BO23k` as built; row `PF2351`).
@@ -900,12 +1002,7 @@ fn merged(
     let mut feet = std::collections::BTreeSet::new();
     for &p in pts {
         let at = place(frame, p);
-        let near = verts.iter().copied().find_map(|v| {
-            let vv = ops.a.vertex(v)?;
-            let c = ops.coincidence(recorded(vv.record().accuracy.as_deref()), None);
-            (vv.point().distance(at) <= c).then_some((v, vv.point()))
-        });
-        if let Some((v, vp)) = near {
+        if let Some((v, vp)) = nearest_vertex(ops, &verts, at, &mut || one_more(budget, stop))? {
             out.push(Point {
                 at: vp,
                 anchor: Some((Side::A, v)),
@@ -972,6 +1069,80 @@ impl scx_brep::Located for CutUnsupported {
         match self {
             Self::Surface(c0) => c0.loci(),
             Self::Curve(..) | Self::Pcurve(..) | Self::Undecided(..) => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// How many blocks `n` entries are read in.
+    const SIZES: [(usize, usize); 6] = [(0, 0), (1, 1), (64, 1), (65, 2), (256, 4), (1024, 16)];
+
+    /// A `pay` that stops the walk when it is asked for the `last`-th time, and counts.
+    fn until(asked: &mut usize, last: usize) -> impl FnMut() -> Result<(), BooleanError> {
+        move || {
+            *asked += 1;
+            if *asked == last {
+                Err(BooleanError::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    /// The nearest vertex is looked for in the whole list, a unit for each block of it, and a stop in
+    /// the middle ends the walk there.
+    #[test]
+    fn a_long_list_of_corners_is_paid_for_and_can_be_stopped() {
+        let size = [1.0; 3].map(Length::from_mm);
+        let doc = scx_brep::Document::default();
+        let made = scx_testkit::bodies::made::block(&Frame::WORLD, size, &doc).unwrap();
+        let body = &made.body;
+        let ids: Vec<VertexId> = body.edges().flat_map(scx_brep::Edge::ends).collect();
+        let (first, other) = (ids[0], *ids.iter().find(|v| **v != ids[0]).unwrap());
+        let at = body.vertex(first).unwrap().point();
+        let ops = Operands { a: body, b: body };
+        for (n, blocks) in SIZES {
+            // the one that is near stands last
+            let mut verts = vec![other; n];
+            if let Some(v) = verts.last_mut() {
+                *v = first;
+            }
+            let mut asked = 0;
+            let found = nearest_vertex(ops, &verts, at, &mut until(&mut asked, usize::MAX));
+            assert_eq!(found, Ok((n > 0).then_some((first, at))), "{n}");
+            assert_eq!(asked, blocks, "{n}");
+            for last in 1..=blocks {
+                let mut asked = 0;
+                let found = nearest_vertex(ops, &verts, at, &mut until(&mut asked, last));
+                assert_eq!(found, Err(BooleanError::Cancelled), "{n}, {last}");
+                assert_eq!(asked, last, "{n}");
+            }
+        }
+    }
+
+    /// The same for the points a cut has already, where the walk ends at the first one near.
+    #[test]
+    fn a_long_list_of_marks_is_paid_for_and_can_be_stopped() {
+        let (at, far) = (Point2::new(0.0, 0.0), Point2::new(1.0, 0.0));
+        for (n, blocks) in SIZES {
+            let marks = vec![(0, far); n];
+            let mut asked = 0;
+            let found = told(&marks, at, 1e-5, &mut until(&mut asked, usize::MAX));
+            assert_eq!((found, asked), (Ok(false), blocks), "{n}");
+            for last in 1..=blocks {
+                let mut asked = 0;
+                let found = told(&marks, at, 1e-5, &mut until(&mut asked, last));
+                assert_eq!((found, asked), (Err(BooleanError::Cancelled), last), "{n}");
+            }
+            let mut marks = marks;
+            marks.insert(0, (1, at));
+            let mut asked = 0;
+            let found = told(&marks, at, 1e-5, &mut until(&mut asked, usize::MAX));
+            assert_eq!((found, asked), (Ok(true), 1), "{n}");
         }
     }
 }

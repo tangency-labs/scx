@@ -2243,7 +2243,8 @@ fn a_budget_that_ends_in_the_reading_of_a_rest_is_not_an_answer() {
     let (mut given, mut out) = (0, 0);
     for limit in (0..to)
         .step_by(1 + usize::try_from(to / 400).unwrap())
-        .chain([2 * to])
+        // and one with room to spare: a search asks for more in hand than it spends
+        .chain([1 << 20])
     {
         let mut cx = PlainCx::with_budget(limit);
         match blend_with(&b, &ask, &keeping(), &mut cx.cx(&doc)) {

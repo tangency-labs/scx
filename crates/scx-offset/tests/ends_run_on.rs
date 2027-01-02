@@ -9,13 +9,13 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::Motion;
+use scx_local::{Motion, PastEnd};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, offset_faces};
+use scx_offset::{Join, direct, offset_faces, offset_faces_with};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -142,6 +142,8 @@ fn facing(body: &Brep, at: Option<Point3>, out: Vec3) -> FaceId {
 fn ran_on(warnings: &[Warning]) -> Vec<(FaceId, FaceId)> {
     let pair = |w: &Warning| match (w.entity, &w.kind) {
         (Entity::Face(f), WarningKind::EndRunsOn { beside }) => Some((f, *beside)),
+        // Where the end stopped there this is the word for it, in place of the other.
+        (Entity::Face(f), WarningKind::StoppedAtEnd { past, .. }) => Some((f, *past)),
         _ => None,
     };
     warnings.iter().filter_map(pair).collect()
@@ -152,13 +154,25 @@ const WAYS: [&str; 2] = ["move", "offset"];
 
 /// `body` with `end` moved by `by`, by the direct move or by the face offset.
 fn pushed(body: &Brep, end: FaceId, by: Vec3, proofs: Proofs, way: &str) -> (Brep, Vec<Warning>) {
+    pushed_past(PastEnd::default(), body, (end, by), proofs, way)
+}
+
+fn pushed_past(
+    past: PastEnd,
+    body: &Brep,
+    (end, by): (FaceId, Vec3),
+    proofs: Proofs,
+    way: &str,
+) -> (Brep, Vec<Warning>) {
     let (_, n) = body.face(end).unwrap().outward_flat().unwrap();
     with_cx(proofs, |cx| {
         if way == "move" {
-            let moved = direct::move_faces(body, &[end], Motion::Translate(by), cx).unwrap();
+            let moved =
+                direct::move_faces_with(body, &[end], Motion::Translate(by), past, cx).unwrap();
             (moved.body, moved.report.warnings)
         } else {
-            let offset = offset_faces(body, &[(end, mm(by.dot(n)))], Join::Extend, cx).unwrap();
+            let offset =
+                offset_faces_with(body, &[(end, mm(by.dot(n)))], Join::Extend, past, cx).unwrap();
             (offset.body, offset.report.warnings)
         }
     })
@@ -229,7 +243,7 @@ fn the_end_of_a_chamfer_runs_on_past_the_side() {
 
 /// `z = 0.3 y + 13` starts under the top at 20 along the whole wall between them, from 7 to 19. Up 2 it is
 /// past the top at one end of the wall, and says so. Up 14 it is past it all along: it has climbed the
-/// step, no lip is left, and nothing is said.
+/// step, nothing is left standing beside it, and there is nothing to say.
 #[test]
 fn a_slope_that_climbs_the_whole_step_says_nothing() {
     let body = slope(0.3, 13.0).solid;
@@ -254,6 +268,7 @@ fn a_slope_that_climbs_the_whole_step_says_nothing() {
 /// Pushes the face `end` of `body` by each of `ways`, in both modes: each gains `gain`, and names
 /// `beside` alone as passed, or nothing.
 fn gains(
+    past: PastEnd,
     what: &str,
     body: &Brep,
     ways: &[&str],
@@ -265,7 +280,7 @@ fn gains(
     let want: Vec<_> = beside.map(|b| (end, b)).into_iter().collect();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for way in ways {
-            let (made, warnings) = pushed(body, end, by, proofs, way);
+            let (made, warnings) = pushed_past(past, body, (end, by), proofs, way);
             let has = clean_volume(&made, what) - before;
             assert!(
                 (has - gain).abs() < 1e-10 * before,
@@ -315,6 +330,7 @@ fn a_lip_is_said_wherever_the_slope_started() {
                 &WAYS[..]
             };
             gains(
+                PastEnd::Stop,
                 &what,
                 body,
                 ways,
@@ -384,7 +400,15 @@ fn a_lip_under_the_corner_is_said() {
             let end = facing(body, Some(at), out * sign);
             let side = facing(body, Some(Point3::ORIGIN), Vec3::X * sign);
             let what = format!("s {s}, start {start}, side {sign}");
-            gains(&what, body, &WAYS, (end, by), gain * sign, Some(side));
+            gains(
+                PastEnd::Stop,
+                &what,
+                body,
+                &WAYS,
+                (end, by),
+                gain * sign,
+                Some(side),
+            );
         }
     }
 }
@@ -437,6 +461,7 @@ fn a_lip_that_is_only_carried_along_is_not_said() {
     });
     let end = facing(&body, Some(at), out);
     gains(
+        PastEnd::Stop,
         "carried along",
         &body,
         &WAYS,
@@ -486,7 +511,8 @@ fn mapped(body: &Brep, back: bool, to: impl Fn(Point3) -> Point3) -> Brep {
 /// A plate cut down to `z = 15 - x / 2` in its corner x > 0, y < 10. The slope's upper end is level with the
 /// edge of the wall at x 0, and leans to that of the wall at y 10; both hold it at their corner. Up 8 it has
 /// used up the wall at x 0 whole, and stops flush with the top as far as x 6: 8 over 20 by 30, less
-/// `6 * 3 / 2` by 30. No end is passed and nothing is said, whichever of the two walls has the smaller id, as a
+/// `6 * 3 / 2` by 30, in a feature saved before a move stopped at the end. A new one goes where it is sent, 8 over
+/// 20 by 30, and stands over the top there, which is said. For the saved one nothing is said, whichever of the two walls has the smaller id, as a
 /// solid and as the stock above it.
 #[test]
 fn of_two_walls_at_a_corner_the_ids_do_not_decide() {
@@ -510,13 +536,25 @@ fn of_two_walls_at_a_corner_the_ids_do_not_decide() {
             let leaning = facing(&body, Some(Point3::new(0.0, 10.0, 0.0)), -Vec3::Y * sign);
             first.push(level < leaning);
             let what = format!("back {back}, side {sign}");
+            let by = (end, Vec3::Z * 8.0);
             gains(
+                PastEnd::AsBefore,
                 &what,
                 &body,
                 &WAYS,
-                (end, Vec3::Z * 8.0),
+                by,
                 4530.0 * sign,
                 None,
+            );
+            let top = facing(&body, Some(Point3::new(0.0, 0.0, 20.0)), Vec3::Z * sign);
+            gains(
+                PastEnd::Stop,
+                &what,
+                &body,
+                &WAYS,
+                by,
+                4800.0 * sign,
+                Some(top),
             );
         }
         assert_ne!(first[0], first[1]);
@@ -566,7 +604,15 @@ fn a_tread_that_rises_over_the_next_step_says_nothing() {
         let end = facing(&body, Some(at), out);
         let what = format!("tread {t}, {beside}");
         let gain = if beside == "pillar" { 7940.0 } else { 8000.0 };
-        gains(&what, &body, &WAYS, (end, Vec3::Z * 10.0), gain, None);
+        gains(
+            PastEnd::Stop,
+            &what,
+            &body,
+            &WAYS,
+            (end, Vec3::Z * 10.0),
+            gain,
+            None,
+        );
     }
 }
 
@@ -588,7 +634,15 @@ fn a_lip_on_a_notch_drawn_out_is_said() {
         let side = facing(&body, Some(Point3::ORIGIN), Vec3::X);
         let by = -Vec3::Y * (0.01 * k);
         let what = format!("drawn out by {k}");
-        gains(&what, &body, &WAYS, (end, by), 1.44e-3 * k, Some(side));
+        gains(
+            PastEnd::Stop,
+            &what,
+            &body,
+            &WAYS,
+            (end, by),
+            1.44e-3 * k,
+            Some(side),
+        );
     }
 }
 
@@ -619,5 +673,13 @@ fn a_pocket_floor_between_walls_of_two_slopes_says_nothing() {
         of(&block, &room, BooleanOp::Subtract, cx)
     });
     let floor = facing(&body, Some(Point3::new(0.0, 0.0, 5.0)), Vec3::Z);
-    gains("floor", &body, &WAYS, (floor, Vec3::Z * 2.0), 420.0, None);
+    gains(
+        PastEnd::Stop,
+        "floor",
+        &body,
+        &WAYS,
+        (floor, Vec3::Z * 2.0),
+        420.0,
+        None,
+    );
 }

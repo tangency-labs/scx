@@ -46,12 +46,12 @@ use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::extent3d::Extent3d;
+use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Axis, Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
@@ -511,7 +511,7 @@ fn settle(
     }
     let set = sets.root(first.id());
     let mut others: BTreeSet<ShellId> = BTreeSet::new();
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut reached = Hull3d::EMPTY;
     for f in body.faces().filter(|f| sets.root(f.id()) == set) {
         for side in [FaceSide::Front, FaceSide::Back] {
             let s = f.shell(side).id();
@@ -521,13 +521,7 @@ fn settle(
         }
         for l in f.loops() {
             for u in l.uses() {
-                let q = u.start().point().to_vec().to_array();
-                for (k, c) in q.into_iter().enumerate() {
-                    if let (Some(a), Some(b)) = (lo.get_mut(k), hi.get_mut(k)) {
-                        *a = a.min(c);
-                        *b = b.max(c);
-                    }
-                }
+                reached.add(u.start().point());
             }
         }
     }
@@ -556,13 +550,10 @@ fn settle(
         bbox = Some(bbox.map_or(b, |x| x.union(b)));
     }
     let Some(bbox) = bbox else { return Ok(None) };
-    let (bl, bh) = (
-        bbox.min().to_vec().to_array(),
-        bbox.max().to_vec().to_array(),
-    );
-    let short = (0..3).any(|k| match (bl.get(k), bh.get(k), lo.get(k), hi.get(k)) {
-        (Some(&bl), Some(&bh), Some(&lo), Some(&hi)) => bl > lo + slack || bh < hi - slack,
-        _ => false,
+    let short = reached.finish().is_some_and(|b| {
+        [Axis::X, Axis::Y, Axis::Z]
+            .into_iter()
+            .any(|k| bbox.min_at(k) > b.min_at(k) + slack || bbox.max_at(k) < b.max_at(k) - slack)
     });
     Ok(short.then_some(Sign::Positive))
 }

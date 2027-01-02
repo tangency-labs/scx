@@ -88,6 +88,7 @@ pub use sized::shown_clear;
 mod ends;
 mod flat_loss;
 mod locus;
+mod outline;
 mod outrun;
 pub(crate) mod rail;
 pub mod skin;
@@ -95,6 +96,7 @@ mod walls;
 
 pub use bridges::{sweep_path, sweep_path_reaching};
 pub use clear::{Sections, Spread, Stretches};
+pub use outline::Outline;
 pub use rail::{Rail, RailFault};
 pub use walls::{CornerFaces, SweepFaces};
 
@@ -2252,9 +2254,15 @@ fn framed_open(
         // twisted a quarter turn up 10 costs 125.7M instructions against the app's 24.9M
         // station skin (5.1x; an end scale 0.93M against 4.9M, rails on the skin 0.65M
         // against 5.1M); SD59 (KC-18 item 4), as SD25 for regions.
-        PathFrame::Shaped(shape) if !helical(path) => {
-            along::build(chain, joins, plane, path, shape, (&at, &placed), *doc)
-        }
+        PathFrame::Shaped(shape) if !helical(path) => along::build(
+            chain,
+            joins,
+            plane,
+            path,
+            shape,
+            (&at, &placed),
+            (*doc, cx.promotes()),
+        ),
         _ => skin_route(chain, joins, plane, path, frame, (&at, &placed), cx),
     }
 }
@@ -2530,9 +2538,13 @@ pub fn merged_straight(
     let joins = crate::pieces::joins_of_region(profile, joins);
     let merged = merged::merged(profile, &joins, own, most)
         .map_err(|e| crate::pieces::error_of_region(e, profile))?;
-    Ok(merged.map(|m| Straightened {
-        region: m.region,
-        joins: m.joins,
+    Ok(merged.map(|m| {
+        let given = crate::pieces::given_of_merged(profile, &m.region, &m.from);
+        Straightened {
+            region: m.region,
+            joins: m.joins,
+            given,
+        }
     }))
 }
 
@@ -2662,11 +2674,16 @@ fn past_arc(arc: &Piece, along: UnitVec3, mitre: UnitVec3, reach: f64) -> Option
 
 /// A profile with its asked straight runs merged ([`merged_straight`]).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Straightened {
     /// The merged profile.
     pub region: Region,
     /// Its joins, by loop: each merged line's as its run's first segment's.
     pub joins: Vec<Vec<bool>>,
+    /// For each segment of each loop, outer then holes, in the order `region` holds them, the
+    /// segments it is made of, numbered as given to the profile merged
+    /// ([`scx_planar::Loop::sources`]).
+    pub given: Vec<Vec<Vec<usize>>>,
 }
 
 /// [`sweep_joined`] of a profile whose straight runs are merged (module `merged`).
@@ -2909,7 +2926,7 @@ fn from_start(
             path,
             shape,
             (&at, &placed),
-            *doc,
+            (*doc, cx.promotes()),
         )?;
         // a run of lines on one line names its one wall for each of them, as the plain walls do
         if plain

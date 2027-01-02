@@ -40,7 +40,7 @@ fn arc(r: f64, cy: f64, n: f64, t: f64) -> BoundaryCurve {
             Extent1d::new(FRAC_PI_2 - t, FRAC_PI_2 + t).unwrap(),
         )),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 

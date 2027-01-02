@@ -144,8 +144,7 @@ fn a_chamfered_foot_made_again_by_the_move_is_not_left_hanging() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Where the foot ends inside the plate's top the side moves beside it as before, on splines as well (the
-/// direct move reads no corner on them).
+/// Where the foot ends inside the plate's top the side moves beside it as before, on splines as well.
 #[test]
 fn a_chamfered_foot_inside_the_top_does_not_hold_the_side() {
     let at = [22.0, 15.0];
@@ -154,10 +153,6 @@ fn a_chamfered_foot_inside_the_top_does_not_hold_the_side() {
     for (kind, part) in [("part", &part), ("nets", &nets)] {
         for d in [-0.5, 0.5] {
             for (how, made) in moved(part, d) {
-                if kind == "nets" && how.starts_with("direct") {
-                    assert!(made.is_err(), "{how}");
-                    continue;
-                }
                 let made = made.unwrap_or_else(|e| panic!("{kind} {how}: {e:?}"));
                 sound(&how, &made);
                 assert!(rel(vol(&made), volume(at, 30.0 + d)) < 1e-9, "{kind} {how}");

@@ -44,7 +44,7 @@ use scx_algo::bernstein::{Bernstein2, Bounded, Nonneg};
 use scx_num::dense::{AffineSolutions, affine_solutions, least_squares};
 use scx_num::fmath;
 use scx_num::matrix::Matrix;
-use scx_num::qp::{QpOutcome, dual_qp};
+use scx_num::qp::{QpOutcome, dual_qp_until};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_surface::net_turns_back;
 
@@ -52,7 +52,8 @@ use super::super::affine::{AffineFundamentals, AffinePatch};
 use super::super::graph::{DEPTH, Frame, GraphFill, frame};
 use super::super::sector::{Curvatures, SectorRows};
 use super::super::{
-    GAUSS, HomNet, Jets, PlanarFillRefusal, Work, algebra, basis, line, monomials, powers, product,
+    GAUSS, HomNet, Jets, PlanarFillRefusal, Work, algebra, basis, bilinear_quad, central_quads,
+    combine, line, monomials, powers, product, programme,
 };
 use super::rows::hom_at;
 use super::{
@@ -226,7 +227,6 @@ struct Ring {
 /// a round off its faces, its base points together, a fold, or it is not certified);
 /// [`FillError::Curved`] for a round or a spring the fill cannot take; a defect for fewer
 /// than three rounds or tables that do not match.
-#[allow(clippy::too_many_lines)] // the pin's one function, in its order
 pub(crate) fn curved_fill(
     input: &CurvedInput<'_>,
     work: &mut Work<'_>,
@@ -484,16 +484,11 @@ pub(crate) fn curved_fill(
         &directions,
         strict.factor,
     )?;
-    let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
+    let solve = dual_qp_until(&gm, &g, &rows, QP_TOL, work.stop).map_err(programme)?;
     let QpOutcome::Solved(t) = solve.outcome else {
         return not_certified();
     };
-    let mut y = origin.clone();
-    for (dir, &tf) in directions.iter().zip(&t) {
-        for (yu, z) in y.iter_mut().zip(dir) {
-            *yu += z * tf;
-        }
-    }
+    let y = combine(origin, &directions, &t);
     let nets = patches
         .iter()
         .map(|p| p.net(&y, e))
@@ -544,7 +539,6 @@ type Conditions = (Vec<f64>, Vec<f64>);
 /// The fill's patches at degree `d` (module docs), the count of unknowns and the conditions
 /// that put the fixed columns' heights on the interior map; `None` where a column's
 /// connecting functions have no solution at this degree.
-#[allow(clippy::too_many_lines)] // the pin's one construction
 fn patches(
     ring: &Ring,
     frame: &Frame,
@@ -759,11 +753,7 @@ fn patches(
                 let Some(tt) = least_squares(&mrow, &crow, 1.0e-14) else {
                     return Ok(None);
                 };
-                for (zf, &tf) in z0.iter().zip(&tt) {
-                    for (yu, &zu) in y0.iter_mut().zip(zf) {
-                        *yu += zu * tf;
-                    }
-                }
+                y0 = combine(y0, &z0, &tt);
             }
             let mut next = Vec::with_capacity(nc + 1);
             for i in 0..=nc {
@@ -855,17 +845,8 @@ fn patches(
         out.push(patch);
     }
     // the interior parts, as the planar fill's
-    for q in 0..n {
-        let (bq, bnext, bprev) = (
-            get(&ring.scaled, q)?,
-            get(&ring.scaled, (q + 1) % n)?,
-            get(&ring.scaled, (q + n - 1) % n)?,
-        );
-        let mq = [(bq[0] + bnext[0]) * 0.5, (bq[1] + bnext[1]) * 0.5];
-        let mp = [(bq[0] + bprev[0]) * 0.5, (bq[1] + bprev[1]) * 0.5];
-        let bilinear = |c: [f64; 4]| Bernstein2::new(1, 1, c.to_vec()).map_err(algebra);
-        let sx = bilinear([0.0, mp[0], mq[0], bq[0]])?;
-        let sy = bilinear([0.0, mp[1], mq[1], bq[1]])?;
+    for (bq, mq, mp) in central_quads(&ring.scaled)? {
+        let (sx, sy) = bilinear_quad(mp, mq, bq)?;
         let (sxd, syd) = (
             sx.elevate(d, d).map_err(algebra)?,
             sy.elevate(d, d).map_err(algebra)?,
@@ -1236,11 +1217,7 @@ fn monotone(net: &HomNet, strict: Strict) -> Result<bool, FillError> {
 /// The fill moved back to the world.
 fn finish(mut nets: Vec<HomNet>, o: Vec3, degree: usize) -> Result<GraphFill, FillError> {
     for net in &mut nets {
-        for h in &mut net.pts {
-            h[0] += h[3] * o.x;
-            h[1] += h[3] * o.y;
-            h[2] += h[3] * o.z;
-        }
+        net.shift(o);
     }
     let surfaces = nets.iter().map(HomNet::surface).collect::<Result<_, _>>()?;
     Ok(GraphFill {

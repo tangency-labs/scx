@@ -19,12 +19,13 @@ use scx_blend::{
     EndStyle, InsertError, NoChoice, OldRule, RunOnWhy, Size, WallFoot, blend_ends, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, Entity};
+use scx_brep::{Brep, Document, EdgeShape, Entity};
 use scx_num::budget::Stop;
+use scx_num::fmath;
 use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::sc::{
-    block, common, cut, edge_at, extrude_in, extrude_xy, frame, mm, polygon, sound, vol,
+    block, common, cut, edge_at, extrude_in, extrude_xy, frame, mm, p3, polygon, sound, vol,
 };
 
 const TOP: [f64; 3] = [0.0, 0.0, 45.0];
@@ -876,6 +877,114 @@ fn an_end_that_runs_on_leaves_the_other_its_own_cut() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// [`stepped`] with what stands behind it `d` behind the front.
+fn set_back(d: f64) -> SideLine {
+    let mut side = stepped();
+    side[4][1] = 15.0 + d;
+    side[5][1] = 15.0 + d;
+    side
+}
+
+/// `b` with the foot that runs out at `x = 1.6` on the side `s` of `y` split at each `|y|` of `at`.
+fn foot_split(b: &Brep, s: f64, at: &[f64]) -> Brep {
+    let mut b = b.clone();
+    for &y in at {
+        let p = p3([1.6, s * y, 45.0]);
+        let through = b.edges().find(|e| {
+            let (from, to) = (e.start().point(), e.end().point());
+            ((p - from).length() + (to - p).length() - (to - from).length()).abs() < 1e-12
+        });
+        let e = through.unwrap();
+        let (from, to) = (e.start().point(), e.end().point());
+        let EdgeShape::Curve { interval, .. } = e.shape() else {
+            panic!("no curve")
+        };
+        // (a line's parameter runs evenly)
+        let t = interval.min() + interval.length() * (p - from).length() / (to - from).length();
+        let mut draft = b.edit();
+        draft.split_edge(e.id(), t).unwrap();
+        b = draft.finish(&Document::default()).unwrap().0;
+    }
+    b
+}
+
+/// The area of the section of `ask` from the edge to `x` in, up to its contact.
+fn area(ask: (bool, f64), x: f64) -> f64 {
+    let (round, d) = ask;
+    if !round {
+        return d * x - x * x / 2.0;
+    }
+    let u = d - x;
+    let under = u * (d * d - u * u).sqrt() + d * d * fmath::asin(u / d);
+    d * x - (d * d * core::f64::consts::PI / 2.0 - under) / 2.0
+}
+
+/// What stops a blend at a side is the side's shape, not how its edges are parted (#4657): a vertex on the foot
+/// where it passes the front's line, and more beside it, on one side or on both, leave every style its own cut. At 0
+/// the piece stands on the front's wall and holds the blend, and there is nothing to run on over.
+#[test]
+fn a_split_foot_leaves_every_style_its_cut() {
+    use EndStyle::{AsBefore, RunOn, Square};
+    let mut rows = Vec::new();
+    for d in [0.000_02, 0.001, 0.1] {
+        let side = set_back(d);
+        let whole = wall(&side, &side);
+        let near = foot_split(&whole, -1.0, &[15.0]);
+        let mut parted = vec![foot_split(&near, 1.0, &[15.0]), near, whole.clone()];
+        if d > 0.000_02 {
+            let at = [14.5, 15.0, 15.0 + d / 2.0];
+            parted.push(foot_split(&foot_split(&whole, -1.0, &at), 1.0, &at));
+        }
+        rows.extend(parted.into_iter().map(|b| (b, [d, d])));
+    }
+    let rib = wall(&set_back(0.0), &set_back(0.0));
+    rows.push((foot_split(&rib, -1.0, &[14.5]), [0.0, 0.0]));
+    rows.push((rib, [0.0, 0.0]));
+    let mut wrong = Vec::new();
+    for (k, (b, sides)) in rows.iter().enumerate() {
+        for ask in [(false, 2.5), (true, 2.5)] {
+            let [front, piece, all] = [1.0, 1.6, 2.5].map(|x| area(ask, x));
+            let styles = if sides[0] > 0.0 {
+                &[Square, AsBefore, RunOn][..]
+            } else {
+                &[Square, AsBefore]
+            };
+            for &style in styles {
+                let passes = sides.map(|d| d > 0.0 && style == RunOn);
+                let want: f64 = sides
+                    .map(|d| {
+                        if d > 0.0 && style != RunOn {
+                            15.0 * all
+                        } else {
+                            15.0 * all - (piece - front) + d * (all - piece)
+                        }
+                    })
+                    .iter()
+                    .sum();
+                let opts = at_ends(b, ask, [style; 2], WallFoot::Stop);
+                for proofs in MODES {
+                    let what = format!("{k} {sides:?} {ask:?} {style:?} {proofs:?}");
+                    match blended(b, &[TOP], ask, &opts, proofs) {
+                        Ok(made) => {
+                            sound(&what, &made.done.body);
+                            let took = vol(b) - vol(&made.done.body);
+                            if (took - want).abs() > 1e-6 {
+                                wrong.push(format!("{what}: {took}, not {want}"));
+                            }
+                            let on = told(b, &made).map(|x| x.len());
+                            if on != passes.map(usize::from) {
+                                wrong.push(format!("{what}: said {on:?}"));
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Behind a side that widens to the front, a recess whose back the front's plane crosses farther in: run on, the
 /// blend follows the recess's wall under [`WallFoot::Stop`], and takes the wider of that and the front's plane under
 /// [`WallFoot::CutUnder`]. The chamfers of 2.5 take 94.5875 and 94.616435, and the steeper side's part by 0.28125.
@@ -1091,4 +1200,410 @@ fn the_halves_of_a_mixed_blend_add_up() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(summed >= 60, "{summed}");
+}
+
+/// A stretch of a side, from and to an `x`, and how far it stands ahead of the front.
+type Stretch = ([f64; 2], f64);
+
+/// A side of the opening whose stretches `at` of `x` stand that far ahead of its front (behind it below 0), and what a
+/// blend of 2.5 leaves over those ahead where they hold it, for its two sections, chamfer and round.
+fn stretched(at: &[Stretch]) -> (SideLine, [f64; 2]) {
+    let mut line: SideLine = vec![[-1.0, 15.0]];
+    let mut x = -1.0;
+    for &([a, b], by) in at {
+        if a > x {
+            line.extend([[x, 15.0], [a, 15.0]]);
+        }
+        line.extend([[a, 15.0 - by], [b, 15.0 - by]]);
+        x = b;
+    }
+    if x < 4.0 {
+        line.extend([[x, 15.0], [4.0, 15.0]]);
+    }
+    line.dedup();
+    let left = [false, true].map(|round| {
+        let to = |x: f64| area((round, 2.5), x.min(2.5));
+        at.iter()
+            .map(|&([a, b], by)| by.max(0.0) * (to(b) - to(a)))
+            .sum()
+    });
+    (line, left)
+}
+
+/// The sides [`each_end_goes_by_its_own_shape_beside_a_rib`] puts at either end, each with whether it holds a blend of 2.5.
+fn far_sides() -> Vec<(&'static str, bool, SideLine, [f64; 2])> {
+    let all: [(&str, bool, &[Stretch]); 8] = [
+        ("plain", false, &[]),
+        ("rib", true, &[([1.0, 1.6], 1.0)]),
+        ("rib to past the contact", true, &[([1.0, 2.8], 1.0)]),
+        (
+            "piece, set back a little",
+            false,
+            &[([1.0, 1.6], 1.0), ([1.6, 4.0], -0.000_02)],
+        ),
+        (
+            "piece, set back",
+            false,
+            &[([1.0, 1.6], 1.0), ([1.6, 4.0], -0.1)],
+        ),
+        (
+            "rib, and a recess past it",
+            true,
+            &[([1.0, 1.4], 1.0), ([1.8, 4.0], -0.4)],
+        ),
+        ("notch", false, &[([1.0, 1.6], -0.5)]),
+        ("recess", false, &[([1.0, 4.0], -0.3)]),
+    ];
+    let side = |(name, holds, at)| {
+        let (line, left) = stretched(at);
+        (name, holds, line, left)
+    };
+    all.map(side).to_vec()
+}
+
+/// A rib at one end of an edge holds a blend there and there alone: the other end is cut as its own shape asks (#4657),
+/// by either rule that stops, for each pair of ends in both orders, with the sides' feet whole and split, and on
+/// flat faces stored as splines.
+#[test]
+fn each_end_goes_by_its_own_shape_beside_a_rib() {
+    let sides = far_sides();
+    let mut wrong = Vec::new();
+    for (i, near) in sides.iter().enumerate() {
+        for (j, far) in sides.iter().enumerate() {
+            if !near.1 && !far.1 {
+                continue;
+            }
+            let whole = wall(&near.2, &far.2);
+            // the foot at 1.6, in front of the front's line and, where it goes on behind that, on the line
+            let parts = |side: &str| match side {
+                "rib" => &[14.5][..],
+                "piece, set back a little" | "piece, set back" => &[14.5, 15.0],
+                _ => &[],
+            };
+            let split = foot_split(&whole, -1.0, parts(near.0));
+            let split = foot_split(&split, 1.0, parts(far.0));
+            let faces: Vec<_> = whole.faces().map(scx_brep::Face::id).collect();
+            let nets = scx_bodyq::nurbs_twin_of(&whole, &faces).unwrap().body;
+            for (kind, b) in [("whole", &whole), ("split", &split), ("nets", &nets)] {
+                for round in [false, true] {
+                    let ask = (round, 2.5);
+                    let left: f64 = [near, far]
+                        .iter()
+                        .filter(|s| s.1)
+                        .map(|s| s.3[usize::from(round)])
+                        .sum();
+                    let want = 30.0 * area(ask, 2.5) - left;
+                    for style in [EndStyle::Square, EndStyle::AsBefore] {
+                        for proofs in MODES {
+                            // (the whole feet in both orders, by both rules and in both modes)
+                            if kind != "whole"
+                                && (i > j || style != EndStyle::Square || proofs != Proofs::Sample)
+                            {
+                                continue;
+                            }
+                            let what = format!(
+                                "{} / {} {kind} {ask:?} {style:?} {proofs:?}",
+                                near.0, far.0
+                            );
+                            let opts = styled(style, WallFoot::Stop);
+                            match blended(b, &[TOP], ask, &opts, proofs) {
+                                Ok(made) => {
+                                    sound(&what, &made.done.body);
+                                    let took = vol(b) - vol(&made.done.body);
+                                    if (took - want).abs() > 1e-6 {
+                                        wrong.push(format!("{what}: {took}, not {want}"));
+                                    }
+                                    if told(b, &made).iter().any(|x| !x.is_empty()) {
+                                        wrong.push(format!("{what}: said to run past"));
+                                    }
+                                }
+                                Err(e) => wrong.push(format!("{what}: {e:?}")),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Where a foot passes the front's line at a small angle, whether the run goes behind it is read from how far it goes,
+/// not from the foot's direction: split where it passes, on a line or near an arc's tangent, it gives the same (#4657).
+#[test]
+fn a_foot_that_passes_the_fronts_line_slowly_gives_the_same_split() {
+    let mut wrong = Vec::new();
+    for d in [0.001, 0.004, 0.02] {
+        let side: SideLine = vec![
+            [-1.0, 15.0],
+            [1.0, 15.0],
+            [1.0, 14.0],
+            [1.3, 14.0],
+            [1.3, 15.0 - d],
+            [2.1, 15.0 + d],
+            [4.0, 15.0 + d],
+        ];
+        let whole = wall(&side, &side);
+        let mut draft = whole.edit();
+        for s in [-1.0, 1.0] {
+            let id = edge_at(&whole, [1.7, s * 15.0, 45.0]);
+            let EdgeShape::Curve { interval, .. } = whole.edge(id).unwrap().shape() else {
+                panic!("no curve")
+            };
+            draft.split_edge(id, interval.mid()).unwrap();
+        }
+        let split = draft.finish(&Document::default()).unwrap().0;
+        for (kind, b) in [("whole", &whole), ("split", &split)] {
+            for ask in [(false, 2.5), (true, 2.5)] {
+                let want = 30.0 * area(ask, 2.5);
+                let opts = at_ends(b, ask, [EndStyle::Square; 2], WallFoot::Stop);
+                for proofs in MODES {
+                    let what = format!("{d} {kind} {ask:?} {proofs:?}");
+                    match blended(b, &[TOP], ask, &opts, proofs) {
+                        Ok(made) => {
+                            sound(&what, &made.done.body);
+                            let took = vol(b) - vol(&made.done.body);
+                            if (took - want).abs() > 1e-6 {
+                                wrong.push(format!("{what}: {took}, not {want}"));
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Two edges of one opening, its front's and its back's, in either order: a rib on one side and a piece with the side
+/// set back behind it on the other, and each edge's each end has its own cut (#4657).
+#[test]
+fn two_edges_beside_a_rib_keep_their_ends_apart_in_either_order() {
+    // (the rib is 1 to 1.4 in from either edge, the piece as well)
+    let rib: SideLine = [[-1.0, 15.0], [0.6, 15.0], [0.6, 14.0], [1.0, 14.0]].to_vec();
+    let on = |last: &[[f64; 2]]| [rib.as_slice(), last].concat();
+    let ribs = on(&[
+        [1.0, 15.0],
+        [2.0, 15.0],
+        [2.0, 14.0],
+        [2.4, 14.0],
+        [2.4, 15.0],
+        [4.0, 15.0],
+    ]);
+    let pieces = on(&[
+        [1.0, 15.1],
+        [2.0, 15.1],
+        [2.0, 14.0],
+        [2.4, 14.0],
+        [2.4, 15.0],
+        [4.0, 15.0],
+    ]);
+    let back = [3.0, 0.0, 45.0];
+    let mut wrong = Vec::new();
+    for (near, far) in [(&ribs, &pieces), (&pieces, &ribs)] {
+        let b = wall(near, far);
+        for ask in [(false, 1.3), (true, 1.3)] {
+            let held = area(ask, 1.0) - area(ask, 0.6);
+            let want = 2.0 * (30.0 * area(ask, 1.3) - held);
+            for picks in [[TOP, back], [back, TOP]] {
+                for proofs in MODES {
+                    let what = format!("{ask:?} {picks:?} {proofs:?}");
+                    let opts = styled(EndStyle::Square, WallFoot::Stop);
+                    match blended(&b, &picks, ask, &opts, proofs) {
+                        Ok(made) => {
+                            sound(&what, &made.done.body);
+                            let took = vol(&b) - vol(&made.done.body);
+                            if (took - want).abs() > 1e-6 {
+                                wrong.push(format!("{what}: {took}, not {want}"));
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `b` without an upright cylinder of `r` about `(x, y)`, as high as the opening, its seam `seam` round from +X.
+fn bored(b: &Brep, [x, y]: [f64; 2], r: f64, seam: f64) -> Brep {
+    let to = [fmath::cos(seam), fmath::sin(seam), 0.0];
+    let at = frame([x, y, 15.0], [0.0, 0.0, 1.0], to);
+    let bore = with(Proofs::Sample, |cx| {
+        scx_make::cylinder(&at, mm(r), mm(30.0), cx)
+    });
+    cut(b, &bore.unwrap().body)
+}
+
+/// An arc that passes the front's line slowly, by less than the kernel's angle at the smallest `d`: whole, split where
+/// it passes, and with its cylinder's seam there, the blend stops on the front (#4657).
+#[test]
+fn an_arc_that_passes_the_fronts_line_slowly_gives_the_same_split_or_seamed() {
+    let piece: SideLine = vec![[-1.0, 15.0], [1.0, 15.0], [1.0, 14.0], [4.0, 14.0]];
+    let mut wrong = Vec::new();
+    for d in [0.000_1_f64, 0.001, 0.02] {
+        // (the arc of 5 about `(2.5, 10 + d)` is on the line this far before its farthest point)
+        let half = (25.0 - (5.0 - d) * (5.0 - d)).sqrt();
+        let pass = fmath::atan2(5.0 - d, -half);
+        let plain = wall(&piece, &piece);
+        let both = |seam: f64| {
+            let far = bored(&plain, [2.5, 10.0 + d], 5.0, seam);
+            bored(&far, [2.5, -10.0 - d], 5.0, -seam)
+        };
+        let whole = both(-1.0);
+        let mut draft = whole.edit();
+        for s in [-1.0, 1.0] {
+            let foot = whole.edges().find(|e| {
+                let (a, b) = (e.start().point(), e.end().point());
+                let arc = matches!(e.shape(), EdgeShape::Curve { curve, .. }
+                    if !matches!(curve, scx_curve::Curve::Line(_)));
+                arc && a.z == 45.0 && b.z == 45.0 && a.y * s > 0.0
+            });
+            let foot = foot.unwrap();
+            let EdgeShape::Curve { curve, interval } = foot.shape() else {
+                panic!("no curve")
+            };
+            // (the place on the line, by halving: the arc rises from its start at 1 to 2.5)
+            let ahead = |t: f64| curve.point(t).x < 2.5 - half;
+            let (mut a, mut b) = (interval.min(), interval.max());
+            let first = ahead(a);
+            for _ in 0..60 {
+                let m = f64::midpoint(a, b);
+                if ahead(m) == first {
+                    a = m;
+                } else {
+                    b = m;
+                }
+            }
+            draft.split_edge(foot.id(), a).unwrap();
+        }
+        let split = draft.finish(&Document::default()).unwrap().0;
+        for (kind, b) in [
+            ("whole", &whole),
+            ("split", &split),
+            ("seamed", &both(pass)),
+        ] {
+            for ask in [(false, 2.5), (true, 2.5)] {
+                let want = 30.0 * area(ask, 2.5);
+                for proofs in MODES {
+                    let what = format!("{d} {kind} {ask:?} {proofs:?}");
+                    let opts = styled(EndStyle::Square, WallFoot::Stop);
+                    match blended(b, &[TOP], ask, &opts, proofs) {
+                        Ok(made) => {
+                            sound(&what, &made.done.body);
+                            let took = vol(b) - vol(&made.done.body);
+                            if (took - want).abs() > 1e-5 {
+                                wrong.push(format!("{what}: {took}, not {want}"));
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A rib whose foot runs out into the front's line by a small round is a rib still, and holds the blend; the other end,
+/// set back behind such a rib, is cut on the front (#4657).
+#[test]
+fn a_rib_that_runs_smoothly_into_its_wall_holds_the_blend() {
+    // (1 to 1.6 in and 1 ahead, then a round of 0.5 down to the wall at 2.1)
+    let foot: SideLine = vec![
+        [-1.0, 15.0],
+        [1.0, 15.0],
+        [1.0, 14.0],
+        [1.6, 14.0],
+        [1.6, 14.5],
+        [2.1, 14.5],
+        [2.1, 15.0],
+        [4.0, 15.0],
+    ];
+    let mut wrong = Vec::new();
+    for both in [true, false] {
+        let b = wall(&foot, &if both { foot.clone() } else { set_back(0.1) });
+        // (what is left of the corner between the rib and the wall, bored out to the round)
+        let mut b = bored(&b, [2.1, -14.5], 0.5, 1.0);
+        if both {
+            b = bored(&b, [2.1, 14.5], 0.5, -1.0);
+        }
+        for ask in [(false, 2.5), (true, 2.5)] {
+            let n = 2000_u32;
+            let by = core::f64::consts::FRAC_PI_2 / f64::from(n);
+            let round: f64 = (0..n)
+                .map(|i| {
+                    let t = (f64::from(i) + 0.5) * by;
+                    let x = 2.1 - 0.5 * fmath::sin(t);
+                    height(ask, x) * 0.5 * (1.0 - fmath::cos(t)) * 0.5 * fmath::cos(t) * by
+                })
+                .sum();
+            let rib = area(ask, 1.6) - area(ask, 1.0) + round;
+            let want = 30.0 * area(ask, 2.5) - if both { 2.0 * rib } else { rib };
+            for proofs in MODES {
+                let what = format!("{both} {ask:?} {proofs:?}");
+                let opts = styled(EndStyle::Square, WallFoot::Stop);
+                match blended(&b, &[TOP], ask, &opts, proofs) {
+                    Ok(made) => {
+                        sound(&what, &made.done.body);
+                        let took = vol(&b) - vol(&made.done.body);
+                        if (took - want).abs() > 1e-5 {
+                            wrong.push(format!("{what}: {took}, not {want}"));
+                        }
+                    }
+                    Err(e) => wrong.push(format!("{what}: {e:?}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// In a recess closed at its back both ends of the edge are on one run of feet: a rib at the one and a piece set back
+/// behind it at the other are still told apart, either way round, also where the rib stands past the edge's middle
+/// (#4657).
+#[test]
+fn the_ends_of_an_edge_over_a_closed_recess_are_told_apart() {
+    let side = |half: f64, by: f64, back: f64| -> SideLine {
+        vec![
+            [-1.0, half],
+            [1.0, half],
+            [1.0, half - by],
+            [1.6, half - by],
+            [1.6, half + back],
+            [4.0, half + back],
+        ]
+    };
+    let mut wrong = Vec::new();
+    for (half, [rib, piece]) in [(15.0, [1.0, 1.0]), (2.7, [3.2, 1.5])] {
+        let (holds, stops) = (side(half, rib, 0.0), side(half, piece, 0.1));
+        for (near, far) in [(&holds, &stops), (&stops, &holds)] {
+            let mut ring: SideLine = near.iter().map(|[x, y]| [*x, -y]).collect();
+            ring.extend(far.iter().rev());
+            let b = cut(
+                &block([0.0, -80.0, 0.0], [8.0, 160.0, 60.0]),
+                &extrude_xy(polygon(&ring), Vec::new(), 15.0, 45.0),
+            );
+            for ask in [(false, 2.5), (true, 2.5)] {
+                let want = 2.0 * half * area(ask, 2.5) - rib * (area(ask, 1.6) - area(ask, 1.0));
+                for proofs in MODES {
+                    let what = format!("{half} {ask:?} {proofs:?}");
+                    let opts = styled(EndStyle::AsBefore, WallFoot::Stop);
+                    match blended(&b, &[TOP], ask, &opts, proofs) {
+                        Ok(made) => {
+                            sound(&what, &made.done.body);
+                            let took = vol(&b) - vol(&made.done.body);
+                            if (took - want).abs() > 1e-6 {
+                                wrong.push(format!("{what}: {took}, not {want}"));
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

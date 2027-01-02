@@ -2563,10 +2563,10 @@ fn a_trim_over_the_cut_of_a_closed_wall_is_read_past_it() {
 
 /// A face whose loop runs over its closed net's cut by less than the uv box's allowance there is
 /// read past the cut (1264P on row PF7689). The net's knots run from -2^34 to about 0.1, where the
-/// first knot and the period fall short of the last knot by the period's rounding and the
-/// allowance is 0.034; the loop runs over the cut by 1/128, where the polygon's first side has
-/// come from (4, 0) to 3.875 from the hole's axis, all of its last side 4 or more. Both sides run
-/// at one speed, so the trim's edges are lines.
+/// allowance is 0.017 and the first knot and the period fall 2^-22 short of the last knot, by the
+/// period's rounding. The uv box ends at the last knot, and the loop 1/128 past it, where the polygon's
+/// first side has come from (4, 0) to 3.875 from the hole's axis, all of its last side 4 or more. Both
+/// sides run at one speed, so the trim's edges are lines.
 #[test]
 fn a_face_a_little_over_a_far_nets_cut_is_read_past_it() {
     let first = -17_179_869_184.0; // -2^34
@@ -2603,18 +2603,19 @@ fn a_face_a_little_over_a_far_nets_cut_is_read_past_it() {
     .unwrap()
     .with_period(ParamAxis::U)
     .unwrap();
-    assert!(first + net.period(ParamAxis::U).unwrap() < last);
+    let rounded = first + net.period(ParamAxis::U).unwrap();
+    assert!(rounded < last);
 
     let tol = Document::default().resolution().xsect().mm();
     let clear = |end: f64, r: f64| wall_clear(&net, ParamAxis::U, [-0.1, end], r, tol);
     let past = last + 1.0 / 128.0;
     let (boxed, off) = clear(past, 3.95);
-    assert!(boxed < last, "the uv box is cut at {boxed}");
+    assert_eq!(boxed, last, "the uv box is cut at the last knot");
     assert!(!off);
     // Short of the cut only the last side is read; up to it, or between its two places, the
     // whole turn.
     assert!(clear(0.05, 3.95).1);
-    for end in [boxed, 0.5 * (boxed + last), last] {
+    for end in [rounded, 0.5 * (rounded + last), last] {
         assert!(!clear(end, 3.95).1, "{end}");
     }
     assert!(clear(past, 1.9).1);
@@ -2763,7 +2764,7 @@ fn read_flat(
 
 /// A net's face is read as a plane only where all of it is on one (row PF9445). The wall is closed and
 /// cut far from zero, flat up to the cut and 8e-6 off that plane where the face ends, past the cut by
-/// less than the uv box's allowance: the uv box shows only the flat side.
+/// less than the uv box's allowance: the uv box ends at the last knot and shows only the flat side.
 #[test]
 fn a_face_over_a_far_nets_cut_is_read_as_a_plane_with_its_strip() {
     let first = -17_179_869_184.0; // -2^34
@@ -2804,7 +2805,9 @@ fn a_face_over_a_far_nets_cut_is_read_as_a_plane_with_its_strip() {
     assert!(rim.is_some());
     let end = last + 1.0 / 128.0;
     let (body, id) = laid_on(&net, ParamAxis::U, [-0.1, end]);
-    assert!(body.face(id).unwrap().uv_box().unwrap().x_max() < last);
+    let face = body.face(id).unwrap();
+    assert_eq!(face.uv_box().unwrap().x_max(), last);
+    assert!(face.uv_cover().unwrap().x_max() >= end);
     assert_eq!(read_flat(&net, ParamAxis::U, [-0.1, end]), (None, None));
 }
 
@@ -3119,6 +3122,7 @@ fn straight(p: [f64; 3], q: [f64; 3], contact: Contact) -> IntersectionCurve {
         contact,
         near: mm(0.0),
         on_surfaces: None,
+        to_branch: None,
         pcurves: [None, None],
     }
 }
@@ -5010,4 +5014,204 @@ fn each_plane_a_heal_is_held_against_is_paid_for() {
         costs[1] > costs[0],
         "the net's points are paid for: {costs:?}"
     );
+}
+
+/// PF14096. The cone at a hole's mouth inside a plate's rounded corner: its box reaches past the
+/// corner, the cone does not. Read piece by piece it is clear of the healed corner, analytic and as a
+/// net, and is not once it cuts the round. The work is paid for: a grant one short is spent, and a stop
+/// is heard at the start and on the way, where the pieces are read at the last one too.
+#[test]
+fn a_cone_inside_a_rounded_corner_is_clear_of_the_heal() {
+    use super::chord::clear_by_pieces;
+    let doc = Document::default();
+    for (gap, want) in [(1., true), (0.01, true), (-0.01, false), (-0.5, false)] {
+        let (flat, cone, round) = mouth_in_a_corner(gap);
+        let net = scx_bodyq::nurbs_twin(&flat, &[]).unwrap().body;
+        for body in [&flat, &net] {
+            let run = |limit: u64, at: Option<u64>| {
+                let (mut budget, stop) = (Budget::new(limit), Stop::new());
+                let steps = at.map(|k| (Step::Charged(k), LocalError::Stopped));
+                let out = with_errors(&stop, steps.into_iter().collect(), || {
+                    let res = doc.resolution();
+                    let of = (res, res.xsect().mm());
+                    let mut work = planning(body, of, &mut budget, &stop, Distances::Automatic);
+                    clear_by_pieces(&mut work, &[cone], &[round], &BTreeMap::new())
+                });
+                (out, budget.used())
+            };
+            let (out, full) = run(u64::MAX, None);
+            assert_eq!(out.unwrap().contains(&cone), want, "{gap}");
+            assert_eq!(run(full, None).0.unwrap().contains(&cone), want);
+            for limit in [0, full / 2, full - 1] {
+                assert!(run(limit, None).0.unwrap_err().spent(), "{gap}: {limit}");
+            }
+            let stopped = |k: u64| matches!(run(full, Some(k)), (Err(LocalError::Stopped), used) if used == k);
+            assert!(stopped(0), "{gap}");
+            // a mouth that cuts the round ends the search before any piece is read
+            assert!(!want || stopped(full - 1), "{gap}");
+            // (a unit the nets' proofs charge is asked at a stop of their own)
+            assert!((1..full - 1).any(stopped), "{gap}");
+        }
+    }
+}
+
+/// A plate 30 x 30 x 10, its corner at `(30, 30)` rounded by 10, with a conical mouth 3 wide on its top, the
+/// rim `gap` short of the round on the corner's diagonal; the mouth and the round.
+fn mouth_in_a_corner(gap: f64) -> (Brep, FaceId, FaceId) {
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let p = Point2::new;
+    let outline = vec![
+        Segment::line(p(0., 0.), p(30., 0.)),
+        Segment::line(p(30., 0.), p(30., 20.)),
+        Segment::arc(p(20., 20.), p(30., 20.), p(20., 30.), Sense::Forward),
+        Segment::line(p(20., 30.), p(0., 30.)),
+        Segment::line(p(0., 30.), p(0., 0.)),
+    ];
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.), mm(10.));
+    let plate = scx_make::extrude(&region, &upright(), span, &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let face = |b: &Brep, kind: fn(&Surface) -> bool| {
+        let id = b.faces().find(|f| kind(f.surface())).map(Face::id);
+        id.unwrap()
+    };
+    let at = 20. + (7. - gap) / 2.0_f64.sqrt();
+    let on = Frame::new(Point3::new(at, at, 8.), Vec3::Z, Vec3::new(0.8, 0.6, 0.)).unwrap();
+    let tool = scx_make::cone(&on, [mm(1.), mm(4.)], mm(3.), &mut cx.cx(&doc)).unwrap();
+    let op = scx_boolean::BooleanOp::Subtract;
+    let b = scx_boolean::boolean(&plate, &tool.body, op, &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let cone = face(&b, |s| matches!(s, Surface::Cone(_)));
+    let round = face(&b, |s| matches!(s, Surface::Cylinder(_)));
+    (b, cone, round)
+}
+
+/// PF14096. Of the net of the mouth, of the deleted round and of a plate's side beside it, no control point is
+/// scanned or copied before all of them are paid for, however many there are: a grant spent on the way
+/// there buys no such read, and each of the two passes waits for its own pay.
+#[test]
+fn a_mouths_net_is_paid_before_it_is_read() {
+    use super::chord::clear_by_pieces;
+    let doc = Document::default();
+    let (flat, cone, round) = mouth_in_a_corner(1.);
+    let side = flat.faces().find(|f| {
+        let over = f.bounding_box().unwrap();
+        over.min().x > 29.9
+    });
+    for face in [cone, round, side.unwrap().id()] {
+        for knots in [0, 20, 90] {
+            let mut body = scx_bodyq::nurbs_twin_of(&flat, &[face]).unwrap().body;
+            let Surface::Nurbs(net) = body.face(face).unwrap().surface() else {
+                panic!("a net");
+            };
+            let mut net = NurbsSurface::clone(net);
+            let over = net.domain();
+            for (axis, at) in [
+                (ParamAxis::U, over.x_interval()),
+                (ParamAxis::V, over.y_interval()),
+            ] {
+                for i in 0..knots {
+                    let t = at.min() + at.length() * (f64::from(i) + 0.234) / f64::from(knots);
+                    net = net.insert_knot(axis, t, 1).unwrap();
+                }
+            }
+            let poles = net.points().points().len() as u64;
+            let mut d = body.edit();
+            d.face_mut(face).unwrap().surface = Surface::Nurbs(Arc::new(net));
+            body = d.finish(&doc).unwrap().0;
+            let run = |limit: u64| {
+                let (mut budget, stop) = (Budget::new(limit), Stop::new());
+                let (out, read) = counted(|| {
+                    let res = doc.resolution();
+                    let of = (res, res.xsect().mm());
+                    let mut work = planning(&body, of, &mut budget, &stop, Distances::Automatic);
+                    clear_by_pieces(&mut work, &[cone], &[round], &BTreeMap::new())
+                });
+                (out, read, budget.used())
+            };
+            let (out, read, full) = run(u64::MAX);
+            assert!(out.unwrap().contains(&cone), "{knots}");
+            assert_eq!(read, 2 * poles, "{knots}");
+            let (out, read, _) = run(14);
+            assert!(out.unwrap_err().spent() && read == 0, "{knots}");
+            // the least grants the two passes start on
+            let least = |want: u64| {
+                let (mut lo, mut hi) = (0, full);
+                while hi - lo > 1 {
+                    let mid = u64::midpoint(lo, hi);
+                    *(if run(mid).1 >= want { &mut hi } else { &mut lo }) = mid;
+                }
+                hi
+            };
+            let (first, second) = (least(poles), least(2 * poles));
+            assert!(first > poles && second >= first + poles, "{first} {second}");
+        }
+    }
+}
+
+/// PF14096. The mouth as a spline turned about the hole's axis, its generator of 0, 20 or 90 knots more: the net
+/// it is turned into is paid for before it is made. The face's box passes the cut of the net the surface stores
+/// by a rounding, so one is built anew. The payment covers the stored one as well, and one over a box that
+/// passes the cut by a good part of a turn; no grant short of it starts the work.
+#[test]
+fn a_turned_mouth_is_paid_before_it_is_made_a_net() {
+    use super::chord::clear_by_pieces;
+    use scx_surface::{Procedural, Revolution};
+    let doc = Document::default();
+    let (flat, cone, round) = mouth_in_a_corner(1.);
+    let at = 20. + 6. / 2.0_f64.sqrt();
+    for knots in [0_u32, 20, 90] {
+        let mut body = scx_bodyq::nurbs_twin_of(&flat, &[cone]).unwrap().body;
+        let Surface::Nurbs(net) = body.face(cone).unwrap().surface() else {
+            panic!("a net");
+        };
+        let over = net.domain();
+        let along = over.y_interval();
+        let mut line = net.iso(ParamAxis::U, over.x_min()).unwrap();
+        for i in 0..knots {
+            let t = along.min() + along.length() * (f64::from(i) + 0.234) / f64::from(knots);
+            line = line.insert_knot(t, 1).unwrap();
+        }
+        let (line, from) = (Curve::Nurbs(Arc::new(line)), Point3::new(at, at, 8.));
+        let turned = Revolution::new(&line, along, from, Vec3::Z).unwrap();
+        let mut d = body.edit();
+        d.face_mut(cone).unwrap().surface = Surface::from(Procedural::new(turned).unwrap());
+        body = d.finish(&doc).unwrap().0;
+        let face = body.face(cone).unwrap();
+        let Surface::Procedural(p) = face.surface() else {
+            panic!("a turned spline");
+        };
+        let over = face.uv_cover().unwrap();
+        assert!(p.net_over(&over).is_none(), "{over:?}");
+        let over = crate::blend::one_turn(face.surface(), over);
+        let mut poles = p.net().points().points().len() as u64;
+        for by in [0., 0.3, -0.6] {
+            let (lo, hi) = (over.x_min() + by, over.x_max() + by);
+            let over = Extent2d::from_bounds(lo, over.y_min(), hi, over.y_max()).unwrap();
+            let over = crate::blend::one_turn(face.surface(), over);
+            let made = face.surface().to_nurbs(&over).unwrap();
+            poles = poles.max(made.points().points().len() as u64);
+        }
+        assert!(poles > 9 * (2 + u64::from(knots)), "{poles}");
+        let run = |limit: u64| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            counted(|| {
+                let res = doc.resolution();
+                let of = (res, res.xsect().mm());
+                let mut work = planning(&body, of, &mut budget, &stop, Distances::Automatic);
+                clear_by_pieces(&mut work, &[cone], &[round], &BTreeMap::new())
+            })
+        };
+        let (out, most) = run(u64::MAX);
+        assert!(out.unwrap().contains(&cone), "{knots}");
+        assert!(most >= poles, "{most} paid for {poles}");
+        for limit in [0, 14, 32, poles / 2, poles, most - 1, most] {
+            let (out, made) = run(limit);
+            assert!(out.unwrap_err().spent() && made == 0, "{knots}: {limit}");
+        }
+    }
 }

@@ -225,7 +225,7 @@ fn pay(work: u64, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
 
 /// Pays for the outline of a net's `face` and for its box before either is read; nothing for a face
 /// on any other surface, which no caller here reads them of.
-fn pay_region(
+pub(crate) fn pay_region(
     body: &Brep,
     face: FaceId,
     budget: &mut Budget,

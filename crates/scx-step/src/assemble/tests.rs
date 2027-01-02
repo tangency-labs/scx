@@ -484,3 +484,205 @@ fn a_wide_gap_is_paid_for_and_hears_the_stop() {
     let stopped = ask(4096, &mut budget, &stop).map_err(|e| e.kind());
     assert_eq!((stopped, budget.used()), (Err(ErrorKind::Cancelled), 0));
 }
+
+/// A spline of degree one through `points`, its knots `inner` between its two ends 0 and 1.
+fn bent(inner: &[f64], points: Vec<[f64; 3]>) -> Curve {
+    let knots = [&[0.0, 0.0], inner, &[1.0, 1.0]].concat();
+    let knots = KnotVector::new(1, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// The unit square but for its first side, `long`, which is cut by knots into `n` equal parts that
+/// take 5e-10 of the parameter together; run the other way round where `back`. It ends `open` above
+/// its start.
+fn square(n: u32, long: f64, open: f64, back: bool) -> Curve {
+    let part = |i: u32| f64::from(i) / f64::from(n);
+    let mut inner: Vec<_> = (1..=n).map(|i| 5e-10 * part(i)).collect();
+    inner.extend([0.3, 0.6]);
+    let mut points: Vec<_> = (0..=n).map(|i| [long * part(i), 0.0, 0.0]).collect();
+    points.extend([[1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, open, 0.0]]);
+    if back {
+        inner = inner.into_iter().rev().map(|t| 1.0 - t).collect();
+        points.reverse();
+    }
+    bent(&inner, points)
+}
+
+/// An assembly of a file stating `stated` mm, with nothing in it.
+fn nothing_yet(doc: &scx_brep::Document, stated: f64) -> Assembler<'_> {
+    let shell = super::ShellSpec {
+        entity: 1,
+        role: crate::ShellRole::Outer,
+        reversed: false,
+    };
+    Assembler::new(
+        doc,
+        crate::SolidOrSheet::Solid,
+        crate::Uncertainty::Stated(stated),
+        crate::ProvedTo::Source,
+        vec![shell],
+        None,
+    )
+}
+
+/// A closed edge on one vertex, where the first side of its curve has many knots within a rounding of
+/// the parameter: no knot but the next on each side is asked about, so four times the knots cost no
+/// more than four times as much. At the joint, a knot itself, no length is asked at all. Every length
+/// is paid for: a grant one short ends the edge.
+#[test]
+fn a_closed_edge_asks_only_the_knots_next_to_its_vertex() {
+    let doc = scx_brep::Document::default();
+    let go = Stop::new();
+    for n in [64, 256, 1024] {
+        for back in [false, true] {
+            let curve = square(n, 1.0, 0.0, back);
+            let beside = (f64::from(n / 2) + 0.25) / f64::from(n);
+            for (x, most) in [(0.0, 0), (beside, u64::from(n / 2) + 3)] {
+                let what = format!("{n}, {back}, {x}");
+                let p = scx_num::vector3d::Point3::new(x, 0.0, 0.0);
+                let add = |allowed: u64| {
+                    let mut asm = nothing_yet(&doc, ZONE);
+                    let start = asm.add_vertex(10, p).unwrap();
+                    let spec = super::EdgeSpec {
+                        entity: 12,
+                        curve_entity: 13,
+                        curve: curve.clone(),
+                        start,
+                        end: start,
+                        same_sense: true,
+                    };
+                    let mut budget = Budget::new(allowed);
+                    (asm.add_edge(spec, &mut budget, &go), budget.used())
+                };
+                let mut feet = Budget::new(u64::MAX);
+                for _ in 0..2 {
+                    Assembler::foot(&curve, p, 13, &mut feet, &go).unwrap();
+                }
+                let (got, used) = add(u64::MAX);
+                assert!(got.is_ok(), "{what}: {got:?}");
+                let lengths = used - feet.used();
+                assert!(lengths <= most, "{what}: {lengths}");
+                assert!(add(used).0.is_ok(), "{what}");
+                if most > 0 {
+                    assert!(lengths > u64::from(n / 2), "{what}: {lengths}");
+                    for allowed in [feet.used(), feet.used() + 2, used - 1] {
+                        let got = add(allowed).0;
+                        let spent = matches!(got, Err(super::BuildError::Exhausted(_)));
+                        assert!(spent, "{what}, {allowed}: {got:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The knot a vertex stands at is the one a look at every knot finds: the nearest that is proved only
+/// a rounding away and whose point is the vertex. On a knot, between two and off the curve, for parts
+/// shorter than the zone and longer, the curve run either way.
+#[test]
+fn the_knot_of_a_vertex_is_the_nearest_of_all() {
+    let doc = scx_brep::Document::default();
+    let mut asm = nothing_yet(&doc, ZONE);
+    let go = Stop::new();
+    let mut moved = 0;
+    for part in [2e-6, 9e-6, 1.5e-5, 3e-5] {
+        for back in [false, true] {
+            let curve = square(8, 8.0 * part, 0.0, back);
+            let Curve::Nurbs(n) = &curve else { panic!() };
+            for quarter in 0..=32_u32 {
+                let t = 5e-10 * f64::from(quarter) / 32.0;
+                let t0 = if back { 1.0 - t } else { t };
+                for off in [0.0, 0.9e-5, 2e-5] {
+                    let what = format!("{part}, {back}, {quarter}, {off}");
+                    let p = curve.point(t0) + scx_num::vector3d::Vec3::new(0.0, 0.0, off);
+                    let all = (n.knots().iter().copied())
+                        .filter(|k| (k - t0).abs() <= 1e-9)
+                        .filter(|&k| {
+                            k == t0 || {
+                                let run = Extent1d::new(k.min(t0), k.max(t0)).unwrap();
+                                curve.length_at_most(run, ZONE, 64) == Ok(Some(true))
+                            }
+                        })
+                        .filter(|&k| (curve.point(k) - p).length() <= asm.allowance())
+                        .min_by(|x, y| (x - t0).abs().total_cmp(&(y - t0).abs()));
+                    let mut budget = Budget::new(u64::MAX);
+                    let got = asm.knot_at(&curve, t0, p, &mut budget, &go).unwrap();
+                    assert_eq!(got.unwrap_or(t0), all.unwrap_or(t0), "{what}");
+                    assert!(budget.used() <= 2, "{what}: {budget:?}");
+                    moved += usize::from(got.is_some());
+                }
+            }
+        }
+    }
+    assert!(moved > 50, "{moved}");
+}
+
+/// Whether an edge runs over the gap of its curve, and whether it is short, are paid for by the piece,
+/// those the knots cut too: a grant one short and a stop end the question as themselves.
+#[test]
+fn a_length_over_many_knots_is_paid_for() {
+    use super::BuildError;
+    let doc = scx_brep::Document::default();
+    let mut asm = nothing_yet(&doc, 0.01);
+    let (go, stop) = (Stop::new(), Stop::new());
+    stop.set();
+    for n in [256, 1024] {
+        for back in [false, true] {
+            let curve = square(n, 5e-6, 0.005, back);
+            let feet = if back {
+                [1.0 - 5e-10, 0.0]
+            } else {
+                [1.0, 5e-10]
+            };
+            let ends = feet.map(|t| curve.point(t));
+            let what = format!("{n}, {back}");
+            let mut ask = |allowed: u64, stop: &Stop| {
+                let mut budget = Budget::new(allowed);
+                let got = asm.over_the_gap(&curve, feet, ends, &mut budget, stop);
+                (got, budget.used())
+            };
+            let (got, used) = ask(u64::MAX, &go);
+            assert!(matches!(got, Ok(true)), "{what}: {got:?}");
+            assert_eq!(used, u64::from(n), "{what}");
+            assert!(matches!(ask(used, &go).0, Ok(true)), "{what}");
+            let short = ask(used - 1, &go).0;
+            assert!(matches!(short, Err(BuildError::Exhausted(_))), "{what}");
+            let (ended, paid) = ask(u64::MAX, &stop);
+            assert!(matches!(ended, Err(BuildError::Cancelled)), "{what}");
+            assert_eq!(paid, 0, "{what}");
+
+            let run = if back { [feet[0], 1.0] } else { [0.0, feet[1]] };
+            let ends = run.map(|t| curve.point(t));
+            let ask = |allowed: u64| {
+                let mut budget = Budget::new(allowed);
+                let got = Assembler::length_at_most(&curve, ends, ZONE, 13, &mut budget, &go);
+                (got, budget.used())
+            };
+            let (got, used) = ask(u64::MAX);
+            assert_eq!(got, Some(true), "{what}");
+            assert!(used > u64::from(n / 2), "{what}: {used}");
+            assert_eq!(ask(used).0, Some(true), "{what}");
+            assert_eq!(ask(used - 1).0, None, "{what}");
+        }
+    }
+}
+
+/// The edge a recorded gap leaves no length is asked for its length at the caller's cost.
+#[test]
+fn a_collapse_within_the_accuracy_is_paid_for() {
+    use super::BuildError;
+    let doc = scx_brep::Document::default();
+    let (go, stop) = (Stop::new(), Stop::new());
+    stop.set();
+    let ask = |allowed: u64, stop: &Stop| {
+        let mut asm = one_edge(&doc, 0.01, crate::ProvedTo::Source, 4e-3);
+        let (id, _) = asm.edge_of(12).unwrap();
+        let got = asm.collapse_within_accuracy(&[(id, 5e-3)], &mut Budget::new(allowed), stop);
+        (got, asm.edge_of(12).is_none())
+    };
+    assert!(matches!(ask(1, &go), (Ok(()), true)));
+    let (short, gone) = ask(0, &go);
+    assert!(matches!(short, Err(BuildError::Exhausted(_))) && !gone);
+    let (ended, gone) = ask(1, &stop);
+    assert!(matches!(ended, Err(BuildError::Cancelled)) && !gone);
+}

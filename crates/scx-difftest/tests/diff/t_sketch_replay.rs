@@ -2293,7 +2293,6 @@ fn joint(j: [f64; 10], tie: bool) -> (Scene, usize, usize, usize, usize, usize) 
 
 /// The sketch-circle tests (SK10 slice 1, research 79 §41): circles and arcs with a radius,
 /// tangency, radius, equal and concentric.
-#[allow(clippy::too_many_lines)]
 fn round_cases(out: &mut Vec<Case>) {
     use Basis::{Pin, Truth};
     const F: &str = "coincident_tangent_tests.rs::";
@@ -4820,7 +4819,6 @@ fn variant(test: &str, first: bool, suffix: String) -> &'static str {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 fn detection_profile_cases(out: &mut Vec<ProfileCase>) {
     use std::f64::consts::{FRAC_PI_2, PI};
 

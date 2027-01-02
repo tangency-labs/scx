@@ -17,6 +17,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::line::distance_to_segment_2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::NurbsSurface;
@@ -94,7 +95,7 @@ impl Piece {
     /// both ends of one lying on one side of the other's line.
     fn clear_of(&self, s: &Segment, slack: f64) -> bool {
         let whole = self.whole;
-        if distance(whole.at, s.from, s.to) > s.reach + whole.radius + slack {
+        if distance_to_segment_2d(whole.at, s.from, s.to) > s.reach + whole.radius + slack {
             return true;
         }
         let [p, q] = self.ends;
@@ -105,10 +106,10 @@ impl Piece {
         if !(apart(p.at, q.at, s.from, s.to) || apart(s.from, s.to, p.at, q.at)) {
             return false;
         }
-        let nearest = distance(p.at, s.from, s.to)
-            .min(distance(q.at, s.from, s.to))
-            .min(distance(s.from, p.at, q.at))
-            .min(distance(s.to, p.at, q.at));
+        let nearest = distance_to_segment_2d(p.at, s.from, s.to)
+            .min(distance_to_segment_2d(q.at, s.from, s.to))
+            .min(distance_to_segment_2d(s.from, p.at, q.at))
+            .min(distance_to_segment_2d(s.to, p.at, q.at));
         nearest > s.reach + self.bow + p.radius.max(q.radius) + slack
     }
 }
@@ -392,19 +393,8 @@ fn dropped(plane: &Plane, p: [Ivl; 3]) -> Option<Disc> {
 /// How far the discs of `row` reach from the segment `from..to` at most.
 fn strip(row: &[Disc], from: Point2, to: Point2) -> f64 {
     row.iter()
-        .map(|d| distance(d.at, from, to) + d.radius)
+        .map(|d| distance_to_segment_2d(d.at, from, to) + d.radius)
         .fold(0.0, f64::max)
-}
-
-fn distance(p: Point2, from: Point2, to: Point2) -> f64 {
-    let (d, e) = (to - from, p - from);
-    let length = d.dot(d);
-    let t = if length > 0.0 {
-        (e.dot(d) / length).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    scx_num::fmath::hypot(e.x - t * d.x, e.y - t * d.y)
 }
 
 #[cfg(test)]

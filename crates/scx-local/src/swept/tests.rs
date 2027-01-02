@@ -88,11 +88,23 @@ fn a_space_its_walls_carry_past_a_web_is_made_to_the_plane_asked_for() {
         assert!(is_web(&most, zone), "{most:?}");
         let most = most.iter().fold(0.0_f64, |a, h| a.max(h.hi));
 
+        let none = BTreeSet::new();
+        let sides = Sides {
+            ends: &none,
+            level: &none,
+        };
         let mut made = |land: Option<&Landing>| {
             let since = cx.scratch.unreported();
-            let s = space(&body, floor, &to, land, &mut Budget::unlimited(), &mut cx)
-                .unwrap()
-                .unwrap();
+            let s = space(
+                &body,
+                floor,
+                &to,
+                (land, sides),
+                &mut Budget::unlimited(),
+                &mut cx,
+            )
+            .unwrap()
+            .unwrap();
             (s, cx.scratch.take_unreported(since))
         };
         let (plain, once) = made(None);
@@ -148,12 +160,12 @@ fn read(body: &Brep, at: &Plane, cx: &mut Cx<'_>) -> Vec<(EdgeId, bool, Vec<Owed
     edges
         .into_iter()
         .filter_map(|e| {
-            let mark = cx.scratch.owed_mark();
-            if !crosses(body, e, at, cx).unwrap() {
+            let (mark, budget) = (cx.scratch.owed_mark(), &mut Budget::unlimited());
+            if !crosses(body, e, at, budget, cx.stop).unwrap() {
                 assert!(cx.scratch.take_owed(mark).is_empty());
                 return None;
             }
-            let rail = is_rail(body, e, cx).unwrap();
+            let rail = is_rail(body, e, budget, cx).unwrap();
             let owed = cx.scratch.take_owed(mark).iter().map(|o| o.owed).collect();
             Some((e, rail, owed))
         })
@@ -272,7 +284,8 @@ fn an_edge_far_from_a_planes_origin_is_not_said_to_miss_it() {
         let [a, b] = [e.start().point(), e.end().point()];
         a.y == 0.0 && b.y == 0.0 && a.z == 0.0 && b.z == 0.0
     });
-    assert!(crosses(&body, short.unwrap().id(), &to, cx).unwrap());
+    let free = &mut Budget::unlimited();
+    assert!(crosses(&body, short.unwrap().id(), &to, free, cx.stop).unwrap());
 }
 
 /// Two blocks face each other across a gap. The first is told clear of the other's wall only where
@@ -955,4 +968,36 @@ fn an_edge_past_the_end_of_another_is_not_in_its_place() {
         let read = runs_as(way(&old), way(&new), &mut std::iter::empty(), tol, meter);
         assert_eq!(read, Ok(is), "{y} {z} {past}");
     }
+}
+
+/// A round knob on the wall of a block, its foot cut by the plane: the loop is an inner one, as the proof says the foot
+/// is a crease. The proof is paid for by the budget handed in, and where that is too short it ran out: the foot was
+/// taken for a rail, which drops the loop, and the work was not counted.
+#[test]
+fn a_foot_not_proved_for_want_of_work_is_no_rail() {
+    let doc = scx_brep::Document::default();
+    let mut own = PlainCx::new();
+    let cx = &mut own.cx(&doc);
+    let mm = Length::from_mm;
+    let wall = scx_make::block(&Frame::WORLD, [mm(40.0); 3], cx).unwrap();
+    let out = Frame::new(Point3::new(39.0, 20.0, 20.0), Vec3::X, Vec3::Y).unwrap();
+    let knob = scx_make::cylinder(&out, mm(5.0), mm(10.0), cx).unwrap();
+    let body = scx_boolean::boolean(&wall.body, &knob.body, BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let pierced = body.faces().find(|f| f.loops().count() == 2).unwrap().id();
+    let at = level(20.0);
+    let mut budget = Budget::unlimited();
+    let feet = inner_edges(&body, pierced, &at, &mut budget, cx).unwrap();
+    assert!(!feet.is_empty());
+    let work = budget.used();
+    assert!(work > 0);
+    for limit in 0..work {
+        let mut short = Budget::new(limit);
+        let e = inner_edges(&body, pierced, &at, &mut short, cx).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}");
+        assert!(short.used() > limit, "{limit}");
+    }
+    let enough = &mut Budget::new(work);
+    assert_eq!(inner_edges(&body, pierced, &at, enough, cx).unwrap(), feet);
 }

@@ -86,6 +86,11 @@ impl EdgePieces {
             .chain(core::iter::once(self.lead))
     }
 
+    /// How many edges they are, one at least.
+    pub(crate) const fn count(&self) -> usize {
+        1 + self.rest.len()
+    }
+
     /// The edges, first to last.
     pub fn iter(&self) -> impl Iterator<Item = EdgeId> + '_ {
         core::iter::once(self.lead).chain(self.rest.iter().copied())

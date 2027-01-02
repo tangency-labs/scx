@@ -5,18 +5,21 @@
 use super::{
     BlendAsk, BlendOptions, Blended, Brep, Cx, EdgeId, FaceId, InsertError, Length, Surface,
 };
-use crate::Size;
+use crate::{RimCorner, Size};
 use scx_brep::{EdgeShape, Origin, Origins};
 use scx_curve::Curve;
 use scx_surface::blend::Section;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) mod ball;
 mod local;
 
 struct Rim {
     cap: FaceId,
     faces: BTreeSet<FaceId>,
     small: Length,
+    /// Whether the material is outside its rounds.
+    hollow: bool,
     arcs: BTreeMap<EdgeId, Vec<EdgeId>>,
 }
 
@@ -38,7 +41,7 @@ fn one<T: Copy>(mut it: impl Iterator<Item = T>) -> Option<T> {
     it.next().is_none().then_some(x)
 }
 
-fn read(b: &Brep, ask: &BlendAsk) -> Option<(Vec<EdgeId>, Vec<Rim>)> {
+fn read(b: &Brep, ask: &BlendAsk, fits: Option<&ball::Fits>) -> Option<(Vec<EdgeId>, Vec<Rim>)> {
     let (Size::Radius(big), Section::Circle) = (&ask.size, ask.section) else {
         return None;
     };
@@ -81,9 +84,7 @@ fn read(b: &Brep, ask: &BlendAsk) -> Option<(Vec<EdgeId>, Vec<Rim>)> {
             let Surface::Cylinder(c) = b.face(g)?.surface() else {
                 continue;
             };
-            // the material is outside the round
-            let front = b.face(g)?.shell(scx_brep::FaceSide::Front).region();
-            hollow |= front.is_solid() == (c.sense() == scx_num::frame::Sense::Forward);
+            hollow |= bends_in(b, g, c)?;
             let r = c.radius();
             let planes = sides(b, g)?;
             let f = one(planes.into_iter().filter(|p| {
@@ -109,7 +110,11 @@ fn read(b: &Brep, ask: &BlendAsk) -> Option<(Vec<EdgeId>, Vec<Rim>)> {
                 scx_bodyq::convex_mid(b, line, 1e-6),
                 Ok(scx_bodyq::Convexity::Concave)
             );
-        if small.mm() >= big.mm() && !inside {
+        let stays = match fits {
+            None => small.mm() >= big.mm() && !inside,
+            Some(fits) => *fits.get(&arc)? == ball::Fit::Rolls,
+        };
+        if stays {
             retained.insert(cap);
             direct.push(arc);
             continue;
@@ -120,6 +125,7 @@ fn read(b: &Brep, ask: &BlendAsk) -> Option<(Vec<EdgeId>, Vec<Rim>)> {
                 cap,
                 faces: sides(b, cap)?,
                 small,
+                hollow,
                 arcs: BTreeMap::new(),
             }),
         };
@@ -295,21 +301,64 @@ fn preserve_turns(
     Some(())
 }
 
+/// Whether the material is outside the round `c`, the surface of the face `id`.
+fn bends_in(b: &Brep, id: FaceId, c: &scx_surface::Cylinder) -> Option<bool> {
+    let front = b.face(id)?.shell(scx_brep::FaceSide::Front).region();
+    Some(front.is_solid() == (c.sense() == scx_num::frame::Sense::Forward))
+}
+
+/// The blend of one ask whose corners go on over a rim's rounds, by the rule asked
+/// ([`BlendOptions::rim_corner`]); `None` where the ordinary construction has it.
 pub(super) fn over(
     b: &Brep,
     ask: &BlendAsk,
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    let Some((direct, mut rims)) = read(b, ask) else {
+    match opts.rim_corner {
+        RimCorner::AsBefore => rolled_after(b, ask, opts, None, cx),
+        RimCorner::Ball => ball::over(b, ask, opts, cx),
+    }
+}
+
+/// The upright first and the rim's round about it after, at every corner [`read`] gives: by the rule
+/// before the choice, or with `fits` where the ball does not fit.
+fn rolled_after(
+    b: &Brep,
+    ask: &BlendAsk,
+    opts: &BlendOptions,
+    fits: Option<&ball::Fits>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let Some((direct, mut rims)) = read(b, ask, fits) else {
         return Ok(None);
     };
     let mut budget = cx.budget();
-    let plan = local::plan(b, &direct, &mut rims, ask);
+    let rule = if fits.is_some() {
+        local::Read::Turned
+    } else {
+        local::Read::AsBefore
+    };
+    let mut payer = local::Payer {
+        budget: &mut budget,
+        stop: cx.stop,
+        halted: None,
+    };
+    let plan = local::plan(b, &direct, &mut rims, ask, rule, &mut payer);
+    let halted = payer.halted;
+    cx.scratch.note_charged(budget.used());
+    if let Some(halt) = halted {
+        return Err(halt.into());
+    }
     let partial = plan.is_some() && rims.len() == 1;
     let mut belt = BTreeSet::new();
     for rim in &rims {
         if !belt.is_disjoint(&rim.faces) || !recognise(b, rim, partial, cx, &mut budget)? {
+            if fits.is_some() {
+                // for the caller, who does not roll a ball that does not fit
+                cx.stop.check()?;
+                return Ok(None);
+            }
             // A declined proof still charged the caller. Give the
             // original request only what remains, counting the proof once.
             let spent = budget.used();

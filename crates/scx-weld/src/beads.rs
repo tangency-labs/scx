@@ -1222,6 +1222,7 @@ fn weld_groups(
                 raised: r.raised,
                 work,
                 closed: Vec::new(),
+                unread: Vec::new(),
             },
             None => Report::empty(work),
         };

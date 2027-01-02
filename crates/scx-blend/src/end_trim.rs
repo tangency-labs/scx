@@ -538,16 +538,9 @@ fn holds(
             .collect();
         pay(near.len() * near.len() / 4, budget, stop)?;
         let d = q - p;
-        let long = d.dot(d);
         // the distance from a chord has no peak between two points, so the ends of a stretch tell of
         // all of it: from each chord of `own`, between the points beside its own ends
-        let beside = |x: Point2| {
-            if long > 0.0 {
-                ((x - p).dot(d) / long).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        };
+        let beside = |x: Point2| scx_num::line::nearest_on_segment_2d(x, p, q).1;
         let mut stops: Vec<f64> = (near.iter())
             .flat_map(|(a, b)| [beside(*a), beside(*b)])
             .chain([0.0, 1.0])
@@ -1114,9 +1107,7 @@ fn across((a, b): (Point2, Point2), (p, q): (Point2, Point2)) -> bool {
 
 /// How far `x` is from a chord.
 fn off(x: Point2, (a, b): (Point2, Point2)) -> f64 {
-    let d = b - a;
-    let t = ((x - a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
-    (x - a - d * t).length()
+    scx_num::line::distance_to_segment_2d(x, a, b)
 }
 
 #[cfg(test)]

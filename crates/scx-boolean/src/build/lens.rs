@@ -58,7 +58,9 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_stitch::{Run, alongside};
-use scx_surface::{Aim, NEAR, Surface, curve_curve_gap, curve_surface_gap, point_curve_gap};
+use scx_surface::{
+    Aim, Bracket, GapError, NEAR, Surface, curve_curve_gap, curve_surface_gap, point_curve_gap,
+};
 
 use crate::contact::size_of;
 use crate::error::{BooleanError, BooleanRefusal};
@@ -2129,7 +2131,8 @@ fn walls_records(m: &Imprint, [f, across]: [FaceId; 2]) -> f64 {
 /// along its length (PF2894): a slot cut into the shank beside the crevice's end leaves a
 /// strip of the shank's wall narrower than the resolution between the two, which the full
 /// check reads as two edges of one face within coincidence (`EdgesOverlap`). Both ends
-/// first, then the whole edge, each by its certified gap. `None` where a gap is refused.
+/// first, then the whole edge, each by its certified gap ([`nearer_than`]). `None` where a gap
+/// is refused. What the budget or the stop ended here [`lenses`] tells.
 #[allow(clippy::too_many_arguments)]
 fn beside_fold(
     m: &Imprint,
@@ -2170,11 +2173,7 @@ fn beside_fold(
             let mut near = true;
             for v in ends {
                 let p = m.draft.vertex(v)?.point();
-                if point_curve_gap(p, s, s_over, aim, budget, stop)
-                    .ok()?
-                    .upper()
-                    >= zone
-                {
+                if !nearer_than(zone, point_curve_gap(p, s, s_over, aim, budget, stop))? {
                     near = false;
                     break;
                 }
@@ -2182,16 +2181,25 @@ fn beside_fold(
             // perf: one curve gap search per third-face edge of `across` whose two ends lie
             // within the zone of a fold of a crevice read this far.
             if near
-                && curve_curve_gap(&c, &over, s, s_over, aim, budget, stop)
-                    .ok()?
-                    .upper()
-                    < zone
+                && nearer_than(
+                    zone,
+                    curve_curve_gap(&c, &over, s, s_over, aim, budget, stop),
+                )?
             {
                 return Some(true);
             }
         }
     }
     Some(false)
+}
+
+/// Whether `gap` is proved under `zone`. One the search leaves open about the zone is not: what is
+/// exactly that far off stays. `None` for a gap that cannot be measured.
+fn nearer_than(zone: f64, gap: Result<Bracket, GapError>) -> Option<bool> {
+    match gap {
+        Ok(b) | Err(GapError::Undecided { reached: b, .. }) => Some(b.upper() < zone),
+        Err(_) => None,
+    }
 }
 
 /// The widest bound of face `g`'s uses of edge `e` (a use with no recorded bound lies
@@ -2394,6 +2402,44 @@ mod tests {
             assert_eq!(Some(&b), was.get(&e));
             assert!(a > b && a - b < 1e-14, "{b:e} -> {a:e}");
         }
+    }
+
+    /// A gap a hair under the zone is nearer than it, one a hair over is not, nor one the search leaves
+    /// open about it; a gap that cannot be measured is neither.
+    #[test]
+    fn a_gap_left_open_about_the_zone_is_not_nearer() {
+        let zone = 1e-5;
+        let flat = Extent1d::new(-5.0, 5.0).unwrap();
+        let line = |h: f64| {
+            let (o, along) = (Point3::new(0.0, 0.0, h), Vec3::X);
+            scx_curve::Curve::Line(scx_curve::Line::new(o, along).unwrap())
+        };
+        let aim = Aim::near(zone);
+        let ask = |a: &scx_curve::Curve, over: &Extent1d, b: &scx_curve::Curve| {
+            curve_curve_gap(
+                a,
+                over,
+                b,
+                &flat,
+                aim,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        for (share, near) in [(0.99, true), (1.01, false)] {
+            let gap = ask(&line(share * zone), &flat, &line(0.0));
+            assert_eq!(nearer_than(zone, gap), Some(near), "{share}");
+        }
+        let open = |lower: f64, upper: f64| {
+            let reached = Bracket::new(lower, upper).unwrap();
+            Err(GapError::Undecided {
+                reached,
+                why: scx_surface::Short::Precision,
+            })
+        };
+        assert_eq!(nearer_than(zone, open(0.9 * zone, 1.1 * zone)), Some(false));
+        assert_eq!(nearer_than(zone, open(0.0, 0.9 * zone)), Some(true));
+        assert_eq!(nearer_than(zone, Err(GapError::NotFinite)), None);
     }
 
     /// Whose the faces are is read once for all the lenses kept on balls, a unit per piece, and not once per

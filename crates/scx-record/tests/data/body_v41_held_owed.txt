@@ -1,0 +1,55 @@
+SCXB 41 0 1
+live 0 0 0 1
+live blend_hold_line
+plane 0 0 0 1 0 0 0 0 1 front line 0 1.5 1 0 plane 0 0 2 1 -0 0 0 1 0 front line 0 0 1 0 line 0 0 2 1 0 0 constant 3 circle
+false line 0 0 2 1 0 0 0 10 1.5625
+0 10 0.000001
+1
+4 0 0 10 10
+2
+6 0 0 0 1 1 1
+points
+0 1.5 0 0 -0.5833333333333326 0.0000000000000002220446049250313 0 0 2 10 1.5 0 10 -0.5833333333333326 0.0000000000000002220446049250313 10 0 2
+1 0.6000000000000001 1 1 0.6000000000000001 1
+1 0 0 0 1 0 0 0 1 0 0 0 false false false 0 0 1
+4
+0 forward pcurve line 0 0 1 0 0 10 true 0.000003 deferred blend_net
+1 forward pcurve line 10 0 0 1 0 1 false
+2 reversed pcurve line 0 1 1 0 0 10 false
+3 reversed pcurve line 0 0 0 1 0 1 false 4
+live curve nurbs
+1
+4 0 0 10 10
+points
+0 1.5 0 10 1.5 0
+1 1 0 10 0 1 true 0.000001 sampled rib_trace 1 0 forward
+live curve nurbs
+2
+6 0 0 0 1 1 1
+points
+10 1.5 0 10 -0.5833333333333326 0.0000000000000002220446049250313 10 0 2
+1 0.6000000000000001 1 0 1 1 2 true 0.000001 decided meetings_seeded 1 0 forward
+live curve nurbs
+1
+4 0 0 10 10
+points
+0 0 2 10 0 2
+1 1 0 10 3 2 true 0.000001 several 3 decided side_cut_two_point sampled trace_on_found_curve deferred blend_net 1 0 reversed
+live curve nurbs
+2
+6 0 0 0 1 1 1
+points
+0 1.5 0 0 -0.5833333333333326 0.0000000000000002220446049250313 0 0 2
+1 0.6000000000000001 1 0 1 0 3 false 1 0 reversed 4
+live 0 1.5 0 true 0.000002 sampled trace_on_found_curve
+live 10 1.5 0 false
+live 10 0 2 false
+live 0 0 2 false
+1
+opened 3 0.00004 true film_local
+2
+sampled lens_bound
+decided rim_sides_seeded
+true
+0
+0

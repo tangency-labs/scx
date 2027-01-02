@@ -335,8 +335,10 @@ fn a_rim_chamfer_led_past_both_joints_reads_back_with_both_leads() {
 #[test]
 fn a_rim_chamfer_of_version_23_that_lost_a_lead_is_refused() {
     use crate::toilet_rim_chamfer::held_nets;
+    use scx_num::cert::{Basis, Recorded};
     use scx_record::{ReadCause, Record, Sink, TextWriter, WriteError, Writer};
     use scx_surface::blend::{RolledOff, Side};
+    use std::sync::Arc;
     fn put_unsided<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
         lead.surface.put(w)?;
         lead.seam.put(w)?;
@@ -354,6 +356,29 @@ fn a_rim_chamfer_of_version_23_that_lost_a_lead_is_refused() {
         }
         Ok(())
     }
+    /// `b` with its records' figures as measured. A proof owed is written wider since format 42 than
+    /// version 23 wrote it, and this test is of the leads.
+    fn without_debts(b: &Brep) -> Brep {
+        let measured = |r: &mut Option<Arc<Recorded>>| {
+            if let Some(r) = r.as_mut().filter(|r| r.basis.owes().is_some()) {
+                Arc::make_mut(r).basis = Basis::Measured;
+            }
+        };
+        let mut d = b.edit();
+        for e in b.edges().map(scx_brep::Edge::id) {
+            measured(&mut d.edge_mut(e).unwrap().accuracy);
+        }
+        for v in b.vertices().map(scx_brep::Vertex::id) {
+            measured(&mut d.vertex_mut(v).unwrap().accuracy);
+        }
+        for f in b.faces().map(scx_brep::Face::id) {
+            let loops = &mut d.face_mut(f).unwrap().loops;
+            for u in loops.iter_mut().flat_map(|l| &mut l.uses) {
+                measured(&mut u.bound);
+            }
+        }
+        d.finish(&Document::default()).unwrap().0
+    }
     fn bin<T: Record>(v: &T) -> Vec<u8> {
         let mut w = Writer::new();
         v.put(&mut w).unwrap();
@@ -365,7 +390,7 @@ fn a_rim_chamfer_of_version_23_that_lost_a_lead_is_refused() {
         // the words alone, without the new line that ends a record
         w.finish().trim_end().to_owned()
     }
-    let made = built_at(12.0, 4.0, 22_827.407_640);
+    let made = without_debts(&built_at(12.0, 4.0, 22_827.407_640));
     let mut bytes = scx_record::encode(&made).unwrap();
     let mut words = scx_record::write_text(&made).unwrap();
     let mut lost = 0;

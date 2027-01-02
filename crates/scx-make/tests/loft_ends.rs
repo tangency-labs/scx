@@ -796,3 +796,41 @@ fn a_circle_arc_held_as_a_conic_is_drafted_as_the_arc() {
         );
     }
 }
+
+/// From a circle of 20 square up to one of 30, 40 above it: the wall is a parabola, whose middle
+/// row stands `weight` times half the mean slant distance over the first circle (the pin's
+/// #42708): the circle's own points and the corners of its net count alike. Once that is over the
+/// second circle the wall would come down on it from above.
+#[test]
+fn a_heavy_square_start_is_refused_before_its_wall_passes_the_end() {
+    let slant = f64::midpoint(1700.0_f64.sqrt(), 1800.0_f64.sqrt());
+    let made = |weight: f64| {
+        loft(
+            &[
+                Section::new(level(0.0), circle(20.0)),
+                Section::new(level(40.0), circle(30.0)),
+            ],
+            &Loft::new(LoftRules::for_new_loft())
+                .with_ends(LoftEnd::Square { weight, order: 1 }, LoftEnd::Free),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+    };
+    for weight in [0.3, 1.0, 1.8] {
+        let body = made(weight).unwrap().body;
+        let want = core::f64::consts::PI * (76000.0 / 3.0 - 80.0 * weight * slant);
+        let got = scx_mass::volume(
+            &body,
+            scx_mass::RelAccuracy::new(1e-12).unwrap(),
+            &mut scx_brep::op::Scratch::new(),
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!((got - want).abs() < 1e-3, "{weight}: {got} for {want}");
+    }
+    assert!(1.95 * slant > 80.0);
+    for weight in [1.95, 2.2, 2.9] {
+        assert!(made(weight).is_err(), "{weight}");
+    }
+}

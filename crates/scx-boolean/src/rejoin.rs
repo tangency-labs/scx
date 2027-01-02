@@ -344,7 +344,7 @@ fn settle_necks(
 }
 
 /// The whole's entities each survivor of a part's merges (a face or an edge) took in.
-type Took = BTreeMap<Entity, Vec<Entity>>;
+pub(crate) type Took = BTreeMap<Entity, Vec<Entity>>;
 
 /// The merges of one kind of `c`: each survivor with what it took in.
 fn took<I: Tracked + Into<Entity>>(
@@ -428,7 +428,7 @@ fn split(
 /// A survivor of the part's own merges ([`Took`]) stands for what it took in too, so every
 /// face a part's merge absorbed is named in the result, for either operand
 /// (crevice-review-3 FIX 3).
-fn own(mut c: Changes, k: Operand, took: &Took, as_own: bool) -> Changes {
+pub(crate) fn own(mut c: Changes, k: Operand, took: &Took, as_own: bool) -> Changes {
     fn kind<I: Tracked>(
         e: &mut EntityChanges<I>,
         k: Operand,
@@ -474,7 +474,7 @@ const AS_OWN: Operand = Operand::from_raw(u32::MAX);
 
 /// `c`, composed over every step, with [`AS_OWN`]'s entities read as the edited body's own,
 /// and its splits found again from those origins ([`Changes::then`] with no next edit).
-fn settled(mut c: Changes, body: &Brep) -> Changes {
+pub(crate) fn settled(mut c: Changes, body: &Brep) -> Changes {
     fn read(o: Origin) -> Origin {
         match o {
             Origin::Operand(k, y) if k == AS_OWN => Origin::of(y).unwrap_or(Origin::Free),

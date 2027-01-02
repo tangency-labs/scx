@@ -858,6 +858,8 @@ fn faces(
 fn half_space(side: &Side, cx: &Cx<'_>, budget: &mut Budget) -> Result<Space, BuildError> {
     let mut rec = Recognize {
         accuracy: Accuracy::ZERO,
+        kind: crate::geom::KIND,
+        rims: Vec::new(),
         hull: None,
         budget,
         stop: cx.stop,

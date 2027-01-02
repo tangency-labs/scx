@@ -134,6 +134,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{acos, atan2, cos, hypot, sin};
 use scx_num::interval::round_up;
+use scx_num::line::distance_to_segment_2d;
 use scx_num::polygon::convex_hull;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -790,22 +791,14 @@ impl FaceGeom<'_> {
         let turn = core::f64::consts::TAU;
         let half = core::f64::consts::PI;
         let near_t0 = |t: f64| t0 + (t - t0 + half).rem_euclid(turn) - half;
-        let (mut u0, mut u1, mut z0, mut z1) = (
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        );
-        for &(a, b, h) in &corners {
-            let u = r * near_t0(atan2(b, a));
-            u0 = u0.min(u);
-            u1 = u1.max(u);
-            z0 = z0.min(h);
-            z1 = z1.max(h);
-        }
+        let unrolled = corners
+            .iter()
+            .map(|&(a, b, h)| Point2::new(r * near_t0(atan2(b, a)), h));
+        let seen = Extent2d::hull(unrolled)?;
         // Grown past the rounding of the angles, and so that a flat box has an inside.
-        let grow = 1e-12 * (r * turn + (z1 - z0).abs() + z0.abs().max(z1.abs()));
-        let (u0, u1, z0, z1) = (u0 - grow, u1 + grow, z0 - grow, z1 + grow);
+        let grow = 1e-12 * (r * turn + seen.y_length() + seen.y_interval().max_dimension());
+        let seen = seen.expanded(grow)?;
+        let (u0, u1, z0, z1) = (seen.x_min(), seen.x_max(), seen.y_min(), seen.y_max());
         let shadow = [
             Point2::new(u0, z0),
             Point2::new(u1, z0),
@@ -2014,20 +2007,10 @@ fn spill(
 /// The distance from `p` to the hull of `points` (zero inside).
 pub(crate) fn distance_to_hull(p: Point2, points: &[Point2]) -> f64 {
     let corners = convex_hull(points.iter().copied(), |p| p);
-    let seg = |a: Point2, b: Point2| {
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let l2 = dx * dx + dy * dy;
-        let t = if l2 > 0.0 {
-            (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        hypot(p.x - a.x - t * dx, p.y - a.y - t * dy)
-    };
     match corners.as_slice() {
         [] => f64::INFINITY,
         [a] => hypot(p.x - a.x, p.y - a.y),
-        [a, b] => seg(*a, *b),
+        [a, b] => distance_to_segment_2d(p, *a, *b),
         _ => {
             if Sides::new(&corners).is_some_and(|s| s.inside(p) >= 0.0) {
                 return 0.0;
@@ -2035,7 +2018,7 @@ pub(crate) fn distance_to_hull(p: Point2, points: &[Point2]) -> f64 {
             corners
                 .iter()
                 .zip(corners.iter().cycle().skip(1))
-                .map(|(&a, &b)| seg(a, b))
+                .map(|(&a, &b)| distance_to_segment_2d(p, a, b))
                 .fold(f64::INFINITY, f64::min)
         }
     }

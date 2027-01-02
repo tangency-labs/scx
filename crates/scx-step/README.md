@@ -93,6 +93,9 @@ them.
   `SIMPLE_DATUM_REFERENCE_MODIFIER(.X.)`.
 - What no reader takes: named in the report, and given on request as records that a caller can keep,
   each group of them tied to the parts, faces and PMI it is about.
+- The accuracy a file states may close gaps. It takes no side out of a polygon: a `POLY_LOOP` side
+  from the resolution (1e-5 mm) up is an edge, and the two ends of a thinner one are one corner in
+  every face, with `Note::EdgeCollapsed`. A face with no area left goes with `Note::SliverDropped`.
 - Optional steps on import: closing gaps, healing, and building a refused solid as surfaces. A
   face that cannot be read then costs itself alone: the others come in as a sheet, and
   `Built::surfaces` lists each one left out with its cause.
@@ -185,12 +188,17 @@ are the same.
 0.8.0 refused some bodies that are read now, and gave them as a sheet of some of their
 faces where the caller asked for that: one with a wide gap, with a cone placed from past
 its apex, with a `FACE` of polygons beside other faces, with a face on a scaled
-`SURFACE_REPLICA`, with an edge over the gap of a rim that is not quite closed, or with a
-wall of no width along a closed spline. A void outside its solid was kept: the numbers of its
+`SURFACE_REPLICA`, with an edge over the gap of a rim that is not quite closed, with a
+`POLY_LOOP` side no longer than the accuracy the file states, or with a wall of no width along
+a closed spline. A void outside its solid was kept: the numbers of its
 faces name none now. A surface model whose closed shells touch was one body. To find which
 faces the sheet had, such a body or model is built again by the reader's rules of 0.8.0,
-and so is each body that is surfaces now. That is under this rule only: up to two more builds, each with the
-work allowed for one, as the search for the faces has. The body you get is the same as
+and so is each body that is surfaces now. So is a body with a face whose surface 0.8.0 read
+as another kind, or whose small rim it took for a point, within the accuracy the file states:
+another face of it may have been gone for that. The surface is read twice to see it. That is
+under this rule only: the second reading of all surfaces has once the work allowed for one
+build, and so has each of up to two more builds and the search for the faces. All of it is in
+the work counted for the body. The body you get is the same as
 without it. The rules are the reader's: what a change in the kernel below does to a face
 is not seen.
 

@@ -326,7 +326,7 @@ impl Assembler<'_> {
             }
             let far = match &surface {
                 Surface::Sphere(sphere) => self
-                    .half_meridian(path, sphere, work)
+                    .half_meridian(path, sphere, work)?
                     .map(|radial| sphere.frame().origin() + radial * sphere.radius().mm()),
                 _ => self
                     .revolution_meridian(path, &surface)
@@ -428,9 +428,7 @@ impl Assembler<'_> {
         for (li, path) in &slits {
             // The net is read for the column at each slit.
             work.charge(net)?;
-            let on_column = self.column_of(path, &surface, &n, work).is_some();
-            // A search that was ended says nothing of the slit.
-            work.charge(0)?;
+            let on_column = self.column_of(path, &surface, &n, work)?.is_some();
             if on_column && self.keeps_clear(&rims, path, work)? {
                 seam = Some(*li);
                 break;

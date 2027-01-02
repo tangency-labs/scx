@@ -57,7 +57,9 @@
 //! the one meeting ([`crosses`]): the signed offset of one rail across the other, in the
 //! support, at each sample near it, and at the least offset between samples. Rails that touch
 //! keep one sign, to the reach that makes two points one vertex; rails that cross lie further
-//! than it on both sides. Each is judged across the other: a rail that ends just past the
+//! than it on both sides. A rail that ends on the other, or past it by less than the
+//! resolution along itself, has the other on both its sides there and does not cross it ([`ends_at`], row
+//! `PF14103`). Each is judged across the other: a rail that ends just past the
 //! other shows it at its own end, where the other's nearest samples may lie either side of the
 //! place and have no foot between. The sign is only compared with itself, so neither rail's kept side
 //! is asked. Rails that never come within the reach share no vertex, and the room check
@@ -248,7 +250,8 @@ impl<'a> Sampled<'a> {
 /// `join` (at least `reach`) is the distance within which two rails touch rather than cross
 /// ([`judge`]): the pin's (`split_touching_rails` takes `curve_contacts` within the solvers'
 /// largest tolerance, row `PF4327`), so rails whose bands overlap by less than it are no
-/// crossing. Where they overlap by less than `reach` they meet once, between their two
+/// crossing. `past` is how far a rail may end past another and still only stand on it, the
+/// resolution ([`ends_at`], row `PF14103`). Where they overlap by less than `reach` they meet once, between their two
 /// crossings; by more, they meet at both, and run together between ([`lens`], row `PF4355`).
 /// `past_ends` says whether a crossing lies past free ends of both blends' edges (the pin's
 /// band check, `FilletSession::bands_crossing_past_ends`, #22798): such a crossing is noted
@@ -264,7 +267,7 @@ pub(crate) fn meetings<'s>(
     surface: impl Fn(FaceId) -> Option<&'s Surface>,
     past_ends: impl Fn(&Cross) -> bool,
     reach: f64,
-    join: f64,
+    (join, past): (f64, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Met, TouchError> {
@@ -352,7 +355,7 @@ pub(crate) fn meetings<'s>(
             x.insert(homing);
         }
         let on = on.zip(homings.get(&face));
-        match judge(a, b, on, join) {
+        match judge(a, b, on, (join, past)) {
             Ok(Some(met)) => {
                 let pair = match on {
                     Some(on) => lens(a, b, &met, on, reach, budget, stop)?,
@@ -529,7 +532,9 @@ pub(crate) fn band_clear(
 /// finds inside has its nearest point `r` of the kept part strictly inside it, so
 /// `p - r = d m + h n` square to `u`, `d = (p - a)·m`, `h = (p - a)·n`, and `p`'s own
 /// parameter `(p - a)·u / u·u` lies in `(s0, s1)`: the band is the strip of its stations, as
-/// the strip a blend of a straight edge takes off a plane is.
+/// the strip a blend of a straight edge takes off a plane is. The test also drops a point whose
+/// `r` is within `tol` of an end, so the strip is read `tol` short at each: a rail along the
+/// strip's very end is clear (row `PF14103`).
 /// Beside the edge `|p - e| < |e - r|` for `e` the run's point
 /// nearest `r`, so `|d| <= |p - r| < 2 |e - r| <= 2 W`, `W` the run's reach from the kept
 /// part (each line of the run bounds it from the kept ends: the distance to a segment is
@@ -626,10 +631,16 @@ pub(crate) fn straight_band_clear(
     });
     let reach = (Ivl::from(2.0) * Ivl::from(beside)).hi.max(past);
     let behind = (toward > 0.0).then(|| Ivl::from(off_plane) / Ivl::from(toward));
+    // the test drops a point whose nearest point of the kept part is within `tol` of its end
+    let at_end = Ivl::from(tol) / uu.sqrt();
+    let (from_end, to_end) = (
+        Ivl::from(kept.min()) + at_end,
+        Ivl::from(kept.max()) - at_end,
+    );
     let clear = |x: Point3<Ivl>| {
         let from = x - a;
         let s = from.dot(u) / uu;
-        if s.hi <= kept.min() || s.lo >= kept.max() {
+        if s.hi <= from_end.lo || s.lo >= to_end.hi {
             return true;
         }
         let (dm, dn) = across(x);
@@ -867,16 +878,7 @@ pub(crate) fn band_width_bound(band: &FaceRail, run: &[RunEdge<'_>]) -> Option<f
         }
     }
     // a point's distance to a segment is convex, so over a box it is greatest at a corner
-    let to_segment = |q: Point3, [a, b]: [Point3; 2]| {
-        let ab = b - a;
-        let len2 = ab.dot(ab);
-        let s = if len2 > 0.0 {
-            ((q - a).dot(ab) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (q - (a + ab * s)).length()
-    };
+    let to_segment = |q: Point3, [a, b]: [Point3; 2]| scx_num::line::distance_to_segment(q, a, b);
     let over = band.over();
     let cuts: Vec<f64> = steps(over).collect();
     let mut wide = 0.0_f64;
@@ -1480,14 +1482,7 @@ fn misses_line(l: [Point3; 2], s: [Point3; 2], reach: f64) -> bool {
     if p.length() <= reach && q.length() <= reach {
         return true;
     }
-    let e = q - p;
-    let ee = e.dot(e);
-    let t = if ee > 0.0 {
-        (-p.dot(e) / ee).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p + e * t).length() > reach
+    scx_num::line::distance_to_segment(Point3::ORIGIN, p.to_point(), q.to_point()) > reach
 }
 
 /// How much less than `TAU` the interval of a whole turn may measure: the last digits of its two
@@ -1567,7 +1562,7 @@ fn judge(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
     on: Option<(&Surface, &Homing)>,
-    reach: f64,
+    (reach, past): (f64, f64),
 ) -> Result<Option<Meeting>, Point3> {
     if let Some((Surface::Plane(plane), _)) = on
         && let Some(p) = whole_crossing(a, b, plane, reach)
@@ -1578,8 +1573,8 @@ fn judge(
     let (met, judged) = meet(a, b, &near, reach);
     if judged
         && let Some(on) = on
-        && let Some(p) =
-            crosses(a, b, &near, on, reach).or_else(|| crosses(b, a, &Near::of(b, a), on, reach))
+        && let Some(p) = crosses(a, b, &near, on, (reach, past))
+            .or_else(|| crosses(b, a, &Near::of(b, a), on, (reach, past)))
     {
         return Err(p);
     }
@@ -1691,6 +1686,32 @@ fn offset(
     (long > 0.0).then(|| (p - jet.point).dot(across) / long)
 }
 
+/// Whether rail `rail`, near its parameter `from` at `p`, ends there: one of its ends lies less
+/// than `past` from `p` and so does the rail between. It then stands on another rail through `p`
+/// without crossing it (row `PF14103`: a slot's mouth rounded by the upright's own radius, where
+/// one rail stops square on the other). An end `past` itself away is past the other rail: what
+/// is as wide as the resolution is there, and the two edges would not be made one.
+fn ends_at(rail: &Sampled<'_>, from: f64, p: Point3, past: f64) -> bool {
+    /// Points of the rail read between its end and its point nearest `p`.
+    const BETWEEN: u32 = 8;
+    /// The part of `past` left for the rounding of the points: a double holds them to well under that up
+    /// to coordinates of a kilometre.
+    const ROUNDING: f64 = 1e-4;
+    let past = past * (1.0 - ROUNDING);
+    let near = |t: f64| (rail.curve.point(t) - p).length();
+    [rail.over.min(), rail.over.max()].into_iter().any(|end| {
+        // the stretch from the end to the rail's point nearest `p`, found in `from`'s bracket
+        let step = rail.over.length() / ((SAMPLES - 1) as f64);
+        let lo = (from - step).max(rail.over.min());
+        let hi = (from + step).min(rail.over.max());
+        if near(end) >= past || !(lo..=hi).contains(&end) {
+            return false;
+        }
+        let (foot, _) = golden(lo, hi, STEPS, near);
+        (0..=BETWEEN).all(|k| near(end + (foot - end) * (f64::from(k) / f64::from(BETWEEN))) < past)
+    })
+}
+
 /// Where rails `a` and `b` cross on their support `on`: `a` lies further than `reach` from
 /// `b` on both its sides, and passes over it between. Every stretch of `a` near `b` is
 /// judged, at its samples and at its least offset between them.
@@ -1699,7 +1720,7 @@ fn crosses(
     b: &Sampled<'_>,
     near: &Near,
     on: (&Surface, &Homing),
-    reach: f64,
+    (reach, past): (f64, f64),
 ) -> Option<Point3> {
     /// Golden-section steps for a least offset: the bracket closes to 1e-5 of a sample, and
     /// the offset, level there, to 1e-10 of its change over one.
@@ -1754,8 +1775,11 @@ fn crosses(
                 hi = (mid, s);
             }
         }
-        // a foot that jumps from one stretch of `b` to another is no crossing
-        (lo.1.abs().min(hi.1.abs()) <= reach).then(|| a.curve.point(lo.0))
+        // a foot that jumps from one stretch of `b` to another is no crossing, nor is a `b`
+        // that ends there (row PF14103)
+        (lo.1.abs().min(hi.1.abs()) <= reach)
+            .then(|| a.curve.point(lo.0))
+            .filter(|&p| closed || !ends_at(b, param(b.over, l), p, past))
     };
     for stretch in samples.split(Option::is_none) {
         let s: Vec<(f64, usize, f64)> = stretch.iter().flatten().copied().collect();
@@ -2228,14 +2252,45 @@ mod tests {
     fn both(a: &FaceRail, b: &FaceRail) -> Result<Option<Meeting>, Point3> {
         let plane = Surface::Plane(Plane::new(Frame::WORLD));
         let (s, t) = (Sampled::of([0; 3], a), Sampled::of([1, 0, 0], b));
-        let one = judge(&s, &t, Some((&plane, &Homing::read(&plane))), REACH);
-        let two = judge(&t, &s, Some((&plane, &Homing::read(&plane))), REACH);
+        let one = judge(
+            &s,
+            &t,
+            Some((&plane, &Homing::read(&plane))),
+            (REACH, REACH),
+        );
+        let two = judge(
+            &t,
+            &s,
+            Some((&plane, &Homing::read(&plane))),
+            (REACH, REACH),
+        );
         assert_eq!(one.is_err(), two.is_err(), "{one:?} {two:?}");
         one
     }
 
     /// The two rails on the flat of #649, in either order. The last seam pair
     /// puts the start of each rail at the same crossing.
+    #[test]
+    fn a_rail_that_ends_on_another_does_not_cross_it() {
+        let on = line(p(0.0, -20.0), p(0.0, 20.0));
+        for past in [-0.9 * REACH, 0.0, 0.9 * REACH] {
+            for (from, to) in [(-20.0, past), (past, -20.0)] {
+                let met = both(&line(p(from, 3.0), p(to, 3.0)), &on).unwrap().unwrap();
+                assert!((met.point - p(0.0, 3.0)).length() <= REACH, "{met:?}");
+                assert_eq!([met.a.end, met.b.end].iter().flatten().count(), 1);
+            }
+            // leaning on it, where the way past it is measured along the rail, and round
+            let lean = line(p(-20.0, -15.0), p(0.7 * past, 3.0));
+            assert!(both(&lean, &on).is_ok(), "{past}");
+            let round = arc(-10.0 + past, -1.0, 0.0);
+            assert!(both(&round, &line(p(-8.0, 0.0), p(8.0, 0.0))).is_ok());
+        }
+        for past in [3.0 * REACH, 0.01, 1.0] {
+            let over = line(p(-20.0, 3.0), p(past, 3.0));
+            assert!(both(&over, &on).is_err(), "{past}");
+        }
+    }
+
     #[test]
     fn a_crossing_of_whole_circles_is_not_a_meeting_of_two_ends() {
         use core::f64::consts::{PI, TAU};
@@ -2366,9 +2421,14 @@ mod tests {
             (net(&round), net(&wall)),
         ] {
             let (s, t) = (Sampled::of([0; 3], &a), Sampled::of([1, 0, 0], &b));
-            let met = judge(&s, &t, Some((&plane, &Homing::read(&plane))), REACH)
-                .unwrap()
-                .unwrap();
+            let met = judge(
+                &s,
+                &t,
+                Some((&plane, &Homing::read(&plane))),
+                (REACH, REACH),
+            )
+            .unwrap()
+            .unwrap();
             let mut budget = scx_num::budget::Budget::unlimited();
             let pair = lens(
                 &s,

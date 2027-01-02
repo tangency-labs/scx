@@ -43,11 +43,13 @@
 //! other's part of the corner, which the mitre alone leaves open. So there, too, the sides are made without
 //! the strip. With no wall inside the bend no square end is in the corner, and nothing is left out.
 //!
+//! **A ring.** Where the two walls of a bend hang together another way (a ring of walls with one such bend),
+//! they are one side, whose two ends would run into each other at the bend. It is made without the strips too.
+//!
 //! **Once.** All the uneven bends are taken apart at once, and a part is thickened by a route that does
 //! not come back here ([`UnevenBends::Refused`]).
 //!
-//! **Not built**, with the refusal of a corner ([`SheetWhy::Corner`]) at the bend's end: two sides of a bend
-//! that hang together another way (a ring of walls with one such bend), a wall that ends
+//! **Not built**, with the refusal of a corner ([`SheetWhy::Corner`]) at the bend's end: a wall that ends
 //! or has a hole nearer the edge than the bend's solid needs, a rim that turns away on a curve that is not
 //! square to the edge; a bend with a curved face, where strips are needed; where the sides are made
 //! without one, also a rim that turns away at a slant; more than the two rims at the bend's end, and
@@ -161,7 +163,7 @@ pub(crate) fn thickened(
     nested: &mut u64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Thickened>, OffsetError> {
-    let sides = sides(body, &bends, budget, cx.stop)?;
+    let (sides, rings) = sides(body, &bends, budget, cx.stop)?;
     let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
     // a place is on one side of the whole sheet
     let how = side_of(body, &faces, how, budget, cx.stop)?;
@@ -186,11 +188,13 @@ pub(crate) fn thickened(
         let cosine = bend.cot / (1.0 + bend.cot * bend.cot).sqrt();
         let through = within * cosine - behind;
         let through = !alike && through >= if bend.square { 0.0 } else { zone };
-        let whole = alike && !slanted && !bends_on(body, &bend, budget, cx.stop)?;
+        // the two walls of a bend that hang together another way would end in each other
+        let ring = rings.contains(&bend.edge);
+        let whole = alike && !slanted && !ring && !bends_on(body, &bend, budget, cx.stop)?;
         let strips = if whole {
             None
         } else {
-            let without = slanted || through;
+            let without = slanted || through || ring;
             Some(Strips::of(body, &bend, reach, without).ok_or_else(|| corner(&bend))?)
         };
         let least = (strips.as_ref()).map_or_else(|| square_ends(&bend, reach), |s| s.least);
@@ -775,14 +779,14 @@ fn off_edge(e: Edge<'_>, v: Vertex<'_>, face: FaceId) -> Option<(Vec3, Vec3)> {
     Some((n, n.cross(t) * u.sense().sign()))
 }
 
-/// What the sheet is with its uneven `bends` apart, by the lowest face; the refusal of one whose two
-/// faces are still in one part.
+/// What the sheet is with its uneven `bends` apart, by the lowest face, and the edges of those whose two faces
+/// are still in one part: a ring of walls with one such bend.
 fn sides(
     body: &Brep,
     bends: &[Uneven],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Part>, OffsetError> {
+) -> Result<(Vec<Part>, BTreeSet<EdgeId>), OffsetError> {
     pay(body.face_slots() + body.edge_slots(), budget, stop)?;
     let apart: BTreeSet<EdgeId> = bends.iter().map(|b| b.edge).collect();
     let mut of: Vec<usize> = (0..body.face_slots()).collect();
@@ -796,16 +800,16 @@ fn sides(
         }
     }
     let mut one = |f: FaceId| union_find::root(&mut of, f.index());
-    if let Some(ring) = bends.iter().find(|b| one(b.faces[0]) == one(b.faces[1])) {
-        return Err(corner(ring));
-    }
+    pay(bends.len(), budget, stop)?;
+    let rings = bends.iter().filter(|b| one(b.faces[0]) == one(b.faces[1]));
+    let rings: BTreeSet<EdgeId> = rings.map(|b| b.edge).collect();
     let mut parts: BTreeMap<usize, Part> = BTreeMap::new();
     for f in body.faces() {
         parts.entry(one(f.id())).or_default().faces.insert(f.id());
     }
     let mut parts: Vec<Part> = parts.into_values().collect();
     parts.sort_by_key(|p| p.faces.first().copied());
-    Ok(parts)
+    Ok((parts, rings))
 }
 
 #[cfg(test)]

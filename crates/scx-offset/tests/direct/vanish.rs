@@ -2068,49 +2068,37 @@ fn a_lid_edge_whose_corner_a_flip_takes_does_not_pass_its_end() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
-    let outline = [
-        [11.06532616860628, 3.869266078696056],
-        [10.477769961397163, 4.874560994196418],
-        [6.633216315168949, 8.333351721487066],
-        [9.360866172913656, -6.256895334837535],
+    // the prism less a bevel of 2.6 along each side from the third corner, the first one stopped square to
+    // its side at the first corner, as the blend stopped it once (#4681)
+    let points = [
+        Point3::new(9.360866172913656, -6.256895334837535, -10.0),
+        Point3::new(6.633216315168949, 8.333351721487066, -10.0),
+        Point3::new(10.477769961397163, 4.874560994196418, -10.0),
+        Point3::new(11.06532616860628, 3.869266078696056, -10.0),
+        Point3::new(10.477769961397165, 4.874560994196418, 7.400128465564919),
+        Point3::new(11.06532616860628, 3.8692660786960555, 7.754512369150412),
+        Point3::new(6.63321631516895, 8.333351721487066, 7.4001284655649195),
+        Point3::new(9.360866172913656, -6.256895334837535, 7.400128465564923),
+        Point3::new(11.06532616860628, 3.869266078696056, 10.0),
+        Point3::new(10.613983862352407, 1.1878508167168387, 10.0),
+        Point3::new(9.879109395663, 2.550749180968486, 9.528095477438573),
+        Point3::new(9.879109395663, 2.550749180968486, 10.0),
+        Point3::new(10.598928648447037, 1.26838142065101, 10.0),
     ];
-    let mut points = Vec::new();
-    for z in [-10., 10.] {
-        points.extend(outline.map(|[x, y]| Point3::new(x, y, z)));
-    }
-    let mut loops = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
-    for i in 0..4 {
-        let j = (i + 1) % 4;
-        loops.push(vec![i, j, j + 4, i + 4]);
-    }
-    let stock = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
-    // The lid's edges from the second corner to the third, and from the third to the last.
-    let edges = stock
-        .face(top(&stock))
-        .unwrap()
-        .uses()
-        .map(scx_brep::Use::edge)
-        .filter(|e| {
-            let at = |[x, y]: [f64; 2]| {
-                let q = Point3::new(x, y, 10.);
-                e.start().point().distance(q) < 1e-9 || e.end().point().distance(q) < 1e-9
-            };
-            at(outline[2])
-        })
-        .map(scx_brep::Edge::id)
-        .collect();
+    let loops = [
+        vec![0, 1, 2, 3],
+        vec![3, 2, 4, 5],
+        vec![2, 1, 6, 4],
+        vec![1, 0, 7, 6],
+        vec![0, 3, 5, 8, 9, 7],
+        vec![4, 6, 10, 5],
+        vec![8, 5, 10, 11],
+        vec![9, 8, 11, 12],
+        vec![7, 9, 12, 10, 6],
+        vec![11, 10, 12],
+    ];
+    let cut = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
     let width = 2.5998715344350787;
-    let ask = BlendAsk {
-        edges,
-        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
-        section: Section::Chord,
-    };
-    let cut = scx_blend::blend(&stock, &[ask], cx)
-        .unwrap()
-        .done
-        .body
-        .compact()
-        .0;
     let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
     assert_eq!(ids.len(), 2);
     // The prism less what lies past each bevel's plane, between the end panels beside it: the
@@ -5118,7 +5106,14 @@ fn a_floor_goes_on_from_the_resolution_past_a_shelfs_far_end() {
     let depth = 0.5 + 3.5 * 5. / 13. + zone;
     let mut offset = |b: &Brep, face: FaceId, by: f64, want: f64| {
         let asks = [(face, mm(-by))];
-        let r = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx).unwrap();
+        let r = scx_offset::offset_faces_with(
+            b,
+            &asks,
+            scx_offset::Join::Extend,
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .unwrap();
         assert!((valid(&r.body, cx) - want).abs() < 1e-7, "{by}");
         (r.body.clone(), r.changes.faces.kept(face)[0])
     };
@@ -5126,6 +5121,31 @@ fn a_floor_goes_on_from_the_resolution_past_a_shelfs_far_end() {
     for on in [zone, 2e-4, 0.015] {
         offset(&first, next, on, whole - 100. * (depth + on));
     }
+    // To stop at the shelf's end isn't built for some of these: the spaces swept come to a defect there, and the refusal by
+    // name holds it.
+    let mut held = 0;
+    for (on, face, by) in [
+        (&b, floor, depth),
+        (&first, next, zone),
+        (&first, next, 2e-4),
+        (&first, next, 0.015),
+    ] {
+        let asks = [(face, mm(-by))];
+        let Err(e) = scx_offset::offset_faces(on, &asks, scx_offset::Join::Extend, cx) else {
+            continue;
+        };
+        let scx_offset::OffsetError::Local(scx_local::LocalError::Refused(
+            scx_local::LocalRefusal::Move(scx_local::MoveRefusal::PastFold { cause, .. }),
+        )) = &e
+        else {
+            panic!("{by}: {e:?}");
+        };
+        if let Some(cause) = cause {
+            held += 1;
+            assert!(e.to_string().contains(&format!(" ({cause})")), "{by}: {e}");
+        }
+    }
+    assert!(held > 0);
 }
 
 /// Steps of one to a few times the resolution beside the two tips of a shelf, on and back. Each was
@@ -5412,13 +5432,27 @@ fn a_floor_stops_on_either_side_of_where_the_sweep_cannot_be_read() {
         far + 1.05e-5,
         far + 1e-3,
     ] {
-        let made = direct::move_faces(&b, &[floor], Motion::Offset(mm(-d)), cx).unwrap();
+        let made = direct::move_faces_with(
+            &b,
+            &[floor],
+            Motion::Offset(mm(-d)),
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .unwrap();
         let off = valid(&made.body, cx) - volume(d, 0.);
         assert!(off.abs() < 1e-7 * 3600., "{d}: {off:e}");
         let [on] = made.changes.faces.kept(floor)[..] else {
             panic!("{d}: the floor is one face")
         };
-        let made = direct::move_faces(&made.body, &[on], Motion::Offset(mm(-0.09)), cx).unwrap();
+        let made = direct::move_faces_with(
+            &made.body,
+            &[on],
+            Motion::Offset(mm(-0.09)),
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .unwrap();
         let off = valid(&made.body, cx) - volume(d + 0.09, 0.);
         assert!(off.abs() < 1e-7 * 3600., "{d} and on: {off:e}");
     }
@@ -5427,7 +5461,14 @@ fn a_floor_stops_on_either_side_of_where_the_sweep_cannot_be_read() {
     for d in [moved - 1.25e-5, moved + 1.25e-5, moved + 1., far] {
         for picks in [[floor, right], [right, floor]] {
             let asks = picks.map(|f| (f, mm(-d)));
-            let made = scx_offset::offset_faces(&b, &asks, scx_offset::Join::Extend, cx).unwrap();
+            let made = scx_offset::offset_faces_with(
+                &b,
+                &asks,
+                scx_offset::Join::Extend,
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+            .unwrap();
             let off = valid(&made.body, cx) - volume(d, d);
             assert!(off.abs() < 1e-7 * 3600., "{d}: {off:e}");
         }

@@ -35,8 +35,10 @@
 use core::f64::consts::TAU;
 
 use scx_bodyq::{PointClass, classify_point};
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, boolean};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_boolean::{
+    BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, NurbsSite, boolean,
+};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, RegionId};
 use scx_make::{Screw, ScrewAxis, cylinder, screw};
 use scx_mass::RelAccuracy;
@@ -192,6 +194,169 @@ fn both_hands_cut_where_their_edges_cross_the_ends() {
             scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
         assert!(found.list.is_empty(), "{foot}: {:?}", found.list);
     }
+}
+
+/// `PF13477`: the hands cut one after the other, either first. At `z = 0` both ends of the shaft hold
+/// a crossing of the two root edges, where three curves (the root edges and the first groove's
+/// flank in the end) meet in pairs at three places 2.4e-5 apart. At `z = 0.3` they hold none.
+#[test]
+fn one_hand_cut_after_the_other_where_their_edges_cross_the_ends() {
+    for foot in [0.0, 0.3] {
+        for first in [1.0, -1.0] {
+            let s = shaft(foot);
+            let one = op(&s, &groove(first), BooleanOp::Subtract);
+            let cut = op(&one, &groove(-first), BooleanOp::Subtract);
+            let what = format!("{foot}, {first} first");
+            near(volume(&s) - volume(&cut), BOTH_HANDS, &what);
+            assert!(
+                grooved_along(&cut, 1.0) && grooved_along(&cut, -1.0),
+                "{what}: both"
+            );
+            let doc = Document::default();
+            let found =
+                scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
+                    .unwrap();
+            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+        }
+    }
+}
+
+/// The groove of one hand in a rod of radius `r` and length `h` at `pitch`, from a pitch below it to one
+/// above: the trapezoid of [`SECTION`] at that pitch. It starts at `start`, +x or +y.
+fn rod_groove([r, pitch, h]: [f64; 3], hand: f64, start: Vec3) -> Brep {
+    let doc = Document::default();
+    let (root, out) = (r - 5.0 * pitch * 3.0_f64.sqrt() / 16.0, r + 0.05 * pitch);
+    let (foot, wide) = (0.125 * pitch, (out - root) / 3.0_f64.sqrt());
+    let c = [
+        [root, -foot],
+        [out, -foot - wide],
+        [out, foot + wide],
+        [root, foot],
+    ]
+    .map(|[x, y]| Point2::new(x, y));
+    let segs = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let base = Point3::new(0.0, 0.0, -pitch);
+    let plane = Frame::new(base, start.cross(Vec3::Z), start).unwrap();
+    let axis = ScrewAxis {
+        origin: base,
+        direction: Vec3::Z * hand,
+    };
+    let motion = Screw {
+        pitch: pitch * hand,
+        turns: h / pitch + 2.0,
+        law: vec![],
+    };
+    screw(&region, &plane, axis, &motion, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// `PF13477`, the reported part: a rod of radius 6, 10.5 long, at a pitch of 1.75. The first groove's
+/// root edge and its flank's curve in the end are 1.14e-5 apart where the other groove's root edge, which
+/// lies between them, leaves the end: they stay two edges. The volume removed is the closed form above
+/// for this section, over twelve half pitches.
+#[test]
+fn a_rod_six_pitches_long_gets_both_hands_one_after_the_other() {
+    let size = [6.0, 1.75, 10.5];
+    let doc = Document::default();
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let [r, _, h] = size.map(Length::from_mm);
+    let rod = (cylinder(&f, r, h, &mut PlainCx::new().cx(&doc)).unwrap()).body;
+    for first in [1.0, -1.0] {
+        let one = op(&rod, &rod_groove(size, first, Vec3::Y), BooleanOp::Subtract);
+        let cut = op(
+            &one,
+            &rod_groove(size, -first, Vec3::Y),
+            BooleanOp::Subtract,
+        );
+        let gone = volume(&rod) - volume(&cut);
+        assert!((gone - 270.703_637_8).abs() < 2e-6, "{first} first: {gone}");
+        let found =
+            scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{first} first: {:?}", found.list);
+    }
+}
+
+/// `PF13477`: rods of whole pitches at which the second groove's flank crosses the first's crest edge and its
+/// flank's curve in the end at one place, within 2.4e-5 of their corner; and the first cut's body
+/// as its spline copy. What the second groove has in common with the cut rod, either operand first, is
+/// what the second cut takes away. The rod's seam is at +x. Where the grooves start there, as the last rod's do,
+/// the rod 6 long at a pitch of 1.5 is still refused (`LoopSense`), and so is the spline copy.
+#[test]
+fn the_crest_s_corner_in_the_end_gets_both_hands() {
+    for (size, spline, start) in [
+        ([6.0, 1.5, 6.0], false, Vec3::Y),
+        ([5.0, 1.5, 9.0], true, Vec3::Y),
+        ([5.0, 1.25, 5.0], false, Vec3::X),
+    ] {
+        let doc = Document::default();
+        let sampled = |a: &Brep, b: &Brep, how: BooleanOp| {
+            let settings = Settings::new().with_proofs(Proofs::Sample);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = boolean(a, b, how, &mut cx);
+            out.unwrap_or_else(|e| panic!("{size:?} {how:?}: {e:?}"))
+                .body
+        };
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let [r, _, h] = size.map(Length::from_mm);
+        let rod = (cylinder(&f, r, h, &mut PlainCx::new().cx(&doc)).unwrap()).body;
+        let one = sampled(&rod, &rod_groove(size, 1.0, start), BooleanOp::Subtract);
+        let one = if spline {
+            scx_bodyq::nurbs_twin(&one, &[]).unwrap().body
+        } else {
+            one
+        };
+        let left = rod_groove(size, -1.0, start);
+        let cut = sampled(&one, &left, BooleanOp::Subtract);
+        let found =
+            scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{size:?}: {:?}", found.list);
+        let gone = volume(&one) - volume(&cut);
+        for (a, b) in [(&one, &left), (&left, &one)] {
+            let both = volume(&sampled(a, b, BooleanOp::Intersect));
+            assert!((both - gone).abs() < 1e-5, "{size:?}: {both} {gone}");
+        }
+    }
+}
+
+/// The second cut's own work is paid for: what it uses is enough and one less is not, and a stop comes out
+/// as one.
+#[test]
+fn the_second_hand_pays_for_its_work() {
+    let one = op(&shaft(0.0), &groove(1.0), BooleanOp::Subtract);
+    let left = groove(-1.0);
+    let cut = |limit: u64, stop: &Stop| {
+        let doc = Document::default();
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let done = boolean(&one, &left, BooleanOp::Subtract, &mut cx);
+        done.map(|d| d.report.work)
+    };
+    let go = Stop::new();
+    let used = cut(1 << 40, &go).unwrap();
+    assert_eq!(cut(used, &go).unwrap(), used);
+    let short = cut(used - 1, &go);
+    // past an edge read by its samples, stages 4 on name a spent budget by that edge
+    assert!(
+        matches!(
+            short,
+            Err(BooleanError::Exhausted { .. }
+                | BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                    site: NurbsSite::Ranged,
+                    ..
+                }))
+        ),
+        "{short:?}"
+    );
+    let stopped = Stop::new();
+    stopped.set();
+    let out = cut(1 << 40, &stopped);
+    assert!(matches!(out, Err(BooleanError::Cancelled)), "{out:?}");
 }
 
 /// `PF2895`, `PF2911`, `PF2954`: the grooves over 9 turns (both ends past the shaft's), the

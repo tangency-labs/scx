@@ -3085,10 +3085,11 @@ fn poly_loops_with_repeated_points_or_turned_bounds_are_their_polygons() {
     near(vol(&b), 1000.0);
 }
 
-/// A `POLY_LOOP` of fewer than three points, or with a side no longer than the file's
-/// uncertainty, bounds no polygon: the body is refused naming the loop (the pin refuses both).
+/// A `POLY_LOOP` of fewer than three points bounds no polygon: the body is refused naming the loop
+/// (as the pin does). One with a side thinner than the resolution is the polygon without it, the
+/// triangle here, and the side is noted with the loop's name (#4849).
 #[test]
-fn a_poly_loop_of_two_points_or_a_side_of_no_length_is_refused() {
+fn a_poly_loop_of_two_points_is_refused_and_a_side_of_no_length_left_out() {
     for second in [None, Some([1e-9, 0.0, 0.0])] {
         let mut w = W::default();
         let a = w.pt([0.0; 3]);
@@ -3109,10 +3110,27 @@ fn a_poly_loop_of_two_points_or_a_side_of_no_length_is_refused() {
         );
         let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
         let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-        let e = try_built(&w.file(&[model])).unwrap_err();
+        let made = try_built(&w.file(&[model]));
+        if second.is_none() {
+            let e = made.unwrap_err();
+            assert!(
+                matches!(e, BuildError::Degenerate { edge } if edge == l),
+                "{e:?}"
+            );
+            continue;
+        }
+        let b = made.unwrap();
+        assert_eq!(
+            (b.body.edges().len(), b.body.vertices().len()),
+            (3, 3),
+            "{:?}",
+            b.notes
+        );
         assert!(
-            matches!(e, BuildError::Degenerate { edge } if edge == l),
-            "{second:?}: {e:?}"
+            matches!(*b.notes, [Note::EdgeCollapsed { edge, vertices }]
+                if edge == l && vertices == [ids[0], ids[3]]),
+            "{:?}",
+            b.notes
         );
     }
 }
@@ -7047,6 +7065,8 @@ fn a_tube_whose_closed_patch_is_shorter_than_its_face_keeps_its_wall() {
     let s = built(&parse(t).unwrap().exchange);
     assert_eq!(s.kind, SolidOrSheet::Solid);
     assert_eq!(counts(&s)[2], 3);
+    // the rims and the seam are on the continued wall: nothing stands off, the seam's ends included
+    assert!(s.raised.is_empty(), "{:?}", s.raised);
     let want = 1000.0 / 3.0 * 10.01;
     assert!(
         (vol(&s) - want).abs() < 1e-6 * want,
@@ -7522,6 +7542,19 @@ fn a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block() {
                 assert!(interval.max() > interval.min(), "{case}: {interval:?}");
             }
         }
+    }
+}
+
+/// [`lifted_bezier_block`] split just farther from its corner than the lift: the micro edge is longer
+/// than its gap, by as little as 1e-10, and stays an edge. A record stated any past the gap found would
+/// swallow it.
+#[test]
+fn an_edge_a_hair_longer_than_its_gap_stays() {
+    for q in [1e-10, 3e-10, 5e-10, 7e-10, 1e-9, 1e-8] {
+        let b = built(&lifted_bezier_block(20.0, 2e-3 + q, 2e-3));
+        assert_eq!(counts(&b), [2, 2, 6, 13, 9], "{q}: {:?}", b.notes);
+        let gone = |n: &Note| matches!(n, Note::CollapsedWithinAccuracy { .. });
+        assert!(!b.notes.iter().any(gone), "{q}: {:?}", b.notes);
     }
 }
 
@@ -15693,5 +15726,451 @@ fn the_holes_beside_a_ball_are_walked_once() {
     });
     let [few, some, many] = took;
     assert_eq!(many - some, 4 * (some - few), "{took:?}");
-    assert!(some - few <= 96 * 20, "{took:?}");
+    // Twenty for the question, and one for the hole's bound where thin sides of polygons are looked for.
+    assert!(some - few <= 96 * 21, "{took:?}");
+}
+
+/// What the rim of [`disk_with_a_rim_in_two`] runs on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RimOn {
+    Circle,
+    /// A closed spline, both vertices a piece before its joint.
+    Spline,
+    /// A closed spline, its joint between the two vertices.
+    Joint,
+    /// A spline that ends that far short of its start.
+    Open,
+}
+
+/// A disk of radius 3 in a ring of radius 6, uncertainty 0.01, turned by `at`: the rim between them
+/// is a long edge and a short one over the `gap` left, both on one curve, each written against it where
+/// `turned` says so.
+fn disk_with_a_rim_in_two(
+    on: RimOn,
+    gap: f64,
+    at: f64,
+    turned: [bool; 2],
+    ring_first: bool,
+) -> Exchange {
+    let mut w = W::default();
+    let (r, up) = (3.0, [0.0, 0.0, 1.0]);
+    let (cos, sin) = (fmath::cos(at), fmath::sin(at));
+    let turn = |[x, y]: [f64; 2]| [cos * x - sin * y, sin * x + cos * y, 0.0];
+    let back = |by: f64| [r * fmath::cos(by / r), -r * fmath::sin(by / r)];
+    let ends = match on {
+        RimOn::Circle => [back(0.0), back(gap)],
+        RimOn::Spline => [back(0.9), back(0.9 + gap)],
+        RimOn::Joint => [back(-0.5 * gap), back(0.5 * gap)],
+        RimOn::Open => [[r, 0.0], [r, -gap]],
+    };
+    let [a, b] = ends.map(|p| w.vertex(turn(p)));
+    let c = w.vertex([2.0 * r, 0.0, 0.0]);
+    let curve = if on == RimOn::Circle {
+        w.circle([0.0; 3], up, turn([1.0, 0.0]), r)
+    } else {
+        let short = if on == RimOn::Open { gap } else { 0.0 };
+        let round = [
+            [r, 0.0],
+            [r, r],
+            [0.0, r],
+            [-r, r],
+            [-r, 0.0],
+            [-r, -r],
+            [0.0, -r],
+            [r, -r],
+            [r, -short],
+        ];
+        let pts = round.map(|p| w.pt(turn(p)));
+        let half = real(std::f64::consts::FRAC_1_SQRT_2);
+        w.add(format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.T.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.)\
+             CURVE()GEOMETRIC_REPRESENTATION_ITEM()\
+             RATIONAL_B_SPLINE_CURVE((1.,{half},1.,{half},1.,{half},1.,{half},1.))\
+             REPRESENTATION_ITEM(''))",
+            list(&pts)
+        ))
+    };
+    let mut edge = |from: u64, to: u64, turned: bool| {
+        if turned {
+            w.add(format!("EDGE_CURVE('',#{to},#{from},#{curve},.F.)"))
+        } else {
+            w.add(format!("EDGE_CURVE('',#{from},#{to},#{curve},.T.)"))
+        }
+    };
+    let (long, short) = (edge(a, b, turned[0]), edge(b, a, turned[1]));
+    let outer = w.circle([0.0; 3], up, [1.0, 0.0, 0.0], 2.0 * r);
+    let outer = w.add(format!("EDGE_CURVE('',#{c},#{c},#{outer},.T.)"));
+    let plane = w.plane([0.0; 3], up, [1.0, 0.0, 0.0]);
+    let inside = [w.oe(long, !turned[0]), w.oe(short, !turned[1])];
+    let disk = w.bound(&inside, true, true);
+    let hole = [w.oe(short, turned[1]), w.oe(long, turned[0])];
+    let hole = w.bound(&hole, false, true);
+    let edge = [w.oe(outer, true)];
+    let edge = w.bound(&edge, true, true);
+    let mut faces = [
+        w.face(&[disk], plane, true),
+        w.face(&[edge, hole], plane, true),
+    ];
+    if ring_first {
+        faces.reverse();
+    }
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+    let sheet = w.add(format!("SHELL_BASED_SURFACE_MODEL('disk',(#{shell}))"));
+    w.file_in(&[sheet], 0.01, false)
+}
+
+/// With gaps closed the short edge of a rim is no edge, and not the whole rim a second time: its two
+/// vertices were made one before it was read, the disk went and the ring lost its hole. The disk and the
+/// ring come out with their own areas as without closing gaps, on a circle and on splines, wherever the
+/// rim starts.
+#[test]
+fn the_short_edge_of_a_rim_is_not_the_rim_with_gaps_closed() {
+    let area = |b: &Built| {
+        let mut a = face_areas(b);
+        a.sort_by(f64::total_cmp);
+        a
+    };
+    let opts = ReadOptions::default().closing_gaps();
+    for on in [RimOn::Circle, RimOn::Spline, RimOn::Joint, RimOn::Open] {
+        for gap in [1.1e-5, 0.0005, 0.005, 0.0099] {
+            for (at, turned, ring_first) in [
+                (0.0, [false, false], false),
+                (0.0, [false, true], true),
+                (0.6131, [true, false], false),
+                (1.226, [false, false], true),
+                (1.9, [true, true], true),
+            ] {
+                let what = format!("{on:?}, {gap}, {at}, {turned:?}, {ring_first}");
+                let ex = disk_with_a_rim_in_two(on, gap, at, turned, ring_first);
+                let plain = built(&ex);
+                let b = made_as_read(&ex, &opts).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+                assert_eq!(counts(&b), [1, 1, 2, 2, 2], "{what}: {:?}", b.notes);
+                let gone = |n: &&Note| matches!(n, Note::EdgeCollapsed { .. });
+                assert_eq!(
+                    b.notes.iter().filter(gone).count(),
+                    1,
+                    "{what}: {:?}",
+                    b.notes
+                );
+                let (got, want) = (area(&b), area(&plain));
+                assert_eq!(want.len(), 2, "{what}");
+                for (got, want) in got.into_iter().zip(want) {
+                    assert!((got - want).abs() <= 1e-6, "{what}: {got}, {want}");
+                }
+                let missing = if on == RimOn::Open {
+                    3.0 * gap * (1.0 - std::f64::consts::FRAC_PI_4)
+                } else {
+                    0.0
+                };
+                let disk = area(&b)[0];
+                let off = (disk - 9.0 * PI - missing).abs();
+                assert!(off <= 1e-6 + gap * gap, "{what}: {disk}");
+            }
+        }
+    }
+}
+
+/// A budget too short to close the gaps leaves the disk and the ring as the file has them, or ends as
+/// [`BuildError::Exhausted`]: never one of the two alone.
+#[test]
+fn a_rim_in_two_is_never_half_read_on_a_short_budget() {
+    let ex = disk_with_a_rim_in_two(RimOn::Joint, 0.005, 0.6131, [false; 2], false);
+    let opts = ReadOptions::default().closing_gaps();
+    let r = read(&ex, &opts).unwrap();
+    let doc = Document::default();
+    let on = |limit: u64| {
+        let (settings, stop) = (Settings::new().with_budget(limit), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = scx_step::build_closing_gaps(&ex, &r.bodies[0], &mut cx);
+        (made, scratch.charged())
+    };
+    let (made, all) = on(u64::MAX);
+    assert_eq!(made.unwrap().body.faces().len(), 2);
+    let step = usize::try_from(all / 500 + 1).unwrap();
+    for limit in (0..=all).step_by(step) {
+        match on(limit).0 {
+            Ok(b) => assert_eq!(b.body.faces().len(), 2, "{limit} of {all}: {:?}", b.notes),
+            Err(e) => assert_eq!(
+                e.kind(),
+                scx_num::error::ErrorKind::Exhausted,
+                "{limit}: {e}"
+            ),
+        }
+    }
+}
+
+/// How the short way round the rim of [`disk_with_a_pointed_rim`] runs between its two vertices.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// Out to a point and back.
+    Point,
+    /// Out, across and back in.
+    Square,
+    /// Not at all: the curve ends at the one vertex and starts at the other.
+    Missing,
+    /// Out to a point the curve leaves open by 0.004, its joint there.
+    Ajar,
+}
+
+/// A disk with straight sides, 6 by 4, in a ring of radius 6, uncertainty 0.01. The rim between them is
+/// one closed curve of degree one, its joint at the pole `joint` places on. Its two vertices lie `half`
+/// to either side of the middle of the side x = 3, the short way between them reaches out to 3 + `h`.
+/// Each edge is written against the curve where `turned` says so.
+fn disk_with_a_pointed_rim(
+    way: Way,
+    [h, half]: [f64; 2],
+    joint: usize,
+    turned: [bool; 2],
+    ring_first: bool,
+) -> Exchange {
+    let even = ([1.0, 1.0], false);
+    disk_with_a_pointed_rim_at_speed(way, [h, half], joint, turned, ring_first, even)
+}
+
+/// [`disk_with_a_pointed_rim`], the first and the last side of its curve over `spans` of the parameter
+/// (one each for the others), and the curve written the other way round where `back`.
+fn disk_with_a_pointed_rim_at_speed(
+    way: Way,
+    [h, half]: [f64; 2],
+    joint: usize,
+    turned: [bool; 2],
+    ring_first: bool,
+    (spans, back): ([f64; 2], bool),
+) -> Exchange {
+    let mut w = W::default();
+    let up = [0.0, 0.0, 1.0];
+    let sides = [
+        [3.0, half],
+        [3.0, 2.0],
+        [-3.0, 2.0],
+        [-3.0, -2.0],
+        [3.0, -2.0],
+        [3.0, -half],
+    ];
+    let mut poles = match way {
+        Way::Point => vec![[3.0 + h, 0.0]],
+        Way::Square => vec![[3.0 + h, -half], [3.0 + h, half]],
+        Way::Missing => Vec::new(),
+        Way::Ajar => vec![[3.0 + h, 0.002]],
+    };
+    poles.extend(sides);
+    match way {
+        Way::Point | Way::Square => {
+            poles.rotate_left(joint);
+            poles.push(poles[0]);
+        }
+        Way::Missing => {}
+        Way::Ajar => poles.push([3.0 + h, -0.002]),
+    }
+    if back {
+        poles.reverse();
+    }
+    let [a, b] = [half, -half].map(|y| w.vertex([3.0, y, 0.0]));
+    let pts: Vec<u64> = poles.iter().map(|&[x, y]| w.pt([x, y, 0.0])).collect();
+    let (last, ones) = (pts.len() - 1, vec!["1"; pts.len() - 2].join(","));
+    let knots: Vec<String> = (0..=last)
+        .map(|k| match k {
+            0 => real(1.0 - spans[0]),
+            _ if k == last => real((last - 1) as f64 + spans[1]),
+            _ => real(k as f64),
+        })
+        .collect();
+    let closed = if matches!(way, Way::Missing | Way::Ajar) {
+        ".F."
+    } else {
+        ".T."
+    };
+    let curve = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.UNSPECIFIED.,{closed},.F.,(2,{ones},2),({}),\
+         .UNSPECIFIED.)",
+        list(&pts),
+        knots.join(",")
+    ));
+    let mut edge = |from: u64, to: u64, turned: bool| {
+        let (from, to) = if turned { (to, from) } else { (from, to) };
+        let same = if turned == back { ".T." } else { ".F." };
+        w.add(format!("EDGE_CURVE('',#{from},#{to},#{curve},{same})"))
+    };
+    let (long, short) = (edge(a, b, turned[0]), edge(b, a, turned[1]));
+    let c = w.vertex([6.0, 0.0, 0.0]);
+    let outer = w.circle([0.0; 3], up, [1.0, 0.0, 0.0], 6.0);
+    let outer = w.add(format!("EDGE_CURVE('',#{c},#{c},#{outer},.T.)"));
+    let plane = w.plane([0.0; 3], up, [1.0, 0.0, 0.0]);
+    let inside = [w.oe(long, !turned[0]), w.oe(short, !turned[1])];
+    let disk = w.bound(&inside, true, true);
+    let hole = [w.oe(short, turned[1]), w.oe(long, turned[0])];
+    let hole = w.bound(&hole, false, true);
+    let edge = [w.oe(outer, true)];
+    let edge = w.bound(&edge, true, true);
+    let mut faces = [
+        w.face(&[disk], plane, true),
+        w.face(&[edge, hole], plane, true),
+    ];
+    if ring_first {
+        faces.reverse();
+    }
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+    let sheet = w.add(format!("SHELL_BASED_SURFACE_MODEL('disk',(#{shell}))"));
+    w.file_in(&[sheet], 0.01, false)
+}
+
+/// Whether the short way round a rim is no edge of a face whose two vertices are made one is told from
+/// all of its length, on both sides of the joint: no longer than twice what the two are apart, it goes;
+/// longer, the two stay two and it stays an edge. The disk and the ring both come out right wherever the
+/// joint is: on the short way, at either vertex and on the long way.
+#[test]
+fn the_short_way_round_a_rim_is_judged_by_its_whole_length() {
+    let e = 1.0 / 256.0;
+    let mut cases: Vec<(Way, [f64; 2], usize)> = Vec::new();
+    for h in [0.0069, 0.007, 0.0092, 0.011, 0.3] {
+        cases.push((Way::Point, [h, 0.004], 7));
+    }
+    // Its corner within the allowance of the one vertex and not of the other.
+    cases.push((Way::Square, [0.009, e], 8));
+    // 4e long between two vertices 2e apart, exactly the limit; and a hair either side of it.
+    for h in [e - 1e-6, e, e + 1e-6] {
+        cases.push((Way::Square, [h, e], 8));
+    }
+    // The curve ends at the one vertex and starts at the other: the edge is that gap.
+    cases.push((Way::Missing, [0.0, 0.004], 1));
+    let opts = ReadOptions::default().closing_gaps();
+    for (way, [h, half], joints) in cases {
+        let (long, more) = match way {
+            Way::Point => (2.0 * (h * h + half * half).sqrt(), h * half),
+            Way::Square => (2.0 * (h + half), 2.0 * h * half),
+            Way::Missing | Way::Ajar => (2.0 * half, 0.0),
+        };
+        let mut told = Vec::new();
+        for joint in 0..joints {
+            for (turned, ring_first) in [
+                ([false, false], false),
+                ([true, false], true),
+                ([false, true], false),
+                ([true, true], true),
+            ] {
+                let what = format!("{way:?}, {h}, {half}, {joint}, {turned:?}, {ring_first}");
+                let ex = disk_with_a_pointed_rim(way, [h, half], joint, turned, ring_first);
+                let b = made_as_read(&ex, &opts).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+                let plain = built(&ex);
+                assert!(plain.findings.list.is_empty(), "{what}, plain");
+                let want = [24.0 + more, 36.0 * PI - 24.0 - more];
+                for b in [&b, &plain] {
+                    let mut areas = face_areas(b);
+                    areas.sort_by(f64::total_cmp);
+                    assert_eq!(areas.len(), 2, "{what}: {:?}", b.notes);
+                    for (got, want) in areas.into_iter().zip(want) {
+                        assert!((got - want).abs() <= 1e-8, "{what}: {got}, {want}");
+                    }
+                }
+                let gone = b
+                    .notes
+                    .iter()
+                    .any(|n| matches!(n, Note::EdgeCollapsed { .. }));
+                let kept = b
+                    .notes
+                    .iter()
+                    .any(|n| matches!(n, Note::EndsKeptApart { .. }));
+                assert!(gone != kept, "{what}: {:?}", b.notes);
+                let n = if gone { 2 } else { 3 };
+                assert_eq!(counts(&b), [1, 1, 2, n, n], "{what}: {:?}", b.notes);
+                told.push(gone);
+            }
+        }
+        if (long - 4.0 * half).abs() > 1e-9 {
+            let short = long < 4.0 * half;
+            assert!(told.iter().all(|&g| g == short), "{way:?}, {h}: {told:?}");
+        } else {
+            // At the limit both are right, and one of them is given wherever the joint is.
+            assert!(told.iter().all(|&g| g == told[0]), "{way:?}, {h}: {told:?}");
+        }
+    }
+}
+
+/// The two pieces of a rim are measured on the budget: with less than it takes the read ends as
+/// [`BuildError::Exhausted`] or has both faces, never one of them.
+#[test]
+fn two_ends_kept_apart_are_never_half_read_on_a_short_budget() {
+    let opts = ReadOptions::default().closing_gaps();
+    for h in [0.0069, 0.011] {
+        let ex = disk_with_a_pointed_rim(Way::Point, [h, 0.004], 0, [false; 2], false);
+        let r = read(&ex, &opts).unwrap();
+        let doc = Document::default();
+        let on = |limit: u64| {
+            let (settings, stop) = (Settings::new().with_budget(limit), Stop::new());
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = scx_step::build_closing_gaps(&ex, &r.bodies[0], &mut cx);
+            (made, scratch.charged())
+        };
+        let (made, all) = on(u64::MAX);
+        assert_eq!(made.unwrap().body.faces().len(), 2);
+        let step = usize::try_from(all / 500 + 1).unwrap();
+        for limit in (0..=all).step_by(step) {
+            match on(limit).0 {
+                Ok(b) => assert_eq!(b.body.faces().len(), 2, "{limit} of {all}: {:?}", b.notes),
+                Err(e) => assert_eq!(
+                    e.kind(),
+                    scx_num::error::ErrorKind::Exhausted,
+                    "{limit}: {e}"
+                ),
+            }
+        }
+    }
+}
+
+/// How little of the parameter the first or the last side of a rim takes tells nothing of its length: a
+/// vertex at the far end of such a side is not at the joint. Each face keeps its own area, plain and with
+/// gaps closed, with the curve written either way and where it leaves its joint open too.
+#[test]
+fn a_side_of_a_rim_that_takes_next_to_none_of_the_parameter_keeps_its_length() {
+    let opts = ReadOptions::default().closing_gaps();
+    let tiny = 5e-9;
+    let mut cases: Vec<(Way, f64, usize)> = vec![(Way::Ajar, 0.007, 1), (Way::Ajar, 0.011, 1)];
+    for h in [0.0069, 0.007, 0.011] {
+        cases.push((Way::Point, h, 7));
+    }
+    for (way, h, joints) in cases {
+        for spans in [[1.0, 1.0], [1.0, tiny], [tiny, 1.0], [tiny, tiny]] {
+            for joint in 0..joints {
+                for back in [false, true] {
+                    for (turned, ring_first) in [
+                        ([false, false], false),
+                        ([true, false], true),
+                        ([false, true], false),
+                        ([true, true], true),
+                    ] {
+                        let what = format!(
+                            "{way:?}, {h}, {spans:?}, {joint}, {back}, {turned:?}, {ring_first}"
+                        );
+                        let ex = disk_with_a_pointed_rim_at_speed(
+                            way,
+                            [h, 0.004],
+                            joint,
+                            turned,
+                            ring_first,
+                            (spans, back),
+                        );
+                        let closed =
+                            made_as_read(&ex, &opts).unwrap_or_else(|e| panic!("{what}: {e}"));
+                        for (read, b) in [("plain", built(&ex)), ("closed", closed)] {
+                            let found = &b.findings.list;
+                            assert!(found.is_empty(), "{what}, {read}: {found:?}");
+                            let mut areas = face_areas(&b);
+                            areas.sort_by(f64::total_cmp);
+                            assert_eq!(areas.len(), 2, "{what}, {read}: {:?}", b.notes);
+                            let disk = 24.0 + 0.004 * h;
+                            for (got, want) in areas.into_iter().zip([disk, 36.0 * PI - disk]) {
+                                let off = (got - want).abs();
+                                assert!(off <= 1e-8, "{what}, {read}: {got}, {want}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

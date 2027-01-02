@@ -137,7 +137,8 @@ pub(super) fn groups(
             off |= seen
                 .get(f)
                 .is_some_and(|s| s.stored || !s.across.is_empty())
-                || runs_past(body, *f, &seen, balance, cx)?;
+                || runs_past(body, *f, &seen, balance, cx)?
+                || rings_on_a_curve(body, *f, &seen, balance, cx)?;
         }
         if !off || !mitred(body, &group, (&seen, &mut rails), asked, balance, cx)? {
             continue;
@@ -501,6 +502,33 @@ fn runs_past(
         corner_turns::pay(balance, cx)?;
         let over = |o: &Seen| o.supports.iter().any(|x| s.ends.contains(x));
         if (is_torus(body, f) || is_torus(body, *g)) && seen.get(g).is_some_and(over) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the ring `f` meets another ring in a mitre on a curved wall both roll on (rounds between a
+/// ball and the flat walls of a duct, issue 2830). Moved in place the two offsets still touch in the
+/// mitre's end on that wall, where their meet has two branches and no direction.
+fn rings_on_a_curve(
+    body: &Brep,
+    f: FaceId,
+    seen: &BTreeMap<FaceId, Seen>,
+    balance: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let Some(s) = seen.get(&f).filter(|_| is_torus(body, f)) else {
+        return Ok(false);
+    };
+    let flat = |g: FaceId| matches!(body.face(g).map(Face::surface), Some(Surface::Plane(_)));
+    for g in &s.beside {
+        corner_turns::pay(balance, cx)?;
+        let Some(o) = seen.get(g).filter(|_| is_torus(body, *g)) else {
+            continue;
+        };
+        let mut both = s.supports.iter().filter(|x| o.supports.contains(x));
+        if one_shared(s, o) && both.any(|x| !flat(*x)) {
             return Ok(true);
         }
     }

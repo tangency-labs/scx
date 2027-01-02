@@ -156,6 +156,8 @@ fn made(data: &str, tol: f64) -> std::result::Result<(BSplineSurface, f64), Buil
     let ex = file(data, 3);
     let mut rec = Recognize {
         accuracy: Accuracy::new(Length::from_mm(tol)).unwrap(),
+        kind: crate::geom::KIND,
+        rims: Vec::new(),
         hull: None,
         budget: &mut Budget::unlimited(),
         stop: &Stop::new(),
@@ -383,6 +385,8 @@ fn a_high_degree_is_paid_for() {
         let ex = file(&records(&terms, [&QUARTERS; 2], UNIT, "LR_B_SPLINE"), 3);
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut Budget::new(limit),
             stop: &Stop::new(),

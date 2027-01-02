@@ -348,7 +348,17 @@ fn cells(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
-    use scx_num::frame::Frame;
+    use std::sync::Arc;
+
+    use scx_brep::{
+        Brep, Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
+        UseGeom, VertexRecord,
+    };
+    use scx_curve::{Curve, Curve2, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+    use scx_testkit::bodies::{ROUNDED_LATE, ROUNDED_SHORT, quarter_arcs, round_net};
 
     use super::*;
 
@@ -426,5 +436,139 @@ mod tests {
             Some(Cell::Halve { by_height: false })
         });
         assert_eq!(never, None);
+    }
+
+    /// Two round walls of radius 12 that meet in the circle at `z = 0`: the first from there up to 10,
+    /// the second down to -10. Both are on nets closed along `axis` with the knots `corners`, over the
+    /// second half of the turn, or the first. The middle of the second's last quarter, or its first, is
+    /// drawn to `bulge` halfway down. And the vertex the two end at there, at the last knot or the first.
+    fn walls(
+        axis: ParamAxis,
+        corners: [f64; 5],
+        (quarter, last): (usize, bool),
+        bulge: f64,
+    ) -> (Brep, VertexId) {
+        // the first corner of that half, and the middle of the quarter at the net's end
+        let (from, bent) = if last { (2, 7) } else { (0, 1) };
+        let ring = quarter_arcs(12.0, quarter);
+        let level = |z: f64| ring.map(|[x, y]| [x, y, z]);
+        let mut middle = level(-5.0);
+        middle[bent][2] = bulge;
+        // the rim is at the end of the first across, and at the start of the second: so their normals agree
+        let nets = [
+            (vec![level(10.0), level(0.0)], 1_usize),
+            (vec![level(0.0), middle, level(-10.0)], 0),
+        ]
+        .map(|(rows, rim)| (round_net(axis, corners, &rows).unwrap(), rim));
+        let across = match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        // the place `t` along `axis` and `s` across
+        let at = |t: f64, s: f64| match axis {
+            ParamAxis::U => [t, s],
+            ParamAxis::V => [s, t],
+        };
+        let (turn, unit) = ([corners[from], corners[from + 2]], [0.0, 1.0]);
+        let span = |[a, b]: [f64; 2]| Extent1d::new(a, b).unwrap();
+        // the line of a net where `fixed` is `x`
+        let line = |net: &NurbsSurface<3>, fixed: ParamAxis, x: f64, over: [f64; 2]| {
+            let curve = Curve::Nurbs(Arc::new(net.iso(fixed, x).unwrap()));
+            EdgeShape::Curve {
+                curve,
+                interval: span(over),
+            }
+        };
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let [x, y] = [ring[2 * from], ring[2 * from + 4]].map(|[x, y]| Point3::new(x, y, 0.0));
+        let ends = [x, y].map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+        let shape = line(&nets[1].0, across, 0.0, turn);
+        let shared = d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+        for (net, rim) in nets {
+            let on = Surface::Nurbs(Arc::new(net.clone()));
+            let far = turn.map(|t| {
+                let [u, v] = at(t, unit[1 - rim]);
+                let p = on.point(Point2::new(u, v));
+                d.add_vertex(VertexRecord::new(p)).unwrap()
+            });
+            let shape = line(&net, across, unit[1 - rim], turn);
+            let other = d.add_edge(EdgeGeom::new(shape, far)).unwrap();
+            let sides = [0, 1].map(|k| {
+                let ends = if rim == 0 {
+                    [ends[k], far[k]]
+                } else {
+                    [far[k], ends[k]]
+                };
+                let shape = line(&net, axis, turn[k], unit);
+                d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+            });
+            let round = if rim == 0 {
+                [shared, other]
+            } else {
+                [other, shared]
+            };
+            // each side runs by its own parameter, along `axis` or across it
+            let trim = |o: [f64; 2], d: [f64; 2], over| UseGeom::Pcurve {
+                curve: Curve2::Line(
+                    Line2::new(
+                        Point2::new(o[0], o[1]),
+                        Point2::new(d[0], d[1]) - Point2::ORIGIN,
+                    )
+                    .unwrap(),
+                ),
+                interval: span(over),
+            };
+            let along = |k: usize, sense| {
+                EdgeUse::new(round[k], sense, trim(at(0.0, unit[k]), at(1.0, 0.0), turn))
+            };
+            let over = |k: usize, sense| {
+                EdgeUse::new(sides[k], sense, trim(at(turn[k], 0.0), at(0.0, 1.0), unit))
+            };
+            let (fwd, back) = (Sense::Forward, Sense::Reversed);
+            // counter-clockwise in uv
+            let uses = match axis {
+                ParamAxis::U => [along(0, fwd), over(1, fwd), along(1, back), over(0, back)],
+                ParamAxis::V => [over(0, fwd), along(1, fwd), over(1, back), along(0, back)],
+            };
+            let ring = LoopRecord::new(uses.to_vec());
+            d.add_face(FaceRecord::new(on, [shell; 2], vec![ring]))
+                .unwrap();
+        }
+        let (body, _) = d.finish(&Document::default()).map_err(|u| u.cause).unwrap();
+        (body, ends[usize::from(last)])
+    }
+
+    /// A wall below the plane of its rim over the first of its two quarters, and above it over the last,
+    /// beside the corner asked about: the two sides of the plane are not parted there, and no ball is
+    /// proved. So too where the net's first knot and its period round to an end before that quarter, and
+    /// with the corner and the bulge at the first knot instead. Without the bulge the ball is proved.
+    #[test]
+    fn a_bulge_past_the_rounded_period_is_seen() {
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for corners in [[0.0, 0.25, 0.5, 0.75, 1.0], ROUNDED_SHORT, ROUNDED_LATE] {
+                for at in (0..4).flat_map(|quarter| [(quarter, true), (quarter, false)]) {
+                    for (bulge, parted) in [(30.0, false), (-5.0, true)] {
+                        let (body, vertex) = walls(axis, corners, at, bulge);
+                        let faces: Vec<Face<'_>> = body.faces().collect();
+                        let got = proved(
+                            [faces[0], faces[1]],
+                            [faces[0].surface(), faces[1].surface()],
+                            0,
+                            vertex,
+                            body.vertex(vertex).unwrap().point(),
+                            0.0,
+                            1.0,
+                            12.0,
+                            body.resolution().zone().mm(),
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        );
+                        let what = format!("{axis:?} {corners:?} {at:?}: {bulge}");
+                        assert_eq!(got.is_some(), parted, "{what}: {got:?}");
+                    }
+                }
+            }
+        }
     }
 }

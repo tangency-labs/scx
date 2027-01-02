@@ -809,10 +809,13 @@ fn a_bound_of_no_use_counts_as_one() {
         };
         let count = |why: &BuildError| why.to_string().contains("edge uses");
         // The search for a face beside a chain looks at the one face, however often it is listed,
-        // where its loops can be followed.
-        let (why, _, work) = refused(limit / BOUNDS);
+        // where its loops can be followed. The search for thin sides of polygons pays for each time a
+        // face is listed, and for the bounds of each face once.
+        let times = limit / BOUNDS;
+        let (why, _, work) = refused(times);
         assert!(!count(&why), "{entity}");
-        assert_eq!(work, u64::from(entity.starts_with("EDGE_LOOP")), "{entity}");
+        let chained = u64::from(entity.starts_with("EDGE_LOOP"));
+        assert_eq!(work, chained + (times + BOUNDS) as u64, "{entity}");
         // A body with too many uses is refused before any search.
         let (why, body, work) = refused(limit / BOUNDS + 1);
         assert_eq!(work, 0, "{entity}");

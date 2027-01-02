@@ -481,7 +481,7 @@ pub(crate) fn reached(
             break;
         }
     }
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     found
 }
 
@@ -505,7 +505,7 @@ pub(crate) fn beside_refused(
         }
         let mut budget = cx.budget();
         let walls = covering(body, ask, pick, v, &mut budget, cx);
-        cx.scratch.note_charged(budget.used());
+        cx.scratch.note_charged(budget.uncounted());
         found.extend(walls?.iter().map(|w| w.reached));
         if !found.is_empty() {
             break;

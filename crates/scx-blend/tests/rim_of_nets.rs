@@ -25,6 +25,7 @@ use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
@@ -340,15 +341,29 @@ fn a_ring_in_halves_is_told_by_each_half() {
     // the hole starts 3.5 from the outer rim: at that and past it no form is taken
     let nets = twin(&outer);
     let off = Settings::new().with_geometry_promotion_disabled(true);
-    for d in [3.5, 4.0] {
-        let ask = [equal(rim(&nets, h), d)];
-        let what = |s: Settings| match blended(&nets, &ask, s) {
-            Ok(m) => format!("{:?} {:?}", counts(&m.done.body), kinds(&m.done.body)),
-            // which refusal is not this row's: other readings of the nets come after it
-            Err(_) => "refused".to_owned(),
-        };
-        assert_eq!(what(Settings::new()), what(off), "outer rim, {d}");
-    }
+    let ask = |d| [equal(rim(&nets, h), d)];
+    // which refusal is not this row's: other readings of the nets come after it
+    let what = |s: Settings| {
+        blended(&nets, &ask(3.5), s).map_or_else(
+            |_| "refused".to_owned(),
+            |m| format!("{:?} {:?}", counts(&m.done.body), kinds(&m.done.body)),
+        )
+    };
+    assert_eq!(what(Settings::new()), what(off), "outer rim, 3.5");
+    // into the hole, the halves read as planes keep the line between them (#4597): what the cone takes, less
+    // its part over the hole, ring by ring about the axis
+    let n = 100_000;
+    let step = 0.5 / f64::from(n);
+    let over: f64 = (0..n)
+        .map(|k| {
+            let r = 8.0 + step * (f64::from(k) + 0.5);
+            let half = fmath::acos((r * r + 49.0 - 2.25) / (14.0 * r));
+            (r - 8.0) * 2.0 * half * r * step
+        })
+        .sum();
+    let out = blended(&nets, &ask(4.0), Settings::new()).unwrap();
+    let want = whole - ring(4.0, 4.0, false) + over;
+    proper("outer rim, 4", &out.done.body, want);
 
     let disc = halved(&rod(0.0, 0.0, [R, h], 0.0), h);
     let whole = PI * R * R * h;
@@ -504,11 +519,12 @@ fn the_reading_is_paid_for_and_stopped() {
     let work = blended(&b, &ask, Settings::new()).unwrap().done.report.work;
     assert!(2 * work < nets, "{work} units for {nets}");
     for grant in (0..40).map(|n| work * n / 40).chain([work - 1]) {
-        let got = blended(&b, &ask, Settings::new().with_budget(grant));
-        assert!(
-            matches!(got, Err(InsertError::Exhausted(_))),
-            "{grant} of {work}: {:?}",
-            got.err()
+        // the plan of the edge names its own end
+        let got = blended(&b, &ask, Settings::new().with_budget(grant)).err();
+        assert_eq!(
+            got.as_ref().map(InsertError::kind),
+            Some(ErrorKind::Exhausted),
+            "{grant} of {work}: {got:?}"
         );
     }
     let (doc, settings, mut scratch, stop) = (

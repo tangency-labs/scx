@@ -334,6 +334,14 @@ pub enum TraceError {
         /// How far the curve stands off the wall, in mm; infinite where the wall has no foot of it.
         off: f64,
     },
+    /// Past an end of its edge the trace came to the end of a spline wall, as far as it is carried
+    /// on, before the blend passed from that wall to the next (issue 4649).
+    WallEnds {
+        /// The edge.
+        edge: EdgeId,
+        /// The spine parameter it came to.
+        t: f64,
+    },
     /// Past an open end of its edge, the curve a held chamfer's sections are measured from
     /// crosses the smooth seam its foot rolled over too (row `PF11737`), and where it crosses, or the
     /// curve the next walls meet in from there, is not found. Measured on from the wall it has left, the
@@ -568,6 +576,7 @@ impl TraceError {
         | Self::Folds { edge, .. }
         | Self::LeavesWedge { edge, .. }
         | Self::SpineOffWall { edge, .. }
+        | Self::WallEnds { edge, .. }
         | Self::SeamCrossing { edge, .. }
         | Self::Rim { edge, .. }
         | Self::WedgeUnbounded { edge, .. }
@@ -584,6 +593,17 @@ impl TraceError {
         | Self::Support { edge, .. } = &mut refused
         {
             *edge = to(*edge);
+        }
+        if let Self::Grazing { boundary, .. }
+        | Self::Undecided { boundary, .. }
+        | Self::RollOn { boundary, .. }
+        | Self::CreaseOnClosed { boundary, .. }
+        | Self::ContinuesTangentially { boundary, .. } = &mut refused
+        {
+            *boundary = to(*boundary);
+        }
+        if let Self::ContinuesTangentially { next, .. } = &mut refused {
+            *next = to(*next);
         }
         refused
     }
@@ -645,6 +665,7 @@ impl TraceError {
             | Self::Folds { .. }
             | Self::LeavesWedge { .. }
             | Self::SpineOffWall { .. }
+            | Self::WallEnds { .. }
             | Self::SeamCrossing { .. }
             | Self::Rim { .. }
             | Self::WedgeUnbounded { .. }
@@ -726,6 +747,7 @@ impl TraceError {
             Self::Folds { .. } => "trace_folds",
             Self::LeavesWedge { .. } => "trace_leaves_wedge",
             Self::SpineOffWall { .. } => "trace_spine_off_wall",
+            Self::WallEnds { .. } => "trace_wall_ends",
             Self::SeamCrossing { .. } => "trace_seam_crossing",
             Self::Rim { .. } => "trace_rim",
             Self::WedgeUnbounded { .. } => "trace_wedge_unbounded",
@@ -976,6 +998,11 @@ impl fmt::Display for TraceError {
                 f,
                 "past the edge's end the curve the chamfer's distances are measured from stands \
                  {off:e} mm off a wall at t = {t}"
+            ),
+            Self::WallEnds { t, .. } => write!(
+                f,
+                "past the edge's end the blend runs off the end of a curved wall at t = {t}, before \
+                 it reaches the wall next to it"
             ),
             Self::Rim { cause, .. } => match cause {
                 scx_surface::blend::RimError::Unsolved { t } => write!(
@@ -1228,6 +1255,25 @@ impl PlanError {
 }
 
 impl PlanError {
+    /// This refusal with the ask it names read by `given`.
+    pub(crate) fn ask_as(&mut self, given: impl FnOnce(usize) -> usize) {
+        match self {
+            Self::NoEdges { ask } | Self::SweptNotRound { ask } | Self::Trace { ask, .. } => {
+                *ask = given(*ask);
+            }
+            Self::EndChoice { .. }
+            | Self::Twice { .. }
+            | Self::NoVertex { .. }
+            | Self::NoBend { .. }
+            | Self::HoldUndecided { .. }
+            | Self::Read { .. }
+            | Self::IntoThePart { .. }
+            | Self::Exhausted(_)
+            | Self::Stopped
+            | Self::Foot(_) => {}
+        }
+    }
+
     /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
     /// the blend as the picked edge it is a piece of.
     #[must_use]
@@ -1250,6 +1296,7 @@ impl PlanError {
         if let Self::Twice { edge, .. }
         | Self::NoBend { edge, .. }
         | Self::EndChoice { edge, .. }
+        | Self::HoldUndecided { edge, .. }
         | Self::IntoThePart { edge, .. } = &mut refused
         {
             *edge = to(*edge);
@@ -1339,6 +1386,7 @@ impl scx_brep::Located for TraceError {
             | Self::Folds { edge, .. }
             | Self::LeavesWedge { edge, .. }
             | Self::SpineOffWall { edge, .. }
+            | Self::WallEnds { edge, .. }
             | Self::SeamCrossing { edge, .. }
             | Self::Rim { edge, .. }
             | Self::WedgeUnbounded { edge }

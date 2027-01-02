@@ -3,6 +3,9 @@
 //! far enough that the riser beside it is used up as well (row `PF11837`). The post or the pit has
 //! many sides, and all of them are gone in the result: each is told at once, and no plane of theirs is
 //! read. Every wanted volume is of two blocks side by side.
+//!
+//! These hold what a saved move does past an end ([`scx_local::PastEnd::AsBefore`]): what a hole holds goes along. By default it stays
+//! (Brett's D211 and D212, `stops_at_an_end.rs`).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
@@ -16,7 +19,7 @@ use scx_num::fmath::sin_cos;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, offset_faces};
+use scx_offset::{Join, direct, offset_faces_with};
 use scx_surface::{Plane, Surface};
 
 fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -83,14 +86,28 @@ fn stepped(n: usize, beside: f64, post: bool) -> (Brep, FaceId) {
 fn moved(body: &Brep, tread: FaceId, by: f64, proofs: Proofs) -> [(Brep, u64); 3] {
     let d = Length::from_mm(by);
     let offset = with_cx(proofs, |cx| {
-        offset_faces(body, &[(tread, d)], Join::Extend, cx).unwrap()
+        offset_faces_with(
+            body,
+            &[(tread, d)],
+            Join::Extend,
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .unwrap()
     });
     let shifted = with_cx(proofs, |cx| {
-        direct::move_faces(body, &[tread], Motion::Translate(Vec3::Z * by), cx).unwrap()
+        direct::move_faces_with(
+            body,
+            &[tread],
+            Motion::Translate(Vec3::Z * by),
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .unwrap()
     });
     let to = Surface::Plane(Plane::new(frame(5.0 + by)));
     let replaced = with_cx(proofs, |cx| {
-        direct::replace_faces(body, &[(tread, to)], cx).unwrap()
+        direct::replace_faces_with(body, &[(tread, to)], scx_local::PastEnd::AsBefore, cx).unwrap()
     });
     [
         (offset.body, offset.report.work),

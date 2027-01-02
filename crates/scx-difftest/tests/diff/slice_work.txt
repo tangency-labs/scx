@@ -12,12 +12,12 @@ tangent-sphere-box 19
 seam-sphere-box 40
 seam-box-sphere 42
 off-seam-sphere-box 42
-seam-sphere-sphere 15
+seam-sphere-sphere 17
 seam-box-minus-sphere 503
 tpipe 20760
-seam-cylinder-sphere 17
+seam-cylinder-sphere 19
 off-seam-cylinder-sphere 13
-seam-torus-sphere 14
+seam-torus-sphere 16
 seam-torus-box 38
 seam-vertex-torus-box 42
 coplanar-offset-0 499
@@ -42,9 +42,9 @@ interleaved-grids-8 22011
 lo-delete-boss 0
 lo-dome-box-top 120
 # PF12118: 49, 44 and 44 before: a move pays for the faces read for what it closes, 71 on a box
-lo-move-top-in 129
-lo-move-top-out 116
-lo-move-wall-out 116
+lo-move-top-in 177
+lo-move-top-out 147
+lo-move-wall-out 147
 lo-remove-top 0
 lo-untrim-top-hole 0
 s7-all-intersect-3-cubes 895
@@ -62,13 +62,19 @@ s7-all-union-chain-5-boxes 1996
 # 5 over its other branches, not traced one by one
 # 147 before join 1322, when it was 156 already, not traced: 4 more to look whether the edge runs on past both of its faces at its ends
 # (PF11307), and 4 to look for an end on several faces, two for each end of the edge (PF13001)
-s7-blend-box-edge 191
+# 191 before PF13345: the sweep and the Boolean of its cut and the check whether it cuts the part are told now, the same
+# work as before (705 charge calls and 706 when it was 164)
+# 675 before PF11877: 80 more to look at both ends for a smooth edge where the foot could change support, a unit for each
+# entry read of the edges and faces there
+s7-blend-box-edge 755
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
 # 82 before issue 2585: 4 more to see that the pick is no rim of a ball (its ask, the edge, two faces);
 # one more for the look at the seam at a closed rim's vertex (issue 2623)
 # 95 before join 1318, when it was 98 already: 6 more to look for an old edge's record at the new corners (PF12829), and
 # 4 over the join's other branches, not traced one by one
-s7-blend-cylinder-rim 108
+# 108 before PF13345: told now as for the box's edge, the same work as before (1,138 charge calls, 1,139 now)
+# 12 more, as 120 before it: branches of join 1334 and of the releases before
+s7-blend-cylinder-rim 830
 s7-boolean-union-3-spheres-folded 73
 s7-combine-symmetric-difference 176
 s7-cut-circle-in-top-face 8

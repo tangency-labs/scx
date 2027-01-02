@@ -235,16 +235,7 @@ pub(crate) fn near<E>(
 /// From the segment `a` to the segment `b` where they are nearest: the direction tried, so
 /// it need not be exact.
 fn between(a: [Point3; 2], b: [Point3; 2]) -> Vec3 {
-    let foot = |p: Point3, [s, e]: [Point3; 2]| {
-        let d = e - s;
-        let dd = d.dot(d);
-        let t = if dd > 0.0 {
-            ((p - s).dot(d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        s + d * t
-    };
+    let foot = |p: Point3, [s, e]: [Point3; 2]| scx_num::line::nearest_on_segment(p, s, e).0;
     let mut tries = vec![
         foot(a[0], b) - a[0],
         foot(a[1], b) - a[1],

@@ -2,6 +2,8 @@
 //! Where a loop's moved segments meet again (PF5074, research 107 slice S8): SolidCraft's
 //! `cad_geom::loop_corner` tests, on scx's types.
 
+#![allow(clippy::unwrap_used, clippy::panic)]
+
 use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use scx_num::fmath;
@@ -76,6 +78,66 @@ fn an_opening_corner_is_closed_round_or_by_its_tangents() {
     // end tangents that run on as one line are joined by one line
     let straight = opening_corner(into, into, 1.0, Opening::Tangent);
     assert_eq!(straight.pieces().len(), 1);
+}
+
+/// Walls straight back on each other, in four directions and moved to either side: the arc goes half
+/// a turn round their end, the way `d` says, whatever the signs of the zeros in the directions, and
+/// where a rounding has turned one of them a little either way.
+#[test]
+fn a_corner_straight_back_is_closed_round_the_walls_end() {
+    for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        for d in [1.0, -1.0, 2.5, -2.5] {
+            for zeros in [[0.0, 0.0], [0.0, -0.0], [-0.0, 0.0], [-0.0, -0.0]] {
+                let signed = |v: f64, zero: f64| if v == 0.0 { zero } else { v };
+                let unit = |x: f64, y: f64, zero: f64| {
+                    let way = Vec2::new(signed(x, zero), signed(y, zero));
+                    way.normalized().expect("a direction")
+                };
+                round_the_end(unit(x, y, zeros[0]), unit(-x, -y, zeros[1]), d, 0.0);
+            }
+            for off in [1e-16, -1e-16, 1e-15, -1e-15, 1e-13, -1e-13] {
+                let way = Vec2::new(x, y);
+                let out = (-way + way.perp() * off).normalized().expect("a direction");
+                round_the_end(way.normalized().expect("a direction"), out, d, off.abs());
+            }
+        }
+    }
+}
+
+/// Checks the round corner at the origin between walls that run `into` it and back `out`, opposite
+/// to within `off`.
+fn round_the_end(into: UnitVec2, out: UnitVec2, d: f64, off: f64) {
+    let end = |along| CornerEnd { at: O, along };
+    let closed = opening_corner(end(into), end(out), d, Opening::Round);
+    let case = format!("{into:?} {out:?} {d}: {closed:?}");
+    let [arc @ Seg2::Arc { start, sweep, .. }] = closed.pieces() else {
+        panic!("{case}")
+    };
+    if off == 0.0 {
+        assert_eq!(*sweep, PI * d.signum(), "{case}");
+    }
+    assert!((sweep - PI * d.signum()).abs() <= 2.0 * off, "{case}");
+    near(arc.start().unwrap(), closed.end, 1e-14);
+    near(arc.end().unwrap(), closed.start, 1e-14);
+    // half way round it is ahead of the walls, where the way in goes on
+    let (sin, cos) = fmath::sin_cos(start + 0.5 * sweep);
+    assert!(Vec2::new(cos, sin).dot(*into) > 0.999, "{case}");
+}
+
+/// Away from straight back the sweep is the turn itself, also just beside it.
+#[test]
+fn a_corner_nearly_straight_back_turns_by_what_is_left() {
+    let end = |along| CornerEnd { at: O, along };
+    for open in [1e-9, 1e-6, 1e-3, 0.3] {
+        for side in [1.0, -1.0] {
+            let out = UnitVec2::from_angle(side * (PI - open)).expect("a direction");
+            let closed = opening_corner(end(UnitVec2::X), end(out), side, Opening::Round);
+            let [Seg2::Arc { sweep, .. }] = closed.pieces() else {
+                panic!("{closed:?}")
+            };
+            assert!((sweep - side * (PI - open)).abs() < 1e-14, "{sweep}");
+        }
+    }
 }
 
 /// Radii 1e6 and 0.002: the crossing lies on both circles within their rounding, whichever is

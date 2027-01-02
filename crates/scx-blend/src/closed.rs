@@ -232,6 +232,8 @@ pub(crate) struct Rims<'a> {
     proofs: Proofs,
     /// [`Rims::stops`].
     stops: bool,
+    /// [`Rims::ends_at_feet`].
+    ends_at_feet: bool,
     /// [`Rims::cut`].
     cut: crate::earlier_cut::CutEdges,
     /// Whether a trace past its faces takes the `SampledTrace` fork too ([`Rims::whole_round`]).
@@ -306,6 +308,7 @@ impl<'a> Rims<'a> {
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
             proofs: Proofs::Prove,
             stops: false,
+            ends_at_feet: false,
             cut: crate::earlier_cut::CutEdges::default(),
             whole_round: false,
             promotes: false,
@@ -398,6 +401,18 @@ impl<'a> Rims<'a> {
     pub(crate) const fn stopping(mut self, stops: bool) -> Self {
         self.stops = stops;
         self
+    }
+
+    /// These rims for a blend that ends on the walls standing in its way, or cuts under them
+    /// ([`crate::WallFoot`]).
+    pub(crate) const fn ending_at_feet(mut self, ends: bool) -> Self {
+        self.ends_at_feet = ends;
+        self
+    }
+
+    /// Whether the plan's blend ends on the walls standing in its way ([`Rims::ending_at_feet`]).
+    pub(crate) const fn ends_at_feet(&self) -> bool {
+        self.ends_at_feet
     }
 
     /// These rims for a pass of a blend whose passes before cut the edges `cut` short.

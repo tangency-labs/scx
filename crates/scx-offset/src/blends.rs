@@ -89,7 +89,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{Law, Section, Size};
-use scx_surface::{BlendSurface, Definition, Surface, one_sweep, same_surface};
+use scx_surface::{
+    BlendSurface, Definition, RecognizeKinds, Surface, SurfaceError, one_sweep, recognize_kinds,
+    same_surface,
+};
 
 use self::cuts::Meet;
 use crate::error::{
@@ -485,7 +488,12 @@ fn found_each(
                 let read = sampled(body, f, &asked, cx)?;
                 if moves == Moves::Turned
                     && let Some((supports, ..)) = &read
-                    && ends_on_a_blend(body, f, *supports)
+                    && cx.metered(&mut balance, |cx| {
+                        let (mut budget, stop) = (cx.budget(), cx.stop);
+                        let ends = ends_on_a_blend(body, f, *supports, (&mut budget, stop));
+                        cx.scratch.note_charged(budget.used());
+                        ends
+                    })?
                 {
                     return Err(unsupported(f, BlendWhy::Chain));
                 }
@@ -669,6 +677,23 @@ fn found_each(
             let stays = |c: &Carried| matches!(c.route, Route::Stays(_));
             if stays(c) && c.supports.contains(&n.face) {
                 continue;
+            }
+            // a round and the round it runs along, each moved in place by the one distance: each goes
+            // on its own net, and their edge is the later one's rail (row `PF13824`)
+            let moved = |c: &Carried| matches!(c.route, Route::Moved(_));
+            if moved(c) {
+                step()?;
+                let at = match &mut place {
+                    Some(at) => at,
+                    none => none.insert(placed(&out, &mut step)?),
+                };
+                let mate = at.get(&n.face).and_then(|i| out.get(*i));
+                let along = |o: &Carried| {
+                    moved(o) && (c.supports.contains(&o.face) || o.supports.contains(&c.face))
+                };
+                if mate.is_some_and(along) {
+                    continue;
+                }
             }
             let mut mitred = false;
             let mitres = picks == Picks::Read && round(c);
@@ -1948,7 +1973,8 @@ enum On {
     /// The records differ, as three makers write them ([`on_support`]; rows `PF4434`,
     /// `PF8990`): run on past the wall's end, or read on its net. Or a fourth: the round runs over
     /// the seam of a closed net and has the wall gone round more than once
-    /// ([`gone_round`], issue 2829). The round is moved in place
+    /// ([`gone_round`], issue 2829). Or a fifth: the round runs along another round, whose net it
+    /// keeps ([`rolled_on`], row `PF13824`). The round is moved in place
     /// ([`in_place`]), as the pin offsets a round on a B-spline wall as itself
     /// (`surface::procedural_blend::offset::procedural_offset` gives none there). Rolled again
     /// instead, the ball runs on past the wall's end over the offset of the wall alone, not of
@@ -2081,6 +2107,8 @@ fn beside(
             let Some(g) = body.face(n.face) else { continue };
             let wall = own.get(&n.face).unwrap_or_else(|| g.surface());
             pay(2 * record(g.surface()) + record(wall) + supports)?;
+            // a round that runs along another round stores that one's net for it (`rolled_on`)
+            let earlier = rolled_on(wall);
             let mut ran: Option<Option<Extent2d>> = None;
             let mut over: Option<Option<Extent3d>> = None;
             for (k, s) in blend.supports().iter().enumerate() {
@@ -2099,7 +2127,21 @@ fn beside(
                         Some(uv) => uv,
                         None => *ran.insert(ran_over(g, pay)?),
                     };
-                    kin = uv.is_some_and(|uv| on_support((g.surface(), uv), surface, rail, res));
+                    let read = own.contains_key(&n.face);
+                    kin = uv
+                        .is_some_and(|uv| on_support((g.surface(), uv, read), surface, rail, res));
+                }
+                if !kin && let (Some(net), Surface::Nurbs(on)) = (&earlier, surface) {
+                    let Surface::Nurbs(own) = net else { continue };
+                    kin = gone_round(own, on, res)
+                        || apart(own, on).is_some_and(|d| d <= res.zone().mm());
+                    if !kin && let Some(rail) = rails.get(k).copied().flatten() {
+                        let uv = match ran {
+                            Some(uv) => uv,
+                            None => *ran.insert(ran_over(g, pay)?),
+                        };
+                        kin = uv.is_some_and(|uv| on_support((net, uv, false), surface, rail, res));
+                    }
                 }
                 // One point set, whatever frame: a support whose face had its seam turned
                 // about its axis (the shell's seam step) is the same cylinder on another
@@ -2154,7 +2196,10 @@ fn beside(
 /// - the round ran past the end of its wall (row `PF1955`): its support is the wall's net run on
 ///   ruled past its sides ([`NurbsSurface::ruled_around`]), the wall's own net inside them;
 /// - the wall was put on its net for the offset ([`crate::read_nets`]): the support is still
-///   the procedural surface that net is of, over the same `uv`;
+///   the procedural surface that net is of, over the same `uv`. Or the support is a net over the
+///   wall's own box: a round rolled on a chamfer stores the chamfer's net, and the chamfer was `read`
+///   on its net here, made once more. Two nets of one box where none was read are compared as
+///   records, within the same zone, by [`beside`] and not here;
 /// - the wall was flat on a net when the round was rolled and is on its plane now, or the
 ///   other way round ([`flat_on`]). This compares the two records; no face changes its kind.
 ///
@@ -2173,7 +2218,7 @@ fn beside(
 /// assumed from it: the moved rail's gap from both faces is measured and the round recorded as
 /// owed ([`crate::moved_round`], [`Owed::MovedRound`]).
 fn on_support(
-    (g, uv): (&Surface, Extent2d),
+    (g, uv, read): (&Surface, Extent2d, bool),
     support: &Surface,
     rail: Extent2d,
     res: Resolution,
@@ -2196,17 +2241,30 @@ fn on_support(
     match support {
         Surface::Nurbs(s) => {
             let (d, to) = (wall.domain(), s.domain());
+            if to == d {
+                return read && one(wall, s);
+            }
             let past = to.min().x <= d.min().x
                 && to.min().y <= d.min().y
                 && to.max().x >= d.max().x
                 && to.max().y >= d.max().y;
-            past && to != d && wall.ruled_around(to).is_ok_and(|r| one(&r, s))
+            past && wall.ruled_around(to).is_ok_and(|r| one(&r, s))
         }
         Surface::Procedural(p) if !matches!(p.definition(), Definition::Blend(_)) => p
             .net_over(&scx_surface::one_period(support, uv))
             .is_some_and(|(net, _)| one(wall, net)),
         _ => false,
     }
+}
+
+/// The net a later round keeps for the round `wall` where it runs along it: the trace rolls the ball
+/// on that net, whose points are the round's at the same `uv` (`Procedural::exact_shared_net`). `None` for
+/// a wall that is no stored blend. Row `PF13824`.
+fn rolled_on(wall: &Surface) -> Option<Surface> {
+    let Surface::Procedural(p) = wall else {
+        return None;
+    };
+    p.exact_shared_net().cloned().map(Surface::Nurbs)
 }
 
 /// Whether `support` is the closed net `wall` gone round more than once
@@ -2952,18 +3010,67 @@ fn sampled(
 /// Whether the net round `f` ends on a face that may be a second blend: a stored one, or a cone,
 /// a torus or a net, which one can be written as. What stands on a net is not read as a blend
 /// (`turn::stop` reads those on a cylinder), and left in place while its round comes off it is
-/// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138).
-fn ends_on_a_blend(body: &Brep, f: FaceId, supports: [FaceId; 2]) -> bool {
-    body.face(f)
-        .into_iter()
-        .flat_map(|x| x.uses().flat_map(|u| u.edge().fins()))
-        .filter(|n| n.face != f && !supports.contains(&n.face))
-        .filter_map(|n| body.face(n.face))
-        .any(|g| match g.surface() {
-            Surface::Cone(_) | Surface::Torus(_) | Surface::Nurbs(_) => true,
-            Surface::Procedural(p) => matches!(p.definition(), Definition::Blend(_)),
+/// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138). A net that is a plane all over is
+/// none, as a plane is none: a plate's top on an exact spline copy (issue 3968).
+///
+/// perf: the plane's certificate for each net across the round's ends.
+///
+/// # Errors
+///
+/// The budget's end and a stop; a net the certificate can't be built for.
+fn ends_on_a_blend(
+    body: &Brep,
+    f: FaceId,
+    supports: [FaceId; 2],
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    let mut ends: BTreeSet<FaceId> = BTreeSet::new();
+    for u in face.uses() {
+        for n in u.edge().fins() {
+            feet::pay((&mut *budget, stop))?;
+            ends.insert(n.face);
+        }
+    }
+    for g in ends {
+        if g == f || supports.contains(&g) {
+            continue;
+        }
+        let blend = match body.face(g).map(scx_brep::Face::surface) {
+            Some(Surface::Cone(_) | Surface::Torus(_)) => true,
+            Some(s @ Surface::Nurbs(n)) => {
+                feet::pay((&mut *budget, stop))?;
+                !is_a_plane((s, n.domain()), body.resolution(), (&mut *budget, stop))?
+            }
+            Some(Surface::Procedural(p)) => matches!(p.definition(), Definition::Blend(_)),
             _ => false,
-        })
+        };
+        if blend {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the net `s` is proved a plane over its domain `over`, within the resolution.
+///
+/// # Errors
+///
+/// The budget's end and a stop.
+fn is_a_plane(
+    (s, over): (&Surface, Extent2d),
+    res: Resolution,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
+    let (within, kind) = (res.zone_accuracy(), RecognizeKinds::Plane);
+    match recognize_kinds(s, &over, within, kind, budget, stop) {
+        Ok(read) => Ok(read.is_some()),
+        Err(SurfaceError::Exhausted(_)) => Err(OffsetError::Exhausted),
+        Err(SurfaceError::Stopped) => Err(OffsetError::Stopped),
+        Err(e) => Err(OffsetError::Local(e.into())),
+    }
 }
 
 /// The pin's offset rail tangency, degrees (`offset_faces::TANGENCY_TOL_DEG`).
@@ -4230,7 +4337,10 @@ fn rebuild<K>(
                 .filter(|o| o.supports.iter().all(|s| c.supports.contains(s)))
                 .map(|o| o.face)
                 .collect();
-            edges = own_piece(&was, &moved, (c, &rivals), &edges).ok_or_else(no_edge)?;
+            edges = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+                own_piece(&was, &moved, (c, &rivals), &edges, (budget, stop))
+            })?
+            .ok_or_else(no_edge)?;
         }
         // An edge the input already had beside neither the blend nor its supports' meet (a
         // sharp edge the move ran a support's edge on into: a tread raised flush with the top
@@ -4305,7 +4415,9 @@ fn rebuild<K>(
         let ids: Vec<FaceId> = peers.iter().map(|o| o.face).collect();
         if ids.len() > 1 {
             for o in peers {
-                let own = own_piece(&was, &moved, (o, &ids), &edges);
+                let own = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+                    own_piece(&was, &moved, (o, &ids), &edges, (budget, stop))
+                })?;
                 for e in own.into_iter().flatten() {
                     owners.insert(e, vec![o.face]);
                 }
@@ -5330,15 +5442,22 @@ fn own_stretch<K>(
 /// and the move keep, or for a round nothing caps the one the seams that ended at it end on
 /// ([`ended`]). `None` unless exactly one round, `c`, matches that piece. The other rounds
 /// must each match one piece, but two of them may match the same one.
+///
+/// # Errors
+///
+/// Stopped or exhausted, in [`ended::Ended::among`].
 fn own_piece(
     was: &Stood<'_>,
     moved: &Brep,
     (c, rivals): (&Carried, &[FaceId]),
     edges: &[EdgeId],
-) -> Option<Vec<EdgeId>> {
-    let mut pieces = end_to_end(moved, edges)?;
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Vec<EdgeId>>, OffsetError> {
+    let Some(mut pieces) = end_to_end(moved, edges) else {
+        return Ok(None);
+    };
     if pieces.len() != rivals.len() {
-        return None;
+        return Ok(None);
     }
     let ends: Vec<BTreeSet<FaceId>> = pieces
         .iter()
@@ -5349,7 +5468,9 @@ fn own_piece(
                 .collect()
         })
         .collect();
-    let by_seam = was.ended.among(pieces.iter().map(|(of, _)| of.as_slice()));
+    let by_seam = was
+        .ended
+        .among(pieces.iter().map(|(of, _)| of.as_slice()), (budget, stop))?;
     let left = |round: FaceId| -> Option<usize> {
         let caps: BTreeSet<FaceId> = was
             .body
@@ -5365,11 +5486,13 @@ fn own_piece(
             (0..ends.len()).filter(|&i| ends.get(i).is_some_and(|faces| caps.is_subset(faces)));
         on.next().filter(|_| on.next().is_none())
     };
-    let mine = left(c.face)?;
+    let Some(mine) = left(c.face) else {
+        return Ok(None);
+    };
     let paired = rivals
         .iter()
         .all(|&r| left(r).is_some_and(|i| (i == mine) == (r == c.face)));
-    paired.then(|| pieces.swap_remove(mine).0)
+    Ok(paired.then(|| pieces.swap_remove(mine).0))
 }
 
 #[cfg(test)]
@@ -5721,11 +5844,32 @@ mod pf4434 {
         let wall = Surface::from(bilinear(u, v, [0.0; 2]));
         let tilted = bilinear(u, v, [-8e-6, 8e-6]).ruled_around(to).unwrap();
         let (at, support) = (span(u, v), Surface::from(tilted));
-        let on = |rail, at| on_support((&wall, at), &support, rail, res);
+        let on = |rail, at| on_support((&wall, at, false), &support, rail, res);
         assert!(on(span(u, [0.2; 2]), at));
         assert!(!on(span([h, h + 1.25 * l], [0.2; 2]), at));
         // and so for the wall's own region
         assert!(!on(span(u, [0.2; 2]), span([h, h + 1.25 * l], v)));
+    }
+
+    /// A support that is a net over the wall's own box is the wall where the wall was read on its net
+    /// and the two are within the zone, 1e-5: 9e-6 apart they are one, 1.1e-5 apart they are not.
+    /// A wall no read made is not taken for it at either.
+    #[test]
+    fn a_support_over_the_same_box_is_a_read_wall_within_the_zone() {
+        let (u, res) = ([0.0, 1.0], Document::default().resolution());
+        let (wall, all) = (Surface::from(bilinear(u, u, [0.0; 2])), span(u, u));
+        for (off, one) in [(9e-6, true), (1.1e-5, false)] {
+            let support = Surface::from(bilinear(u, u, [off; 2]));
+            assert_eq!(
+                on_support((&wall, all, true), &support, all, res),
+                one,
+                "{off}"
+            );
+            assert!(
+                !on_support((&wall, all, false), &support, all, res),
+                "{off}"
+            );
+        }
     }
 
     /// A wall whose uses run on past its net's open end, as far as a body's check allows (a use
@@ -5774,7 +5918,7 @@ mod pf4434 {
                 Frame::new(Point3::new(0.0, 0.0, 1.0 - 4e-6), Vec3::Z, Vec3::X).unwrap(),
             );
             let (p, res) = (Surface::Plane(plane), body.resolution());
-            let on = |at| on_support((g.surface(), at), &p, whole, res);
+            let on = |at| on_support((g.surface(), at, false), &p, whole, res);
             assert!(on(g.uv_box().unwrap()));
             assert_eq!(on(ran), flat, "tilt {tilt}");
         }

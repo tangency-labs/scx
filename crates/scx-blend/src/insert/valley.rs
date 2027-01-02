@@ -901,7 +901,6 @@ impl Insert<'_> {
     /// the apex once and the base once, crosses the sphere in one arc between those cuts,
     /// and the fold `k` stands off the ball by more than the resolution on the cap (on E10
     /// and E7 the knot line lies in the cap's plane).
-    #[allow(clippy::too_many_lines)]
     pub(super) fn valley_cap(
         &mut self,
         chain: usize,
@@ -1171,7 +1170,6 @@ impl Insert<'_> {
     /// one section edge, the piece past's from its `w` to the foot, used by both pieces; no
     /// arc and no lune face. The sphere it leaves out, no wider than the resolution, is
     /// recorded as a removal ([`shared_area`], `Insert::feet_shared`).
-    #[allow(clippy::too_many_lines)]
     fn far_cap(
         &mut self,
         chain: usize,

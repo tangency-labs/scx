@@ -23,16 +23,11 @@
 //! round with its end face (rows `BL14h`, `BL7p`), certified on both surfaces, and an end
 //! face the trace cannot follow as one graph over the rib is refused
 //! ([`crate::GeomError::RibNeedsGeneral`]). That rib may still cross the end face's other
-//! edges: those blends are cut at the creases instead ([`crate::end_fits`], row `PF819`). No case
-//! reached such a cut (80 `BL28` as built: slots, holes, steps and corners made by one pass
-//! or two each built or were refused earlier by name). So it is an invariant, not a
-//! refusal: debug builds ask each neighbour pair the certified crossing test (at most
-//! `NEIGHBOUR_WORK` units each) and assert that none crosses; release builds do not ask.
-//! The supports (the faces across the blend face's edges whose surface is a support's) are
-//! not asked: the blend face is tangent to them along its rails by construction. Nor are
-//! the faces the same pass made (a neighbouring round, a corner's fill): they are built to
-//! meet the blend face along what they share, and their tangent contact is what the
-//! crossing test leaves undecided at the most work. A fill face keeps the vertex rule above.
+//! edges: those blends are cut at the creases instead ([`crate::end_fits`], row `PF819`). So
+//! these pairs are not asked here, in any build. Debug builds asked them until row `PF13345`,
+//! and none ever crossed; it made a blend cost more work there than in a release build, so a
+//! limit that was enough in one was not in the other. `tests/neighbour.rs` asks them of what is
+//! built ([`scx_check::faces_cross`]).
 //!
 //! **Loops left outside** (row `PF677`). A hole's mouth that lies whole in the strip a blend
 //! takes off a face is met by no rail, so the trimmed face would keep its loop outside its
@@ -49,13 +44,7 @@
 //!
 //! **Cost.** Each new face's box against the body's box tree ([`Brep::faces_meeting`]); a face
 //! that shares no vertex with the new face goes to `scx_check`'s certified crossing test
-//! ([`scx_check::faces_cross_pairs`], `CF3`/`CF4`). In debug builds a neighbour of a blend
-//! face goes there only when the half-space test does not part them first ([`apart`]): where
-//! either face is a plane and the other's box lies within the pair's coincidence of one
-//! closed side of it (an end face square to a straight round, the usual case), no crossing
-//! past the coincidence is possible and the pair is not asked. A neighbour pair that is
-//! asked gets at most `NEIGHBOUR_WORK` (2048 units): a round that ends on a curved end face
-//! (a blend net, a NURBS face) can take the crossing test far longer than the round itself.
+//! ([`scx_check::faces_cross_pairs`], `CF3`/`CF4`).
 //!
 //! **The fit.** For a circular round of constant radius between two planes along a line (the
 //! cylinder face), the section is the same at every station, and each part of the boundary
@@ -88,15 +77,15 @@
 //! **Pairs across a partner round** (row `NP1`): a new face and a face it shares no vertex
 //! with, where a face of the same pass shares an edge with each (a turn's round, the other
 //! round of the turn, and that round's side face). They are built to meet within a round's
-//! width of each other, so they share at most `NEIGHBOUR_WORK` (2048 units) each on average,
-//! as neighbour pairs do. On 851 `arc-and-upright` the turn's torus ends 0.003 mm
+//! width of each other, so they share at most `PARTNER_WORK` (2048 units) each on average,
+//! so that their cost is bounded. On 851 `arc-and-upright` the turn's torus ends 0.003 mm
 //! off the upright's plane, and the test took 15 million units (28 s) to settle that the two
 //! do not cross. Every other far pair is asked as before, from the pass's whole budget.
 //!
 //! **Not decided here.** A pair the crossing test leaves undecided is not a refusal (the
-//! blend is built, as before the check; a grown wall's pair is owed), unless the caller's budget
-//! is what ran out on it: with no crossing found, that is said ([`InsertError::Exhausted`]). A
-//! grown wall's pair is owed then too. A cavity or a loose solid wholly inside the region a
+//! blend is built, as before the check; a grown wall's pair is owed). What a pair may take does not
+//! depend on what is left of the caller's budget: one that does not pay for it all has run out
+//! ([`InsertError::Exhausted`], row `PF13345`). A cavity or a loose solid wholly inside the region a
 //! round takes crosses no face: its place is asked of the finished blend ([`crate::nested`],
 //! row PF7378).
 
@@ -166,11 +155,32 @@ pub struct BreaksThrough {
 }
 
 impl BreaksThrough {
+    /// One of the round of `edge`, for a test of what it names.
+    #[cfg(test)]
+    pub(crate) const fn of_round(edge: EdgeId, ask: usize) -> Self {
+        Self {
+            by: Breaker::Round { edge, ask },
+            at: Point3::ORIGIN,
+            depth: Length::ZERO,
+            opens: None,
+            fit: None,
+        }
+    }
+
     /// This crossing with its round's ask read by `given` (an ask index of the asks given
     /// where the blend ran on fewer, [`crate::blend_with`]).
     pub(crate) fn ask_as(&mut self, given: impl FnOnce(usize) -> usize) {
         if let Breaker::Round { ask, .. } = &mut self.by {
             *ask = given(*ask);
+        }
+    }
+
+    /// This crossing with its round's edge read by `to` (the pick an edge of a cut body is a piece of); a
+    /// fill names a vertex, which no cut changes.
+    pub(crate) fn edge_as(&mut self, to: impl FnOnce(EdgeId) -> EdgeId) {
+        match &mut self.by {
+            Breaker::Round { edge, .. } => *edge = to(*edge),
+            Breaker::Fill { .. } => {}
         }
     }
 
@@ -478,8 +488,9 @@ fn feet_on(body: &Brep, edge: EdgeId, s: &Straight, x: f64) -> bool {
     })
 }
 
-/// The most work the crossing test spends on one neighbour pair (row `BL28`, module docs).
-const NEIGHBOUR_WORK: u64 = 2048;
+/// The most work, on average, the crossing test spends on a pair across a partner round (row
+/// `NP1`, module docs).
+const PARTNER_WORK: u64 = 2048;
 
 /// Whether the faces `a` and `b` are proved not to cross past their coincidence by a plane
 /// between them (module docs): one of them is a plane, and the other's box, shrunk by the
@@ -525,24 +536,6 @@ pub(crate) fn shrunk_span(body: &Brep, q: Face<'_>, o: Point3, normal: Vec3) -> 
     let rim = q.rim_accuracy().unwrap_or(Accuracy::ZERO);
     let grown = rim.length().mm() + body.resolution().zone().mm() - 64.0 * f64::EPSILON * reach;
     Some([lo + grown, hi - grown])
-}
-
-/// The faces across a blend face's edges that lie on one of its supports' surfaces: the two
-/// a rolled ball rests on, or the edge roll's one ([`MadeBlend::OnEdge`]; its rim edge is no
-/// support's surface).
-fn supports(face: Face<'_>, m: &MadeFace) -> BTreeSet<FaceId> {
-    let on: &[scx_surface::blend::Support] = match m.blend() {
-        MadeBlend::Rolled(b) => b.supports(),
-        MadeBlend::OnEdge(e) => core::slice::from_ref(e.support()),
-        MadeBlend::Filled { .. } => &[],
-    };
-    face.loops()
-        .flat_map(scx_brep::Loop::uses)
-        .flat_map(|u| u.edge().uses())
-        .map(scx_brep::Use::face)
-        .filter(|f| f.id() != face.id() && on.iter().any(|s| s.surface() == f.surface()))
-        .map(Face::id)
-        .collect()
 }
 
 /// The faces across an edge of `face`.
@@ -698,14 +691,13 @@ fn beside(
 }
 
 /// The room check of one pass (module docs) on its blended body `out`, whose new faces are
-/// `made` and the fills of `corners`, with `changes` from the pass's body to `out`.
+/// `made` and the fills of `corners`.
 ///
 /// # Errors
 ///
 /// [`InsertError::Consumed`] for a loop left outside its face, and [`breaks`]' errors.
 pub(crate) fn room(
     out: &Brep,
-    changes: &Changes,
     made: &[MadeFace],
     corners: &[MadeCorner],
     budget: &mut Budget,
@@ -774,13 +766,14 @@ pub(crate) fn room(
             }
         }
     }
-    breaks(out, changes, made, corners, budget, cx)
+    breaks(out, made, corners, budget, cx)
 }
 
 /// The most work the crossing test spends on one pair of a chamfer and a wall it was held at (row
 /// PF11295): these are few, and a pair left open is a debt on the result. Two that touch
-/// at a point take the most.
-const WALL_WORK: u64 = 1 << 16;
+/// at a point take the most. The check counts the boxes its bands only look at too (row PF9430), on
+/// average about 2 % more units for the same work: a chamfer's pair that took 64,951 takes 66,298.
+const WALL_WORK: u64 = (1 << 16) + (1 << 12);
 
 /// What [`cross_beside`] found.
 #[derive(Debug, Default)]
@@ -808,21 +801,15 @@ pub(crate) fn cross_beside(
     let mut own = WALL_WORK.saturating_mul(pairs.len() as u64);
     for &(made, wall) in pairs {
         crate::insert::spend(budget, stop)?;
-        let short = budget.remaining() < own;
-        let mut share = Budget::new(own.min(budget.remaining()));
+        // the share is the same whatever is left, so a pair ends at its own cap or at the budget's end
+        let mut share = budget.part(own);
         let asked = scx_check::faces_cross_pairs(out, &[(made, wall)], &mut share, stop);
-        // a charge that fails is recorded, so it leaves more used than the share holds
-        let used = share.used().min(share.limit());
-        budget.record(used);
+        // a charge that fails is recorded, so it leaves more charged than the share holds
+        let used = share.charged().min(own);
         own -= used;
-        let (found, undecided) = match asked {
-            Ok(answer) => answer,
-            Err(CheckError::Exhausted { .. }) if !short => {
-                beside.open.push(made);
-                continue;
-            }
-            Err(CheckError::Exhausted { .. }) => return Err(spent(budget)),
-            Err(e) => return Err(lift(e)),
+        let Some((found, undecided)) = settled(asked, used, budget)? else {
+            beside.open.push(made);
+            continue;
         };
         if let Some(at) = found.iter().find_map(|f| match f {
             Finding::FacesCross { witness, .. } => Some(*witness),
@@ -831,25 +818,13 @@ pub(crate) fn cross_beside(
             beside.crossed = Some((made, at));
             return Ok(beside);
         }
-        let mut open = undecided.iter().filter_map(left_open).peekable();
-        if open.peek().is_none() {
-            continue;
+        if undecided.iter().any(|u| left_open(u).is_some()) {
+            beside.open.push(made);
         }
-        if short && open.any(|(_, lost)| lost) {
-            return Err(spent(budget));
-        }
-        beside.open.push(made);
     }
     beside.open.sort_unstable();
     beside.open.dedup();
     Ok(beside)
-}
-
-/// The refusal of a test that what was left of `budget` cut short.
-const fn spent(budget: &Budget) -> InsertError {
-    InsertError::Exhausted(Exhausted {
-        limit: budget.limit(),
-    })
 }
 
 /// The size of the chamfer `m` is the face of; `None` for any other section.
@@ -890,7 +865,6 @@ fn creased(m: &MadeFace, face: Face<'_>, budget: &mut Budget) -> Result<Option<f
 /// order), [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 pub(crate) fn breaks(
     out: &Brep,
-    changes: &Changes,
     made: &[MadeFace],
     corners: &[MadeCorner],
     budget: &mut Budget,
@@ -900,34 +874,7 @@ pub(crate) fn breaks(
     let new = new_faces(made, corners);
     let made_ids: BTreeSet<FaceId> = new.iter().map(|&(id, _)| id).collect();
     let mut pairs = BTreeSet::new();
-    // (new face, neighbour) pairs asked under row BL28, in debug builds only: everything of
-    // that row sits behind `cfg!(debug_assertions)`, so a release build runs BL40's check alone
-    let mut neighbours = BTreeSet::new();
-    // the faces this pass made, which BL28 does not ask of each other: its rounds and fills,
-    // and the faces it created otherwise (a corner's faces, row PT67g'c), less the pieces of
-    // a face it cut
-    let fresh: BTreeSet<FaceId> = if cfg!(debug_assertions) {
-        let pieces: BTreeSet<FaceId> = changes
-            .faces
-            .split
-            .iter()
-            .flat_map(|s| s.pieces.iter().copied())
-            .collect();
-        new.iter()
-            .map(|&(id, _)| id)
-            .chain(
-                changes
-                    .faces
-                    .created
-                    .iter()
-                    .map(|&(id, _)| id)
-                    .filter(|id| !pieces.contains(id)),
-            )
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
-    for &(id, by) in &new {
+    for &(id, _) in &new {
         let Some(face) = out.face(id) else {
             continue;
         };
@@ -935,13 +882,6 @@ pub(crate) fn breaks(
             continue;
         };
         let near = vertices(face);
-        let on = match by {
-            Breaker::Round { .. } if cfg!(debug_assertions) => made
-                .iter()
-                .find(|m| m.face() == id)
-                .map(|m| supports(face, m)),
-            Breaker::Round { .. } | Breaker::Fill { .. } => None,
-        };
         for other in out.faces_meeting(bx) {
             let o = other.id();
             if o == id || other.bounding_box().is_none() {
@@ -951,13 +891,7 @@ pub(crate) fn breaks(
                 .loops()
                 .any(|l| l.uses().any(|u| near.contains(&u.start().id())))
             {
-                let Some(on) = &on else {
-                    continue;
-                };
-                if on.contains(&o) || fresh.contains(&o) || apart(out, face, other) {
-                    continue;
-                }
-                neighbours.insert((id, o));
+                continue;
             }
             pairs.insert((id.min(o), id.max(o)));
         }
@@ -967,14 +901,7 @@ pub(crate) fn breaks(
     if pairs.is_empty() {
         return Ok(());
     }
-    let (near, far): (Vec<_>, Vec<_>) = if cfg!(debug_assertions) {
-        pairs
-            .into_iter()
-            .partition(|&(a, b)| neighbours.contains(&(a, b)) || neighbours.contains(&(b, a)))
-    } else {
-        (Vec::new(), pairs.into_iter().collect())
-    };
-    // a pair across a partner round shares at most `NEIGHBOUR_WORK` on average (module docs,
+    // a pair across a partner round shares at most `PARTNER_WORK` on average (module docs,
     // row NP1); every other far pair is asked as before
     let partnered = |a: FaceId, b: FaceId| {
         out.face(a).is_some_and(|fa| {
@@ -983,7 +910,7 @@ pub(crate) fn breaks(
                 .any(|&y| out.face(y).is_some_and(|fy| across(fy).contains(&b)))
         })
     };
-    let (partners, far): (Vec<_>, Vec<_>) = far.into_iter().partition(|&(a, b)| {
+    let (partners, far): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|&(a, b)| {
         (made_ids.contains(&a) && partnered(a, b)) || (made_ids.contains(&b) && partnered(b, a))
     });
     // the decision site RoomCross (row PF3871): under `Proofs::Sample` the far and partner
@@ -1002,28 +929,10 @@ pub(crate) fn breaks(
         cx.settle(asked, None)
     };
     // a wall a round grew is clear of what lies beside it only where that is proved
-    let mut spent = false;
-    for (pair, lost) in &open {
+    for pair in &open {
         if let Some(&(wall, _)) = grown.get(pair) {
             cx.defer_at(Owed::CrossPairs, Some(Entity::Face(wall)));
-        } else {
-            spent |= lost;
         }
-    }
-    if !near.is_empty() {
-        // row BL28's pairs share at most `NEIGHBOUR_WORK` each (module docs)
-        let cap = NEIGHBOUR_WORK
-            .saturating_mul(near.len() as u64)
-            .min(budget.remaining());
-        let mut share = Budget::new(cap);
-        let (more, _undecided) =
-            scx_check::faces_cross_pairs(out, &near, &mut share, stop).map_err(lift)?;
-        // the share is at most what was left, so this charge fits
-        budget.record(share.used());
-        debug_assert!(
-            !more.iter().any(|f| matches!(f, Finding::FacesCross { .. })),
-            "row BL28: a blend face cuts a neighbour that is not its support: {more:?}"
-        );
     }
     // the partner pairs' findings come after the others': back into pair order, as
     // `scx_check` lists one call's
@@ -1058,14 +967,7 @@ pub(crate) fn breaks(
             .find_map(|&(a, b, at, depth)| grown.get(&(a, b)).map(|&(_, by)| (a, by, at, depth)))
     };
     let Some((face, by, at, depth)) = own.or_else(walls) else {
-        // a pair no debt stands for, lost to the caller's budget: a larger one asks it again
-        return if spent {
-            Err(InsertError::Exhausted(Exhausted {
-                limit: budget.limit(),
-            }))
-        } else {
-            Ok(())
-        };
+        return Ok(());
     };
     let across: Vec<FaceId> = crossed
         .iter()
@@ -1218,9 +1120,8 @@ fn grown_pairs(
     pairs
 }
 
-/// What [`far_crossings`] found, and the pairs it left undecided, each with whether the caller's
-/// budget is what ran out on it.
-type Crossings = (Vec<Finding>, Vec<((FaceId, FaceId), bool)>);
+/// What [`far_crossings`] found, and the far pairs it left undecided.
+type Crossings = (Vec<Finding>, Vec<(FaceId, FaceId)>);
 
 /// The pair `u` leaves undecided, and whether for the budget it was asked with
 /// ([`Why::Exhausted`]: a larger one grants it more).
@@ -1236,11 +1137,17 @@ pub(crate) fn left_open(u: &Undecided) -> Option<((FaceId, FaceId), bool)> {
     }
 }
 
-/// The crossings of the far pairs `far` (from the pass's whole budget) and the partner pairs
-/// `partners` (at most `NEIGHBOUR_WORK` each on average, module docs, row NP1) of `out`,
-/// asked with the general intersector's march `march`: the far pairs' findings, then the
-/// partner pairs'; and the pairs of `far` left undecided, with those of `partners` that what was
-/// left of the budget, not their own cap, cut short.
+/// The crossings of the far pairs `far` and the partner pairs `partners` (at most
+/// `PARTNER_WORK` each on average, module docs, row NP1) of `out`, asked with the general
+/// intersector's march `march`: the far pairs' findings, then the partner pairs'; and the pairs
+/// of `far` left undecided.
+///
+/// What a pair may take does not depend on what is left of `budget`, so the answer is the same on
+/// every budget that pays for it; one that does not is the budget's end, whatever was found before.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 fn far_crossings(
     out: &Brep,
     far: &[(FaceId, FaceId)],
@@ -1249,26 +1156,48 @@ fn far_crossings(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Crossings, InsertError> {
-    let (mut found, undecided) =
-        scx_check::faces_cross_pairs_marched(out, far, march, budget, stop).map_err(lift)?;
-    let mut open: Vec<_> = undecided.iter().filter_map(left_open).collect();
+    let mut ask = |pairs: &[(FaceId, FaceId)], most: u64| {
+        let mut share = budget.part(most);
+        let asked = scx_check::faces_cross_pairs_marched(out, pairs, march, &mut share, stop);
+        settled(asked, share.charged(), budget)?
+            .ok_or(InsertError::Exhausted(Exhausted { limit: most }))
+    };
+    let (mut found, undecided) = ask(far, u64::MAX)?;
+    let open = undecided
+        .iter()
+        .filter_map(left_open)
+        .map(|(pair, _)| pair)
+        .collect();
     if !partners.is_empty() {
-        let cap = NEIGHBOUR_WORK
-            .saturating_mul(partners.len() as u64)
-            .min(budget.remaining());
-        let mut share = Budget::new(cap);
-        let (more, undecided) =
-            scx_check::faces_cross_pairs_marched(out, partners, march, &mut share, stop)
-                .map_err(lift)?;
-        // under its own cap the share is what was left of the caller's budget
-        if cap < NEIGHBOUR_WORK.saturating_mul(partners.len() as u64) {
-            open.extend(undecided.iter().filter_map(left_open).filter(|o| o.1));
-        }
-        // the share is at most what was left, so this charge fits
-        budget.record(share.used());
-        found.extend(more);
+        let most = PARTNER_WORK.saturating_mul(partners.len() as u64);
+        found.extend(ask(partners, most)?.0);
     }
     Ok((found, open))
+}
+
+/// What a search `asked` on a share of `budget` found, the `used` units of the share charged to `budget`
+/// whatever became of it. `None` where the share ended and `budget` pays for it.
+///
+/// # Errors
+///
+/// A stop, before a budget that ran out beside it; then the budget's end.
+fn settled<T>(
+    asked: Result<T, CheckError>,
+    used: u64,
+    budget: &mut Budget,
+) -> Result<Option<T>, InsertError> {
+    let paid = budget.charge(used);
+    match asked {
+        Ok(found) => {
+            paid?;
+            Ok(Some(found))
+        }
+        Err(CheckError::Exhausted { .. }) => {
+            paid?;
+            Ok(None)
+        }
+        Err(e) => Err(lift(e)),
+    }
 }
 
 /// The crossing test's refusal as the room check's.
@@ -1479,6 +1408,29 @@ mod tests {
     use scx_testkit::bodies::made;
     use std::sync::Arc;
 
+    /// Row PF13345: what a search on a share spent is the caller's, also where it was stopped or ran out, and
+    /// a stop is told before a budget that ran out beside it.
+    #[test]
+    fn a_share_is_paid_for_whatever_became_of_its_search() {
+        let ask = |answer: Result<u8, CheckError>, had: u64| {
+            let mut budget = Budget::new(had);
+            (settled(answer, 5, &mut budget), budget.charged())
+        };
+        for had in [3, 5, 9] {
+            let (got, paid) = ask(Err(CheckError::Cancelled), had);
+            assert!(matches!(got, Err(InsertError::Stopped)), "{had}: {got:?}");
+            assert_eq!(paid, 5, "{had}");
+        }
+        for answer in [Ok(1), Err(CheckError::Exhausted { limit: 4 })] {
+            let found = answer.ok();
+            let (got, paid) = ask(answer, 5);
+            assert_eq!((got.unwrap(), paid), (found, 5));
+            let (got, paid) = ask(answer, 3);
+            let end = matches!(got, Err(InsertError::Exhausted(Exhausted { limit: 3 })));
+            assert!(end && paid == 5, "{got:?}");
+        }
+    }
+
     /// Row PF11295: a pair is paid for as it is asked, and one the caller's budget cuts short is the
     /// budget's end at every size, never a pair with no crossing.
     #[test]
@@ -1675,21 +1627,12 @@ mod tests {
                     .any(|(&(a, b), &(wall, _))| (a == end || b == end) && bored(wall)),
                 "turn {turn}: {pairs:?}"
             );
-            // asked, every pair is decided; with no work to ask them the pairs of the round itself
-            // say so, and each grown wall owes the proof, on itself, and nothing else does
+            // asked, every pair is decided and nothing is owed; with no work to ask them that is said
             let owed = |mut budget: Budget| -> (Result<(), InsertError>, BTreeSet<FaceId>) {
                 let mut plain = scx_brep::op::PlainCx::new();
                 let mut cx = plain.cx(&doc);
                 let mark = cx.scratch.owed_mark();
-                let changes = &done.done.changes;
-                let said = breaks(
-                    out,
-                    changes,
-                    &done.made,
-                    &done.corners,
-                    &mut budget,
-                    &mut cx,
-                );
+                let said = breaks(out, &done.made, &done.corners, &mut budget, &mut cx);
                 let notes = cx.scratch.take_owed(mark);
                 let walls = notes
                     .iter()
@@ -1709,27 +1652,32 @@ mod tests {
                 matches!(said, Err(InsertError::Exhausted(_))),
                 "turn {turn}: {said:?}"
             );
-            assert_eq!(owing, walls, "turn {turn}");
-            // review 1384V: whatever the grant, a pair left open for want of it says so, among the far
-            // pairs and the partners alike, and is never one the test could not decide
+            assert_eq!(owing, BTreeSet::new(), "turn {turn}");
+            // whatever the grant, it is the answer of an unlimited one or the budget's end (review
+            // 1384V, row PF13345), among the far pairs and the partners alike
             let all: Vec<_> = pairs.keys().copied().collect();
             for (far, partners) in [(&all[..], &[][..]), (&[][..], &all[..])] {
                 let ask = |grant: u64| {
                     let (mut budget, go) = (Budget::new(grant), Stop::new());
                     let got = far_crossings(out, far, partners, March::PROVED, &mut budget, &go);
-                    (got.unwrap(), budget.used())
+                    (got, budget.used())
                 };
                 let (got, whole) = ask(u64::MAX);
+                let got = got.unwrap();
                 assert!(got.0.is_empty() && got.1.is_empty(), "turn {turn}: {got:?}");
+                let (exact, used) = ask(whole);
+                let exact = exact.unwrap();
+                assert!(
+                    exact.0.is_empty() && exact.1.is_empty(),
+                    "turn {turn}: {exact:?}"
+                );
+                assert_eq!(used, whole, "turn {turn}");
                 let step = usize::try_from(whole / 24 + 1).unwrap();
-                let mut lost = 0;
                 for grant in (0..whole).step_by(step).chain([whole - 1]) {
-                    let ((found, open), _) = ask(grant);
-                    assert!(found.is_empty(), "turn {turn}, {grant}: {found:?}");
-                    assert!(open.iter().all(|o| o.1), "turn {turn}, {grant}: {open:?}");
-                    lost += open.len();
+                    let (said, _) = ask(grant);
+                    let ended = matches!(said, Err(InsertError::Exhausted(_)));
+                    assert!(ended, "turn {turn}, {grant}: {said:?}");
                 }
-                assert!(lost >= all.len(), "turn {turn}: {lost}");
                 // and the check of the whole blend: the budget's end, or its answer at any grant
                 for grant in (0..4 * whole).step_by(4 * step) {
                     let (said, owing) = owed(Budget::new(grant));

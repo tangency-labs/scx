@@ -40,7 +40,6 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{Definition, Plane, Procedural, Revolution};
 
-use super::axis_touch::clipped;
 use super::section::Order;
 use super::{Contact, Intersection, IntersectionCurve};
 
@@ -156,7 +155,8 @@ fn inside(
     local: &impl Fn(Point3) -> Point2,
 ) -> bool {
     let (lo, hi) = (pe.min(), pe.max());
-    let Some(first) = clipped(c.clone(), v) else {
+    let over = v.intersect(c.domain());
+    let Some(first) = over.and_then(|v| c.trimmed(v).ok()) else {
         return false;
     };
     let mut work = vec![(first, 0_u32)];
@@ -186,4 +186,34 @@ fn inside(
         work.push((y, depth + 1));
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_nurbs::KnotVector;
+
+    use super::*;
+
+    /// What is asked about is the curve over the range: of a range of one value, or past the curve's
+    /// ends, there is none, and it is not said to lie inside.
+    #[test]
+    fn a_curve_is_inside_over_a_range_it_has() {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let c = NurbsCurve::new(knots, vec![[0.0; 3], [4.0, 0.0, 0.0]], None).unwrap();
+        let wide = Extent2d::from_bounds(-1.0, -1.0, 5.0, 1.0).unwrap();
+        let near = Extent2d::from_bounds(1.0, -1.0, 3.0, 1.0).unwrap();
+        let local = |p: Point3| Point2::new(p.x, p.y);
+        let held = |v: [f64; 2], pe: &Extent2d| {
+            inside(&c, Extent1d::new(v[0], v[1]).unwrap(), pe, 1e-9, &local)
+        };
+        for v in [[0.0, 1.0], [0.5, 0.75], [0.5, 2.0]] {
+            assert!(held(v, &wide), "{v:?}");
+        }
+        assert!(held([0.5, 0.75], &near) && !held([0.5, 1.0], &near));
+        for v in [[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [1.5, 2.0]] {
+            assert!(!held(v, &wide), "{v:?}");
+        }
+    }
 }

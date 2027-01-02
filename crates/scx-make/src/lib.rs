@@ -118,11 +118,12 @@ pub use patch::{
     MAX_ISO_SPANS, MAX_MATCHED_SIDES, MAX_MATCHED_SPANS, MAX_SIDES, MAX_STRENGTH, MIN_CROWN,
     MIN_CURVES, MIN_SIDES, MIN_STRENGTH, MatchedAcross, MatchedFill, MatchedSpec, MatchedStation,
     MatchedStationsFn, NSidedFaces, Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide,
-    PatchUnsupported, RING_LENGTH_SAMPLES, RingBreak, RingEdge, Seamed, SpokeFoot, TWIST_TOLERANCE,
-    Tangency, TangentFaces, chain_side, coons, coons_bicubic, coons_by_length, coons_chamfer,
-    cross_derivative, dome_loop, fill_matched, fill_matched_held, fit_cross_ends, gordon,
-    gordon_across, is_ring, iso_fill, loft_curves, loft_curves_across, n_sided, n_sided_curvature,
-    n_sided_tangent, ring_breaks, seamed, spoke_foot, stands_as_height_field, tube,
+    PatchUnsupported, RING_LENGTH_SAMPLES, RingBreak, RingEdge, STRENGTH_STEP, Seamed, SpokeFoot,
+    TWIST_TOLERANCE, Tangency, TangentFaces, chain_side, coons, coons_bicubic, coons_by_length,
+    coons_chamfer, cross_derivative, dome_loop, fill_matched, fill_matched_held, fit_cross_ends,
+    gordon, gordon_across, gordon_across_or_flat, gordon_or_flat, is_ring, iso_fill, loft_curves,
+    loft_curves_across, n_sided, n_sided_curvature, n_sided_tangent, ring_breaks, seamed,
+    spoke_foot, stands_as_height_field, surface_turns_back, tube,
 };
 pub use pieces::{error_of_region, joins_of_chain, joins_of_region};
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
@@ -163,9 +164,9 @@ pub use sweep::skin::{
 };
 pub use sweep::{
     Beside, CornerFaces, HelixSpan, LawFault, MAX_HELIX_SKIN_STATIONS, MAX_SKIN_STATIONS,
-    MIN_SKIN_STATIONS, NearLine, Needed, Orientation, PathFrame, Placement, Rail, RailFault,
-    RailFit, RailGuide, RailKnot, Rails, RailsAt, SectionMotion, Sections, Shape, Spread,
-    Straightened, Stretches, SweepFaces, carry_back, chain_extent_along, chain_reach,
+    MIN_SKIN_STATIONS, NearLine, Needed, Orientation, Outline, PathFrame, Placement, Rail,
+    RailFault, RailFit, RailGuide, RailKnot, Rails, RailsAt, SectionMotion, Sections, Shape,
+    Spread, Straightened, Stretches, SweepFaces, carry_back, chain_extent_along, chain_reach,
     collapsed_wall, comes_back_turned, cover_helices, enlarged, facing_on, facing_on_chain,
     fractions, frame_spin, has_region_walls, has_walls, helix_step, helix_steps, law_lean,
     leans_under_laws, merged_straight, outline_extent_along, placement_at, placement_at_corner,

@@ -360,10 +360,11 @@ fn a_record_that_owes_several_proofs_keeps_them() {
         assert!(!write_text(&b).unwrap().contains("several"));
     }
     // the list in bytes: the basis tag 7, the count, then for each proof the tag 0 (Sampled) and
-    // its kind; one entry and none are refused
+    // its kind's code in two bytes; one entry and none are refused
     let bytes = encode(&owing(two)).unwrap();
     let count = |n: u32| [&[7][..], &n.to_le_bytes()].concat();
-    let [rib, seam] = [Owed::RibTrace, Owed::TraceAtSeam].map(|o| [0, o.record_code()]);
+    let [rib, seam] = [Owed::RibTrace, Owed::TraceAtSeam]
+        .map(|o| [&[0][..], &o.record_code().to_le_bytes()].concat());
     let good = [&count(2)[..], &rib, &seam].concat();
     let at = (bytes.windows(good.len()).position(|w| w == good)).unwrap();
     for bad in [count(0), [&count(1)[..], &rib].concat()] {
@@ -744,7 +745,8 @@ fn without_owed(text: &str) -> String {
 fn drop_owed(bytes: &mut Vec<u8>, first: usize, n: usize) {
     for i in 1..=n {
         if bytes.remove(first + 17 * i) == 1 {
-            assert_eq!(bytes.remove(first + 17 * i), 102);
+            let code: Vec<u8> = bytes.drain(first + 17 * i..first + 17 * i + 2).collect();
+            assert_eq!(code, [102, 0]);
         }
     }
 }
@@ -794,14 +796,14 @@ fn a_removed_feature_keeps_the_debt_of_its_figure() {
         let unknown = text.replacen("true film_local", "true no_such_debt", 1);
         let e = dec_text(&unknown).unwrap_err();
         assert_eq!(e.cause, ReadCause::BadToken { expected: "owed" });
-        // Before the sides' flag, the empty list of contacts and the notes, two bytes each.
-        let at = bytes.len() - 2 * 4 - 1 - 2 * notes.len() - 4 - 1;
-        assert_eq!(bytes[at], 49);
+        // Before the sides' flag, the empty list of contacts and the notes, three bytes each.
+        let at = bytes.len() - 2 * 4 - 1 - 3 * notes.len() - 4 - 2;
+        assert_eq!(bytes[at..at + 2], [49, 0]);
         // No debt was given 112. When one is, take a code here that none has.
         let unknown = 112;
         assert_eq!(Owed::from_record_code(unknown), None);
         let mut other = bytes.clone();
-        other[at] = unknown;
+        other[at..at + 2].copy_from_slice(&unknown.to_le_bytes());
         let e = dec(&other).unwrap_err();
         let cause = ReadCause::BadTag {
             record: "owed",
@@ -1195,9 +1197,9 @@ fn a_repeated_or_unknown_note_is_refused() {
         "{e:?}"
     );
     let bytes = encode(&b).unwrap();
-    // three notes of two tag bytes each after the list's count, then the sides' flag and the
+    // three notes of a tag byte and a code of two each after the list's count, then the sides' flag and the
     // empty lists of contacts and of runs
-    let list = bytes.len() - 2 * 4 - 1 - 3 * 2 - 4;
+    let list = bytes.len() - 2 * 4 - 1 - 3 * 3 - 4;
     assert_eq!(bytes[list..list + 4], 3u32.to_le_bytes());
     let mut x = bytes.clone();
     x[list + 4] = 2;
@@ -1361,13 +1363,15 @@ fn a_record_of_version_26_reads_with_its_flag_and_no_contact() {
             let mut now = encode(&b).unwrap();
             if hold {
                 // Before the runs, the contacts, the flag and the three notes.
-                let first = now.len() - 2 * 4 - 1 - (4 + 3 * 2) - (5 * 18 + 4);
+                let first = now.len() - 2 * 4 - 1 - (4 + 3 * 3) - (5 * 18 + 4 * 2);
                 drop_owed(&mut now, first, 5);
             }
-            assert_eq!(now[..4], bytes[..4]);
-            assert_eq!(now[4..6], scx_record::FORMAT_VERSION.to_le_bytes());
-            assert_eq!(now[6..bytes.len()], bytes[6..]);
-            assert_eq!(now[bytes.len()..], [0; 8]);
+            // But for the header, the two empty lists and the width of the notes' codes, the same.
+            assert_eq!(now, common::current(bytes));
+            let wider = b.noted().len();
+            assert_eq!(now.len(), bytes.len() + 8 + wider);
+            let notes = bytes.len() - 1 - 2 * wider;
+            assert_eq!(now[6..notes], bytes[6..notes]);
             let version = scx_record::FORMAT_VERSION;
             let now = without_owed(&write_text(&b).unwrap());
             assert_eq!(now, format!("SCXB {version} {rest}0\n0"));
@@ -1403,7 +1407,9 @@ fn the_writer_decides_nothing_of_a_bodys_sides() {
     let at = flag(&claims);
     claims[at] = 1;
     let claims_text = with_flag(&write_text(&twin).unwrap(), "true");
-    let old = as_version(&claims, 25);
+    // Version 25 had neither the flag nor what stands behind it.
+    let mut old = claims[..at].to_vec();
+    old[4..6].copy_from_slice(&25_u16.to_le_bytes());
     let old_text = as_version_text(&claims_text, 25);
     for (bytes, text) in [(claims, claims_text), (old, old_text)] {
         for back in read(&bytes, &text).into_iter().flatten() {
@@ -1652,5 +1658,179 @@ fn published_bodies_keep_the_ids_of_their_faces_edges_and_vertices() {
                 "version {v} again"
             );
         }
+    }
+}
+
+/// `b` owing proofs in every way a body can, on its first edges, vertex and use, by a feature left
+/// out and in its notes: ten codes in all, the lowest, the highest before 256 and ones between.
+fn owing_everywhere(b: &Brep) -> Brep {
+    let sampled = |owed| Basis::Sampled { owed };
+    let decided = |owed| Basis::Decided { owed };
+    let skipped = Basis::Deferred {
+        owed: Owed::BlendNet,
+    };
+    let three = sampled(Owed::TraceOnFoundCurve)
+        .join(decided(Owed::SideCutTwoPoint))
+        .join(skipped);
+    let mut d = b.edit();
+    let edges: Vec<EdgeId> = d.edges().map(|e| e.id()).take(3).collect();
+    let on_edges = [
+        sampled(Owed::RibTrace),
+        decided(Owed::MeetingsSeeded),
+        three,
+    ];
+    for (e, basis) in edges.into_iter().zip(on_edges) {
+        d.edge_mut(e).unwrap().accuracy = recorded(1e-6, basis);
+    }
+    let v = d.vertices().map(|v| v.id()).next().unwrap();
+    d.vertex_mut(v).unwrap().accuracy = recorded(2e-6, sampled(Owed::TraceOnFoundCurve));
+    let f = d.faces().map(|f| f.id()).next().unwrap();
+    d.face_mut(f).unwrap().loops[0].uses[0].bound = recorded(3e-6, skipped);
+    d.note_removed(Removed {
+        how: Removal::Opened,
+        area: 3.0,
+        bound: 4e-5,
+        owed: Some(Owed::FilmLocal),
+    });
+    d.note(sampled(Owed::LensBound));
+    d.note(decided(Owed::RimSidesSeeded));
+    d.finish(&doc()).unwrap().0
+}
+
+/// PF13705: a body that owes proofs in every way, with gaps in its tables, as 0.10.0 wrote it
+/// (format 40, each code of an owed proof one byte) and as format 42 writes it (two bytes). Both
+/// read as the same body, ids and debts, in bytes and in text. The old one saved again is the new
+/// one: nothing but the header and the width of the ten codes changes, in text the header alone.
+#[test]
+fn owed_proofs_saved_in_one_byte_and_in_two_read_the_same() {
+    let old: (&[u8], &str, &str) = (
+        include_bytes!("data/body_v40_owed.bin"),
+        include_str!("data/body_v40_owed.txt"),
+        include_str!("data/body_v40_owed.ids"),
+    );
+    let new: (&[u8], &str, &str) = (
+        include_bytes!("data/body_v42_owed.bin"),
+        include_str!("data/body_v42_owed.txt"),
+        include_str!("data/body_v42_owed.ids"),
+    );
+    let want = owing_everywhere(&dec(include_bytes!("data/body_v40_gaps.bin")).unwrap());
+    for (v, (bytes, text, ids)) in [(40_u16, old), (42, new)] {
+        assert_eq!(bytes[4..6], v.to_le_bytes());
+        assert!(text.starts_with(&format!("SCXB {v} ")));
+        for b in [dec(bytes).unwrap(), dec_text(text).unwrap()] {
+            assert_eq!(slots(&b), slots(&want), "version {v}");
+            assert_eq!(b.noted(), want.noted());
+            assert_eq!(b.removed(), want.removed());
+            assert_eq!(ids_of(&b), ids, "version {v}");
+            assert!(encode(&b).unwrap() == common::current(new.0), "{v}: binary");
+            assert!(
+                write_text(&b).unwrap() == common::current_text(new.1),
+                "{v}: text"
+            );
+        }
+    }
+    assert_eq!(new.0.len(), old.0.len() + 10);
+    assert_eq!(new.1.strip_prefix("SCXB 42"), old.1.strip_prefix("SCXB 40"));
+    // Cut off anywhere in its last tables, either is refused, never read as another body.
+    for bytes in [old.0, new.0] {
+        for end in bytes.len() - 60..bytes.len() {
+            assert!(dec(&bytes[..end]).is_err(), "{end}");
+        }
+    }
+}
+
+/// PF13705: every kind whose code one byte holds reads from a record of format 40 as the kind it is,
+/// and every kind from one of this format. A code no kind has is refused where it stands and named,
+/// in either width, one past a byte too.
+#[test]
+fn a_code_of_an_owed_proof_reads_in_the_width_of_its_format() {
+    let of = |owed: Owed| {
+        let mut d = body(Kind::Block, 1, 1).edit();
+        d.note(Basis::Sampled { owed });
+        d.finish(&doc()).unwrap().0
+    };
+    let base = encode(&of(Owed::RibTrace)).unwrap();
+    // Behind the note: the sides' flag and the empty lists of contacts and of runs.
+    let at = base.len() - 2 * 4 - 1 - 2;
+    assert_eq!(base[at..at + 2], [0, 0]);
+    let wide = |code: u16| {
+        let mut x = base.clone();
+        x[at..at + 2].copy_from_slice(&code.to_le_bytes());
+        x
+    };
+    let narrow = |code: u8| {
+        let mut x = base.clone();
+        x[4..6].copy_from_slice(&40_u16.to_le_bytes());
+        x.splice(at..at + 2, [code]);
+        x
+    };
+    for owed in Owed::ALL {
+        let code = owed.record_code();
+        let b = of(owed);
+        assert_eq!(encode(&b).unwrap(), wide(code), "{owed}");
+        assert_eq!(dec(&wide(code)).unwrap().noted(), b.noted());
+        if let Ok(code) = u8::try_from(code) {
+            assert_eq!(dec(&narrow(code)).unwrap().noted(), b.noted(), "{owed}");
+        }
+    }
+    let refused = |bytes: &[u8], found: u16| {
+        let e = dec(bytes).unwrap_err();
+        let record = "owed";
+        assert_eq!((e.at, &e.cause), (at, &ReadCause::BadTag { record, found }));
+        assert_eq!(e.cause.to_string(), format!("tag {found} is no owed"));
+    };
+    for code in (0..=u16::MAX).filter(|&c| c < 1024 || c % 251 == 0 || c == u16::MAX) {
+        if Owed::from_record_code(code).is_some() {
+            continue;
+        }
+        refused(&wide(code), code);
+        if let Ok(code) = u8::try_from(code) {
+            refused(&narrow(code), code.into());
+        }
+    }
+    // Code 112 is kept free for this.
+    assert_eq!(Owed::from_record_code(112), None);
+}
+
+/// PF13705: a body of format 41, the last with one byte for the code of an owed proof, as the change
+/// that brought that format (#4362) wrote it: a sheet whose face is a round held on an edge, owing
+/// proofs in the ways [`owing_everywhere`] does. It reads with its face and its debts, and saved
+/// again nothing but the header and the width of the ten codes changes.
+#[test]
+fn a_body_of_version_41_reads_its_held_face_and_its_debts() {
+    let bytes: &[u8] = include_bytes!("data/body_v41_held_owed.bin");
+    let text = include_str!("data/body_v41_held_owed.txt");
+    assert_eq!(bytes[4..6], 41_u16.to_le_bytes());
+    assert!(text.starts_with("SCXB 41 ") && text.contains("blend_hold_line"));
+    let sampled = |owed| Basis::Sampled { owed };
+    let decided = |owed| Basis::Decided { owed };
+    let skipped = Basis::Deferred {
+        owed: Owed::BlendNet,
+    };
+    let three = sampled(Owed::TraceOnFoundCurve)
+        .join(decided(Owed::SideCutTwoPoint))
+        .join(skipped);
+    for b in [dec(bytes).unwrap(), dec_text(text).unwrap()] {
+        let on_edges = b.edges().map(|e| e.geometry().accuracy.as_ref());
+        let on_edges: Vec<_> = on_edges.take(3).map(|r| r.unwrap().basis).collect();
+        let first = sampled(Owed::RibTrace);
+        assert_eq!(on_edges, [first, decided(Owed::MeetingsSeeded), three]);
+        let v = b.vertices().next().unwrap();
+        let at_vertex = v.record().accuracy.as_ref().unwrap().basis;
+        assert_eq!(at_vertex, sampled(Owed::TraceOnFoundCurve));
+        let face = b.faces().next().unwrap();
+        let on_use = face.record().loops[0].uses[0].bound.as_ref().unwrap();
+        assert_eq!(on_use.basis, skipped);
+        assert_eq!(b.removed()[0].owed, Some(Owed::FilmLocal));
+        let notes = [sampled(Owed::LensBound), decided(Owed::RimSidesSeeded)];
+        assert_eq!(b.noted(), notes);
+        let again = encode(&b).unwrap();
+        assert_eq!(again.len(), bytes.len() + 10);
+        assert!(again == common::current(bytes), "binary");
+        assert!(
+            write_text(&b).unwrap() == common::current_text(text),
+            "text"
+        );
+        assert_eq!(slots(&dec(&again).unwrap()), slots(&b));
     }
 }

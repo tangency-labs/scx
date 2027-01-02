@@ -658,8 +658,24 @@ pub(crate) fn carried_end_images(
             }
         }
     }
+    ends.retain(|v, _| !split.contains(v));
+    place_ends(body, ends, new, images, budget, stop);
+}
+
+/// Each vertex of `ends` goes to its point there, where that lies on every face's new surface at the
+/// vertex (`new`, else the face's own) as near as one image does ([`one_image`]), or to the gap
+/// given with it. One with an image already keeps it.
+pub(crate) fn place_ends(
+    body: &Brep,
+    ends: BTreeMap<VertexId, (Point3, f64)>,
+    new: &BTreeMap<FaceId, &Surface>,
+    images: &mut BTreeMap<VertexId, Point3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) {
+    let tol = body.resolution().zone().mm();
     for (v, (p, gap)) in ends {
-        if split.contains(&v) {
+        if images.contains_key(&v) {
             continue;
         }
         let Some(vx) = body.vertex(v) else { continue };
@@ -762,7 +778,7 @@ fn carried_near_tangent(
 
 /// Whether the faces `fa` and `fb` of `body` go on one surface: `sa` and `sb` are the same point
 /// set over the two faces' boxes (only the same record without boxes).
-fn one_surface(body: &Brep, fa: FaceId, fb: FaceId, sa: &Surface, sb: &Surface) -> bool {
+pub(crate) fn one_surface(body: &Brep, fa: FaceId, fb: FaceId, sa: &Surface, sb: &Surface) -> bool {
     let bbox = |f: FaceId| body.face(f).and_then(scx_brep::Face::bounding_box);
     bbox(fa).zip(bbox(fb)).map(|(x, y)| x.union(y)).map_or_else(
         || sa == sb,
@@ -1006,18 +1022,6 @@ fn on_knots(c: &NurbsCurve<3>, to: impl Fn(f64) -> f64) -> Option<NurbsCurve<3>>
     .ok()
 }
 
-/// `c` over `over`, a part of its domain or all of it.
-fn cut_to(c: &NurbsCurve<3>, over: Extent1d) -> Option<NurbsCurve<3>> {
-    let mut c = c.clone();
-    if over.min() > c.domain().min() {
-        c = c.split(over.min()).ok()?.1;
-    }
-    if over.max() < c.domain().max() {
-        c = c.split(over.max()).ok()?.0;
-    }
-    Some(c)
-}
-
 /// The image of an edge that two pieces of one revolution share, both of them
 /// moved, with its record (row `PF7043`): a net's own row at the edge's turn. Each side's net is
 /// its face's offset at the same `uv` and its pcurve a line along the meridians, so at every
@@ -1051,7 +1055,7 @@ fn moved_meridian(
     // the bound recorded is past the gap by at most this
     let aim = Aim::Width(tol / 64.0);
     sides.iter().find_map(|from| {
-        let image = Curve::Nurbs(Arc::new(cut_to(&from.row, over)?));
+        let image = Curve::Nurbs(Arc::new(from.row.trimmed(over).ok()?));
         let mut bound = 0.0_f64;
         for on in sides {
             let gap = pcurve_edge_gap(on.new, on.pcurve, &image, &over, aim, budget, stop).ok()?;
@@ -1081,7 +1085,7 @@ fn at_pole(body: &Brep, v: VertexId) -> bool {
 }
 
 /// [`SAMPLES`] parameters evenly over `ivl`, both ends included.
-fn samples(ivl: Extent1d) -> Vec<f64> {
+pub(crate) fn samples(ivl: Extent1d) -> Vec<f64> {
     (0..SAMPLES)
         .map(|k| {
             #[allow(clippy::cast_precision_loss)]

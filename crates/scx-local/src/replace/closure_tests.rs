@@ -465,9 +465,19 @@ fn asked<T>(
     let body = scx_make::block(&Frame::WORLD, [side; 3], &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
+    asked_on(&body, limit, stop, ask)
+}
+
+/// [`asked`] on a plan of `body`.
+fn asked_on<T>(
+    body: &Brep,
+    limit: u64,
+    stop: &Stop,
+    ask: impl FnOnce(&mut Work<'_, '_>) -> Result<T, LocalError>,
+) -> (Result<T, LocalError>, u64) {
     let face = body.faces().next().unwrap().id();
     let mut budget = Budget::new(limit);
-    let mut work = reach_extent_tests::beside_open(&body, BTreeMap::new(), face, &mut budget, stop);
+    let mut work = reach_extent_tests::beside_open(body, BTreeMap::new(), face, &mut budget, stop);
     let got = ask(&mut work);
     (got, budget.used())
 }
@@ -539,4 +549,205 @@ fn the_other_arc_not_read_out_does_not_leave_the_first() {
     stopped.set();
     let e = run(u64::MAX, &stopped).0.unwrap_err();
     assert!(matches!(e, LocalError::Stopped), "{e:?}");
+}
+
+/// Whether another edge of the same two faces is on a closed edge's loop is asked of each use of the
+/// face with fewer edges, whichever comes first: a unit each, before it is read. A budget one short and
+/// a stop are errors, not a loop that is the edge's alone.
+#[test]
+fn a_look_for_another_edge_on_a_loop_is_paid_use_by_use() {
+    let whole = square();
+    let run = |limit, stop: &Stop, turned: bool| {
+        asked(limit, stop, |w| {
+            let edge = w.body.edges().next().unwrap();
+            let mut faces: Vec<FaceId> = edge.fins().map(|n| n.face).collect();
+            if turned {
+                faces.reverse();
+            }
+            w.also_on(edge.id(), &faces, &whole, &BTreeMap::new())
+        })
+    };
+    let (go, stopped) = (Stop::new(), Stop::new());
+    stopped.set();
+    for turned in [false, true] {
+        // a block's faces have four edges each, and two of them share one
+        assert!(matches!(run(4, &go, turned), (Ok(false), 4)));
+        for short in 0..4 {
+            let e = run(short, &go, turned).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{short}: {e:?}");
+        }
+        let (e, used) = run(u64::MAX, &stopped, turned);
+        assert!(matches!(e, Err(LocalError::Stopped)), "{e:?}");
+        assert_eq!(used, 0);
+    }
+}
+
+/// The upper half of a ring of 10 and 2 about z, its inner rim cut in `n` pieces: the flat and the
+/// ring's wall share the outer rim, returned with them, and every piece.
+fn rim_in_pieces(n: usize) -> (Brep, EdgeId, [FaceId; 2]) {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let doc = scx_brep::Document::default();
+    let p = |x| Point2::new(x, 0.0);
+    let outline = vec![
+        Segment::line(p(8.0), p(12.0)),
+        Segment::arc(p(10.0), p(12.0), p(8.0), Sense::Forward),
+    ];
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let up = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let mut plain = PlainCx::new();
+    let made = scx_make::revolve(&region, &up, scx_make::Turn::Full, &mut plain.cx(&doc));
+    let body = made.unwrap().body;
+    let rim = |b: &Brep, r: f64| {
+        let mut all = b.edges();
+        let on = |p: Point3| (p.distance(Point3::ORIGIN) - r).abs() < 1e-9 && p.z.abs() < 1e-9;
+        all.find(|e| {
+            on(e.start().point())
+                && matches!(e.shape(), EdgeShape::Curve { curve, interval } if on(curve.point(interval.mid())))
+        })
+        .unwrap()
+        .id()
+    };
+    let inner = rim(&body, 8.0);
+    let EdgeShape::Curve { interval, .. } = body.edge(inner).unwrap().shape() else {
+        panic!("the rim has a curve");
+    };
+    let at: Vec<f64> = (1..n)
+        .map(|k| interval.evaluate(k as f64 / n as f64))
+        .collect();
+    let mut draft = body.into_draft();
+    draft.split_edge_at(inner, &at).unwrap();
+    let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let outer = rim(&body, 12.0);
+    let faces: Vec<FaceId> = body.edge(outer).unwrap().fins().map(|x| x.face).collect();
+    let faces = <[FaceId; 2]>::try_from(faces).unwrap();
+    (body, outer, faces)
+}
+
+/// A smooth loop in the plane z = 0 from (12, 0), clear of the inner rim: a place on it is searched for,
+/// which is charged.
+fn wide_loop() -> Curve {
+    let kv = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let pts = [
+        [12.0, 0.0],
+        [12.0, 12.0],
+        [0.0, 12.0],
+        [-12.0, 12.0],
+        [-12.0, 0.0],
+        [-12.0, -12.0],
+        [0.0, -12.0],
+        [12.0, -12.0],
+        [12.0, 0.0],
+    ];
+    let pts = pts.map(|[x, y]| [x, y, 0.0]).to_vec();
+    let n = NurbsCurve::new(KnotVector::new(2, kv).unwrap(), pts, None);
+    Curve::Nurbs(Arc::new(n.unwrap()))
+}
+
+/// Places as they are asked for: `moved` to the loop's start, the stop set at the `halt`th.
+struct Watched<'s> {
+    moved: Option<VertexId>,
+    halt: usize,
+    stop: &'s Stop,
+    asked: std::sync::Mutex<Vec<VertexId>>,
+}
+
+impl Placed for Watched<'_> {
+    fn place(&self, v: VertexId) -> Option<Point3> {
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(v);
+        if asked.len() == self.halt {
+            self.stop.set();
+        }
+        (self.moved == Some(v)).then(|| Point3::new(12.0, 0.0, 0.0))
+    }
+}
+
+/// A second rim in many pieces: each of its vertices is asked for once and searched for once, a
+/// loop through the last one is found, and a stop or a short budget on the way is an
+/// error. Whichever face comes first.
+#[test]
+fn a_long_second_rim_is_looked_through_once() {
+    let whole = wide_loop();
+    for turned in [false, true] {
+        for n in [16, 64] {
+            let (body, outer, mut faces) = rim_in_pieces(n);
+            if turned {
+                faces.reverse();
+            }
+            let run = |limit, moved, halt| {
+                let stop = Stop::new();
+                let places = Watched {
+                    moved,
+                    halt,
+                    stop: &stop,
+                    asked: std::sync::Mutex::default(),
+                };
+                let (got, used) = asked_on(&body, limit, &stop, |w| {
+                    w.also_on(outer, &faces, &whole, &places)
+                });
+                (got, used, places.asked.into_inner().unwrap())
+            };
+            let (none, all, asked) = run(u64::MAX, None, usize::MAX);
+            assert!(!none.unwrap());
+            let once: BTreeSet<VertexId> = asked.iter().copied().collect();
+            assert_eq!((asked.len(), once.len()), (n, n));
+            // a unit for each edge of the flat, one for each place, and each place's own search
+            let mut searches = Budget::unlimited();
+            for v in &asked {
+                let p = body.vertex(*v).unwrap().point();
+                whole
+                    .invert_within(p, None, &mut searches, &Stop::new())
+                    .unwrap();
+            }
+            assert_eq!(all, (2 * n + 1) as u64 + searches.used());
+            let (late, spent, seen) = run(u64::MAX, asked.last().copied(), usize::MAX);
+            assert!(late.unwrap());
+            assert_eq!(seen, asked);
+            assert!(spent > all / 2, "{spent} of {all}");
+            assert!(!run(all, None, usize::MAX).0.unwrap());
+            for limit in [0, 1, all / 2, all - 1] {
+                let e = run(limit, None, usize::MAX).0.unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+            }
+            for halt in [1, n / 2, n] {
+                let (e, _, seen) = run(u64::MAX, None, halt);
+                assert!(matches!(e, Err(LocalError::Stopped)), "{halt}: {e:?}");
+                assert_eq!(seen.len(), halt);
+            }
+        }
+    }
+}
+
+/// At a capped vertex the two pieces of a rim end apart. The end that is on the loop is found, be it the
+/// one asked first or second.
+#[test]
+fn each_end_at_a_capped_vertex_is_looked_at() {
+    let whole = wide_loop();
+    let (body, outer, faces) = rim_in_pieces(8);
+    let v = body
+        .vertices()
+        .find(|v| {
+            let p = v.point();
+            (p.distance(Point3::ORIGIN) - 8.0).abs() < 1e-9 && v.edges().count() == 2
+        })
+        .unwrap();
+    let pair: Vec<EdgeId> = v.edges().map(scx_brep::Edge::id).collect();
+    let (clear, on) = (v.point(), Point3::new(12.0, 0.0, 0.0));
+    for (places, want) in [
+        ([clear, clear], false),
+        ([on, clear], true),
+        ([clear, on], true),
+    ] {
+        let ends = pair.iter().zip(places).map(|(&e, p)| ((e, v.id()), p));
+        let sampled = Sampled {
+            ends: ends.collect(),
+            ..Sampled::default()
+        };
+        let (got, _) = asked_on(&body, u64::MAX, &Stop::new(), |w| {
+            w.sampled = Some(sampled);
+            w.also_on(outer, &faces, &whole, &BTreeMap::new())
+        });
+        assert_eq!(got.unwrap(), want);
+    }
 }

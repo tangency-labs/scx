@@ -843,6 +843,12 @@ struct ResultTruth {
 /// The five pockets and holes filled by a boss (row `PF11372`): the cases state a closed form and
 /// no tolerance. Worked out again, the block with the pocket full and the boss over it; what the
 /// lean of a wall adds or takes is under 2e-8 of the whole.
+///
+/// A turned wall with a groove beside its flat end, moved in by 0.2 and 0.5 (row `PF5834`,
+/// D84): the wall no longer reaches the end, and goes on as its own curve, where the cases' figures
+/// run it straight on along its tangent (docs/12
+/// `offset-face-continued-ruled-past-unmoved-neighbour`). By cones between 800000 points of the
+/// moved cubic, carried on to both flat ends.
 const RESULT_TRUTHS: &[ResultTruth] = &[
     // t_fillets `TRUTHS`, with its derivation
     ResultTruth {
@@ -1079,6 +1085,18 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
         volume: 8_285.097_335_529,
         rel: 1e-7,
         row: "PF11372",
+    },
+    ResultTruth {
+        case: "shell/45851-offset-grooved-turned-wall-in-0.2mm",
+        volume: 8_515.722_417_744,
+        rel: 1e-8,
+        row: "PF5834",
+    },
+    ResultTruth {
+        case: "shell/45851-offset-grooved-turned-wall-in-0.5mm",
+        volume: 8_060.799_812_805,
+        rel: 1e-8,
+        row: "PF5834",
     },
 ];
 

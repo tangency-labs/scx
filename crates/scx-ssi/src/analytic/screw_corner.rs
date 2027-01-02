@@ -146,14 +146,7 @@ pub(super) fn given(
 /// (flat parts): zero where they cross, else the least of the ends' distances to the other.
 fn segments_apart(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> f64 {
     let to_segment = |x: Vec3, a: Vec3, b: Vec3| {
-        let d = b - a;
-        let dd = d.dot(d);
-        let s = if dd > 0.0 {
-            ((x - a).dot(d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (x - (a + d * s)).length()
+        scx_num::line::distance_to_segment(x.to_point(), a.to_point(), b.to_point())
     };
     let (dp, dq) = (p1 - p0, q1 - q0);
     let n = dp.cross(dq);

@@ -20,8 +20,12 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, PastEnd, offset_faces_with};
 use scx_planar::{Region, Segment};
+
+/// The moves here are those of a feature saved before there was a choice past an end: they keep their shape. What a new
+/// move does there, `stops_at_an_end.rs` tells.
+const BEFORE_D211: PastEnd = PastEnd::AsBefore;
 
 /// Where the roof folds, and its slope from there on.
 pub(crate) type Folds = &'static [(f64, f64)];
@@ -216,7 +220,9 @@ fn told_from(body: &Brep, it: Move, at: f64, end: f64) -> Option<(f64, bool)> {
         asks.push((wall(-Vec3::X, Vec3::X * it.1), by(-end)));
     }
     let made = [Proofs::Prove, Proofs::Sample].map(|proofs| {
-        let made = run(proofs, |cx| offset_faces(&given, &asks, Join::Extend, cx));
+        let made = run(proofs, |cx| {
+            offset_faces_with(&given, &asks, Join::Extend, BEFORE_D211, cx)
+        });
         let made = match made {
             Ok(made) => made,
             Err(
@@ -815,8 +821,9 @@ fn a_rising_run_goes_up_past_the_falling_one() {
                     asks.reverse();
                     for proofs in [Proofs::Prove, Proofs::Sample] {
                         if used_up || in_steps {
-                            let made =
-                                run(proofs, |cx| offset_faces(&given, &asks, Join::Extend, cx));
+                            let made = run(proofs, |cx| {
+                                offset_faces_with(&given, &asks, Join::Extend, BEFORE_D211, cx)
+                            });
                             assert!(
                                 matches!(&made, Err(OffsetError::Unsupported(
                                     OffsetUnsupported::TopologyChanges { faces, .. }
@@ -838,7 +845,10 @@ fn a_rising_run_goes_up_past_the_falling_one() {
 }
 
 fn run_offset(body: &Brep, asks: &[(scx_brep::FaceId, Length)], proofs: Proofs) -> f64 {
-    let made = run(proofs, |cx| offset_faces(body, asks, Join::Extend, cx)).unwrap();
+    let made = run(proofs, |cx| {
+        offset_faces_with(body, asks, Join::Extend, BEFORE_D211, cx)
+    })
+    .unwrap();
     let to = RelAccuracy::new(1e-12).unwrap();
     let (scratch, budget) = (&mut Scratch::new(), &mut Budget::unlimited());
     volume(&made.body, to, scratch, budget, &Stop::new())
@@ -1018,7 +1028,7 @@ fn a_wall_goes_out_as_a_ceiling_comes_down() {
             for wall in [true, false] {
                 let first = picks(&given, wall, !wall);
                 let first = run(Proofs::Sample, |cx| {
-                    offset_faces(&given, &first, Join::Extend, cx)
+                    offset_faces_with(&given, &first, Join::Extend, BEFORE_D211, cx)
                 });
                 let first = first.unwrap().body;
                 let is = clean_offset(&first, &picks(&first, !wall, wall), Proofs::Sample);
@@ -1030,7 +1040,10 @@ fn a_wall_goes_out_as_a_ceiling_comes_down() {
 
 /// The volume of `body` offset by `asks`, clean on the full check.
 fn clean_offset(body: &Brep, asks: &[(scx_brep::FaceId, Length)], proofs: Proofs) -> f64 {
-    let made = run(proofs, |cx| offset_faces(body, asks, Join::Extend, cx)).unwrap();
+    let made = run(proofs, |cx| {
+        offset_faces_with(body, asks, Join::Extend, BEFORE_D211, cx)
+    })
+    .unwrap();
     let full = |cx: &mut Cx<'_>| scx_check::check(&made.body, cx, scx_check::Scope::Full);
     assert!(run(proofs, full).unwrap().is_clean(), "{asks:?}");
     let to = RelAccuracy::new(1e-12).unwrap();
@@ -1089,7 +1102,7 @@ fn a_ceiling_that_comes_down_flush_as_the_wall_is_used_up_leaves_no_lump() {
         };
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let flush = run(proofs, |cx| {
-                offset_faces(&given, &asks(5.0), Join::Extend, cx)
+                offset_faces_with(&given, &asks(5.0), Join::Extend, BEFORE_D211, cx)
             });
             assert!(
                 matches!(
@@ -1125,7 +1138,9 @@ fn a_ceiling_that_comes_down_flush_leaves_the_top_of_the_block_flat() {
                 asks.reverse();
             }
             for proofs in [Proofs::Prove, Proofs::Sample] {
-                let made = run(proofs, |cx| offset_faces(&given, &asks, Join::Extend, cx));
+                let made = run(proofs, |cx| {
+                    offset_faces_with(&given, &asks, Join::Extend, BEFORE_D211, cx)
+                });
                 let refused = matches!(
                     &made,
                     Err(OffsetError::Unsupported(

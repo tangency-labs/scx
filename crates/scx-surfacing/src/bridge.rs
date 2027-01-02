@@ -44,8 +44,8 @@ use scx_curve::plane_of::plane_of;
 use scx_curve::{Curve, CurveError, Meeting};
 use scx_make::{
     AcrossFace, BlendError, Blended, ChainLine, ChainPoint, ChainWay as Way, CornerLeave, EndOrder,
-    Leave, LoopJoins, Made, MakeError, PatchError, PatchSide, SectionFrame, SheetBlendError,
-    nurbs_sheet, rings_run_against, section_blend, section_blend_closed,
+    Leave, LoopJoins, Made, MakeError, PatchError, PatchRefusal, PatchSide, SectionFrame,
+    SheetBlendError, nurbs_sheet, rings_run_against, section_blend, section_blend_closed,
 };
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -1922,10 +1922,12 @@ pub struct BoundaryCurve {
     pub source: CurveSource,
     /// The continuity with the face beside it, for an edge.
     pub order: EndOrder,
-    /// The tangent strength across it, for a curve held G1 or G2 (1 otherwise): a factor on
-    /// the length of the surface's tangent across the curve
-    /// ([`scx_make::AcrossFace::strength`]).
-    pub strength: f64,
+    /// The tangent strength across it, for a curve held G1 or G2: a factor on the length of the
+    /// surface's tangent across the curve ([`scx_make::AcrossFace::strength`]). `None` where
+    /// none is given: the natural tangent, shortened where a surface through curves one way
+    /// folds ([`BoundaryFace::shortened`]). One given, 1 too, is kept or refused. For a 1 saved
+    /// before the two were told apart an application passes `None`; one that folded then changes.
+    pub strength: Option<f64>,
 }
 
 /// Most points a curve through points follows; a longer list is resampled (the pin's
@@ -2019,7 +2021,7 @@ fn side_of(k: usize, c: &BoundaryCurve, doc: Document) -> Result<PatchSide, Brid
                                 edge: *e,
                             },
                             order: EndOrder::G0,
-                            strength: 1.0,
+                            strength: None,
                         },
                         doc,
                     )
@@ -2063,6 +2065,27 @@ pub struct BoundaryFace {
     /// the curve: an arc opposite a line, or opposite an arc of another sweep, is no longer kept
     /// exactly, and nothing else says so (no `basis`, no warning). `None` for a plane face.
     pub off: Option<SpanBound>,
+    /// For the first and the last curve of a surface through curves one way, the strength its
+    /// tangent was shortened to because the surface folds at the natural one
+    /// (`scx_make::HeldLoftFaces::shortened`). `None` where it wasn't.
+    pub shortened: [Option<f64>; 2],
+    /// Whether a surface through curves one way is shown locally regular, without a fold in a small
+    /// neighbourhood of any of its points: not that it can't meet itself, nor that the full check
+    /// finds nothing (`scx_make::HeldLoftFaces::unfolded`); `None` where that isn't checked.
+    pub unfolded: Option<bool>,
+}
+
+impl BoundaryFace {
+    /// A face whose tangents are not checked for a fold; `off` as in [`Self::off`].
+    const fn of(face: FaceId, basis: Option<Basis>, off: Option<SpanBound>) -> Self {
+        Self {
+            face,
+            basis,
+            off,
+            shortened: [None; 2],
+            unfolded: None,
+        }
+    }
 }
 
 /// The largest of the curves' `bounds`; unbounded where one is.
@@ -2244,15 +2267,11 @@ fn boundary_surface_within(
 ) -> Result<Made<BoundaryFace>, BridgeError> {
     pay_for_curves(u.iter().chain(v), budget, cx.stop)?;
     let doc = cx.doc;
-    let plain = |face: FaceId, off| BoundaryFace {
-        face,
-        basis: None,
-        off,
-    };
+    let plain = |face: FaceId, off| BoundaryFace::of(face, None, off);
     if let Some(curve) = u
         .iter()
         .chain(v)
-        .position(|c| c.strength != 1.0 && c.order == EndOrder::G0)
+        .position(|c| c.strength.is_some_and(|s| s != 1.0) && c.order == EndOrder::G0)
     {
         return Err(BridgeError::StrengthUnheld { curve });
     }
@@ -2320,6 +2339,8 @@ fn boundary_surface_within(
                 face: m.faces.face,
                 basis: m.faces.basis,
                 off: largest(&m.faces.curves),
+                shortened: m.faces.shortened,
+                unfolded: Some(m.faces.unfolded),
             },
         });
     }
@@ -2440,6 +2461,7 @@ fn boundary_surface_within(
                 vec![place(s3, 2 + c), place(s1, 2 + d)],
             ],
             in_order: true,
+            or_flat: false,
         };
         let made = network.unfolded(made, budget, cx)?;
         if past {
@@ -2452,7 +2474,7 @@ fn boundary_surface_within(
     }
     let network = Network::given([&us, &vs], [0, u.len()], [[false; 2]; 2]);
     let m = step(budget, cx, |cx| {
-        scx_make::gordon(&us, &vs, cx).map_err(BridgeError::Patch)
+        scx_make::gordon_or_flat(&us, &vs, cx).map_err(BridgeError::Patch)
     })?;
     let made = Made {
         body: m.body,
@@ -2535,11 +2557,11 @@ fn tube_of(
     })?;
     Ok(Some(Made {
         body: m.body,
-        faces: BoundaryFace {
-            face: m.faces.face,
-            basis: None,
-            off: largest(m.faces.us.iter().chain(&m.faces.vs)),
-        },
+        faces: BoundaryFace::of(
+            m.faces.face,
+            None,
+            largest(m.faces.us.iter().chain(&m.faces.vs)),
+        ),
     }))
 }
 
@@ -3043,11 +3065,7 @@ impl PlaneLoop {
         };
         Ok(Made {
             body: m.body,
-            faces: BoundaryFace {
-                face: *face,
-                basis: None,
-                off: None,
-            },
+            faces: BoundaryFace::of(*face, None, None),
         })
     }
 }
@@ -3122,6 +3140,9 @@ struct Network<'a> {
     ways: [Vec<Placed<'a>>; 2],
     /// Whether they are listed in the order the patch has them, not as they were given.
     in_order: bool,
+    /// Whether the patch is from `scx_make::gordon_or_flat` or `gordon_across_or_flat`, which leave
+    /// it to be unfolded or refused here.
+    or_flat: bool,
 }
 
 impl<'a> Network<'a> {
@@ -3142,6 +3163,7 @@ impl<'a> Network<'a> {
         Self {
             ways: [list(us, at_u, held_u), list(vs, at_v, held_v)],
             in_order: false,
+            or_flat: true,
         }
     }
 
@@ -3190,7 +3212,8 @@ impl<'a> Network<'a> {
     /// does is what is not known here: the two need not cover the same, and their parameters
     /// differ. A loop that crosses itself, a curve that leaves the region or a held side turned
     /// back shows that the patch folds. Where no region stands in, a search cut short is made
-    /// again to its end; it can end undecided like any other, and then the patch stays, unsaid.
+    /// again to its end; it can end undecided like any other, and then the patch stays, unsaid,
+    /// unless it is a network's and turns back on itself (`scx_make::surface_turns_back`, #4531).
     ///
     /// Asked of the patch, not of its corners: a side that comes back on itself, a curve inside or
     /// a held side folds it where no corner shows. A net not planar to the zone is asked no more
@@ -3225,6 +3248,7 @@ impl<'a> Network<'a> {
             Some(PlanarFold::Folds([at, _])) => Err(BridgeError::Folds {
                 at: patch.point(at),
             }),
+            _ if self.or_flat => runs_on(net, budget, stop).map(|()| made),
             _ => Ok(made),
         };
         let ways = self.ordered(zone, budget, stop)?;
@@ -3254,6 +3278,16 @@ impl<'a> Network<'a> {
         let mut face = PlaneLoop::sheet(&one, &frame, true, budget, cx)?;
         face.faces.basis = join(made.faces.basis, inner.owes);
         Ok(face)
+    }
+}
+
+/// Refuses a network's patch that turns back on itself, as `scx_make::gordon` does.
+fn runs_on(net: &NurbsSurface<3>, budget: &mut Budget, stop: &Stop) -> Result<(), BridgeError> {
+    match scx_make::surface_turns_back(net, budget, stop).map_err(BridgeError::Patch)? {
+        Some(uv) => Err(BridgeError::Patch(PatchError::Refused(
+            PatchRefusal::SurfaceTurnsBack { uv },
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -3533,7 +3567,7 @@ fn held_network(
     };
     let strength = |cs: &[BoundaryCurve], e: usize| {
         let c = if e == 0 { cs.first() } else { cs.last() };
-        c.map_or(1.0, |c| c.strength)
+        c.and_then(|c| c.strength)
     };
     let mut across: [[Option<AcrossFace<'_>>; 2]; 2] = [[None, None], [None, None]];
     for ((f, cs), slots) in faces.iter().zip([hu, hv]).zip(&mut across) {
@@ -3549,15 +3583,15 @@ fn held_network(
     let held = across.map(|way| way.map(|a| a.is_some()));
     let network = Network::given([&us, &vs], [hu0, hv0], held);
     let m = step(budget, cx, |cx| {
-        scx_make::gordon_across(&us, &vs, across, cx).map_err(BridgeError::Patch)
+        scx_make::gordon_across_or_flat(&us, &vs, across, cx).map_err(BridgeError::Patch)
     })?;
     let made = Made {
         body: m.body,
-        faces: BoundaryFace {
-            face: m.faces.face,
-            basis: m.faces.basis,
-            off: largest(m.faces.us.iter().chain(&m.faces.vs)),
-        },
+        faces: BoundaryFace::of(
+            m.faces.face,
+            m.faces.basis,
+            largest(m.faces.us.iter().chain(&m.faces.vs)),
+        ),
     };
     network.unfolded(made, budget, cx)
 }
@@ -3693,14 +3727,10 @@ mod tests {
             let (stop, mut scratch) = (Stop::new(), Scratch::new());
             let whole = Settings::new();
             let mut cx = Cx::new(&doc, &whole, &mut scratch, &stop, &NoTrace);
-            let m = scx_make::gordon(&us, &vs, &mut cx).unwrap();
+            let m = scx_make::gordon_or_flat(&us, &vs, &mut cx).unwrap();
             let made = Made {
                 body: m.body,
-                faces: BoundaryFace {
-                    face: m.faces.face,
-                    basis: None,
-                    off: None,
-                },
+                faces: BoundaryFace::of(m.faces.face, None, None),
             };
             if stopped {
                 stop.set();
@@ -3756,11 +3786,7 @@ mod tests {
         let (stop, mut scratch, all) = (Stop::new(), Scratch::new(), Settings::new());
         let mut cx = Cx::new(&doc, &all, &mut scratch, &stop, &NoTrace);
         let m = scx_make::coons(sides, &mut cx).unwrap();
-        let faces = BoundaryFace {
-            face: m.faces.face,
-            basis: None,
-            off: None,
-        };
+        let faces = BoundaryFace::of(m.faces.face, None, None);
         let patch = m.body.face(m.faces.face).unwrap().surface().clone();
         let Surface::Nurbs(net) = &patch else {
             panic!("{patch:?}");
@@ -3777,6 +3803,7 @@ mod tests {
         let network = Network {
             ways: [vec![place(s0, 0), place(s2, 1)], vec![place(s1, 2)]],
             in_order: true,
+            or_flat: false,
         };
         let mut budget = Budget::new(grant);
         let made = Made {
@@ -3789,6 +3816,29 @@ mod tests {
             None
         });
         [(kept, budget.used()), (short, first.used())]
+    }
+
+    /// A network's flat patch whose fold is not decided, and for which no region stands in, is refused
+    /// where it turns back on itself, and kept where it does not.
+    #[test]
+    fn a_flat_patch_that_stays_does_not_turn_back() {
+        let doc = Document::default();
+        for (far, turns) in [([6.0, 6.0], true), ([18.0, 18.0], false)] {
+            let corners = [[0.0, 0.0], [0.0, 20.0], [20.0, 0.0], far];
+            let points = corners.map(|[x, y]| [x, y, 0.0]).to_vec();
+            let line = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
+            let net = NurbsSurface::new(line(), line(), net, None).unwrap();
+            assert!(net.is_planar(doc.resolution().zone().mm()));
+            let got = runs_on(&net, &mut Budget::new(1 << 20), &Stop::new());
+            let refused = matches!(
+                got,
+                Err(BridgeError::Patch(PatchError::Refused(
+                    PatchRefusal::SurfaceTurnsBack { .. }
+                )))
+            );
+            assert_eq!((refused, got.is_ok()), (turns, !turns), "{far:?}: {got:?}");
+        }
     }
 
     /// Only a search that was cut short is made again. One that ends undecided by itself is not: it
