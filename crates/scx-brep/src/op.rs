@@ -132,9 +132,10 @@ impl<'a> Cx<'a> {
     /// Runs `f` on this context with a budget of what `budget` has left, then charges `budget`
     /// the work the constructors inside charged: for a caller that meters its own budget across
     /// several calls. The scratch holds that work already, which `budget` keeps apart
-    /// ([`Budget::uncounted`]).
+    /// ([`Budget::uncounted`]). Where who pays for `budget` has less than its limit
+    /// ([`Budget::within`]), the steps' budgets ([`Cx::budget`]) end there too.
     pub fn metered<R>(&mut self, budget: &mut Budget, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
-        let settings = self.settings.with_budget(budget.remaining());
+        let settings = self.settings.with_rest_of(budget);
         let before = self.scratch.charged();
         let made = f(&mut Cx::new(
             self.doc,
@@ -511,7 +512,10 @@ impl PlainCx {
         stop: &Stop,
         f: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut own = Self::with_budget(budget.remaining());
+        let mut own = Self {
+            settings: Settings::new().with_rest_of(budget),
+            ..Self::default()
+        };
         let made = f(&mut Cx::new(
             doc,
             &own.settings,
@@ -520,15 +524,24 @@ impl PlainCx {
             &NoTrace,
         ));
         budget.record(own.scratch.charged());
-        if made.is_err() && own.scratch.overruns() > 0 && budget.used() <= budget.limit() {
-            budget.record(budget.remaining().saturating_add(1));
+        if made.is_err() && own.scratch.overruns() > 0 && budget.charge(0).is_ok() {
+            // The step went past the end of the budget, its limit or what who pays had left. So it is
+            // charged what it still has, found bit by bit as no count says it, and one unit more.
+            let now = *budget;
+            let has = |work| { now }.charge(work).is_ok();
+            let left = (0..u64::BITS).rev().fold(0, |left, bit| {
+                let more = left | (1_u64 << bit);
+                if has(more) { more } else { left }
+            });
+            budget.record(left.saturating_add(1));
         }
         made
     }
 }
 
 /// A step's budget ([`Cx::budget`]), used as the [`Budget`] it holds. Dropped with more
-/// work on it than its limit, it is counted in the scratch it came from.
+/// work on it than its limit, or than who pays for it has left, it is counted in the scratch it came
+/// from.
 #[derive(Debug)]
 pub struct StepBudget {
     budget: Budget,
@@ -551,7 +564,7 @@ impl core::ops::DerefMut for StepBudget {
 
 impl Drop for StepBudget {
     fn drop(&mut self) {
-        if self.budget.used() > self.budget.limit() {
+        if self.budget.charge(0).is_err() {
             self.overruns.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -580,6 +593,9 @@ pub struct Settings {
     /// data, and import or display recognition are not promotion and run either way. The case
     /// lab requests it on its NURBS twins, so they run the NURBS routes where a site is gated.
     pub disable_geometry_promotion: bool,
+    /// Who pays for [`Settings::budget`], where that has less than the limit
+    /// ([`Settings::with_rest_of`]); without an end else.
+    payer: Budget,
 }
 
 impl Settings {
@@ -591,6 +607,7 @@ impl Settings {
             budget: u64::MAX,
             proofs: Proofs::Prove,
             disable_geometry_promotion: false,
+            payer: Budget::unlimited(),
         }
     }
 
@@ -605,7 +622,17 @@ impl Settings {
     #[must_use]
     pub const fn with_budget(mut self, limit: u64) -> Self {
         self.budget = limit;
+        self.payer = Budget::unlimited();
         self
+    }
+
+    /// These settings with a budget of what is left of `budget`, which ends where who pays for that
+    /// has no more ([`Budget::part`]). The limit is the same whatever they have, so a step that takes
+    /// its shares from it goes the same way.
+    const fn with_rest_of(self, budget: &Budget) -> Self {
+        let mut own = self.with_budget(budget.remaining());
+        own.payer = budget.part(own.budget);
+        own
     }
 
     /// These settings with `proofs`.
@@ -630,10 +657,10 @@ impl Settings {
         !self.disable_geometry_promotion
     }
 
-    /// A fresh budget of the limit.
+    /// A fresh budget of the limit, which ends where who pays for it has no more ([`Cx::metered`]).
     #[must_use]
     pub const fn budget(&self) -> Budget {
-        Budget::new(self.budget)
+        self.payer.part(self.budget)
     }
 
     /// The generator for operation `op` on entity word `entity`: fixed by the seed and the two
@@ -4357,6 +4384,118 @@ mod tests {
             assert_eq!(made.is_err(), work > 4);
             assert_eq!(outer.used(), used, "{work} {noted}");
         }
+    }
+
+    /// A step inside a metered call ends where who pays for the caller's budget has no more
+    /// ([`Budget::within`]), which the caller's budget then says too, and only what was done is asked
+    /// of them. Under a limit alone, and with enough to pay from, it is the step on that budget.
+    #[test]
+    fn a_metered_step_ends_where_its_payer_has_no_more() {
+        let doc = Document::default();
+        let stop = Stop::new();
+        // `noted`: whether the step says in its scratch what it did
+        let step = |cx: &mut Cx<'_>, work: u64, noted: bool| {
+            let mut budget = cx.budget();
+            let made = (0..work).try_for_each(|_| budget.charge(1));
+            if noted {
+                cx.scratch.note_charged(budget.charged());
+            }
+            made
+        };
+        let lent = |mut budget: Budget, work: u64| {
+            let mut own = PlainCx::new();
+            let made = (own.cx(&doc)).metered(&mut budget, |cx| step(cx, work, true));
+            (made.is_ok(), budget.charged(), budget.charge(0).is_ok())
+        };
+        let plain = |mut budget: Budget, work: u64, noted: bool| {
+            let made = PlainCx::metered(&mut budget, &doc, &stop, |cx| step(cx, work, noted));
+            (made.is_ok(), budget.charged(), budget.charge(0).is_ok())
+        };
+        // a call inside another hears the first one's payer
+        let nested = |mut budget: Budget, work: u64| {
+            let made = PlainCx::metered(&mut budget, &doc, &stop, |cx| {
+                let mut left = cx.budget();
+                let made = cx.metered(&mut left, |cx| step(cx, work, true));
+                made.and_then(|()| left.charge(0))
+            });
+            (made.is_ok(), budget.charged(), budget.charge(0).is_ok())
+        };
+        for work in [0, 1, 9, 10, 11, 500, 1_000] {
+            for payer in [0, 1, 10, 499, 999] {
+                let case = format!("{work} units, {payer} to pay");
+                let short = || Budget::within(1_000, payer);
+                let fits = work <= payer;
+                let told = (fits, work.min(payer + 1), fits);
+                assert_eq!(lent(short(), work), told, "{case}");
+                assert_eq!(plain(short(), work, true), told, "{case}");
+                assert_eq!(nested(short(), work), told, "{case}");
+                // a step that runs out without a note of its work did one unit more than they had
+                let told = (fits, if fits { 0 } else { payer + 1 }, fits);
+                assert_eq!(plain(short(), work, false), told, "{case}");
+                let endless = Budget::within(u64::MAX, payer);
+                assert_eq!(plain(endless, work, false), told, "{case}, no limit");
+            }
+            for enough in [Budget::new(1_000), Budget::within(1_000, 2_000)] {
+                assert_eq!(lent(enough, work), (true, work, true), "{work}");
+                assert_eq!(plain(enough, work, true), (true, work, true), "{work}");
+            }
+        }
+    }
+
+    /// A step that notes a part of its work and then runs out is charged for what it did, not up to a
+    /// limit that is further off than what there is to pay from.
+    #[test]
+    fn a_metered_step_that_noted_a_part_is_charged_to_where_it_ran_out() {
+        let (doc, stop) = (Document::default(), Stop::new());
+        for limit in [600, 1_000, u64::MAX] {
+            let mut whole = Budget::within(limit, 600);
+            let mut done = 0;
+            let made = PlainCx::metered(&mut whole, &doc, &stop, |cx| {
+                let mut budget = cx.budget();
+                budget.charge(500)?;
+                cx.scratch.note_charged(500);
+                let made = (0..500).try_for_each(|_| budget.charge(1));
+                done = budget.charged();
+                made
+            });
+            assert!(made.is_err() && whole.charge(0).is_err(), "{limit}");
+            assert_eq!((done, whole.charged()), (601, 601), "{limit}");
+        }
+    }
+
+    /// On a budget with a limit alone, or none, a metered step gets a budget of what is left and no
+    /// other, whatever was used or set aside; and so does a step whose settings are given a limit.
+    #[test]
+    fn a_plain_budget_is_metered_as_what_is_left_of_it() {
+        let doc = Document::default();
+        let mut used = Budget::new(100);
+        used.record(6);
+        let mut aside = used;
+        assert!(aside.hold(40).is_ok());
+        let mut over = used;
+        over.record(200);
+        let mut unlimited = Budget::unlimited();
+        unlimited.record(7);
+        for budget in [Budget::new(100), used, aside, over, unlimited] {
+            let left = Budget::new(budget.remaining());
+            let given = PlainCx::new().cx(&doc).metered(&mut { budget }, |cx| {
+                let settings = cx.settings.with_budget(1 << 40);
+                assert_eq!(settings, Settings::new().with_budget(1 << 40));
+                cx.settings.budget()
+            });
+            assert_eq!(given, left);
+            let given: Result<_, ()> =
+                PlainCx::metered(&mut { budget }, &doc, &Stop::new(), |cx| {
+                    Ok(cx.settings.budget())
+                });
+            assert_eq!(given, Ok(left));
+        }
+        // a limit given under a payer is that limit, and no payer's
+        let mut short = Budget::within(100, 5);
+        let given = PlainCx::new().cx(&doc).metered(&mut short, |cx| {
+            (cx.settings.budget(), cx.settings.with_budget(50).budget())
+        });
+        assert_eq!(given, (Budget::within(100, 5), Budget::new(50)));
     }
 
     #[test]
