@@ -409,6 +409,12 @@
 //! point of both is near the wall's rim (the `stands_over` module doc). Asked of a pair with a shared vertex and no shared edge,
 //! before the search, which ran to its limit where the two surfaces cross again beside the point.
 //!
+//! **Either side of a cylinder** (row `PF12382`). Two nets that meet smoothly on a circle, one inside the
+//! cylinder through it and the other outside, as a round at the rim of a hole down the axis of a turned body
+//! and the body's side: a common point is proved to lie within the allowance of the shared circle's edge itself
+//! (the `round_axis` module doc). Faces that come back to that cylinder at another height are not proved by it. Asked of a
+//! pair with a smooth shared edge before the bands and the search, in the pair's share for such proofs.
+//!
 //! Two pieces of nets are last tried against a plane between them, any way it stands: the strips
 //! beside a curved shared edge have boxes many times their own size, which meet those of most
 //! pieces of the other face ([`hulls`], row PF7284).
@@ -995,6 +1001,7 @@ mod opposite;
 mod parted;
 mod parting;
 mod rims;
+mod round_axis;
 mod ruling;
 mod shallow;
 mod side;
@@ -1403,6 +1410,8 @@ pub(crate) fn run_pairs_capped(
     // Each face's bounds over the narrow ends it tries ([`narrow::ends`]), kept for its other
     // pairs at any room (row PF3955).
     let mut ends = NarrowEnds::default();
+    // Each net read about a circle's axis ([`round_axis`], row PF12382), kept for the face's other pairs.
+    let mut turned = round_axis::Kept::default();
     let zone = body.resolution().zone().mm();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
@@ -1444,6 +1453,7 @@ pub(crate) fn run_pairs_capped(
             lifts,
             &mut edges,
             &mut ends,
+            &mut turned,
             &mut sub,
             stop,
             &mut out,
@@ -3476,6 +3486,7 @@ fn pair<'n, 'b: 'n>(
     lifts: Lifts,
     edges: &mut BTreeMap<FaceId, KeptFace<'b>>,
     narrows: &mut NarrowEnds,
+    turned: &mut round_axis::Kept,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -3825,6 +3836,45 @@ fn pair<'n, 'b: 'n>(
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(reason) => return halt(reason, open, out),
+        }
+    }
+    // Two nets that meet smoothly on a circle, either side of the cylinder through it (module doc,
+    // "Either side of a cylinder", row PF12382).
+    if slow && !same_net && !check_contact && proved_one.is_none() && tied.is_none() {
+        let mut lost = false;
+        let mut told = |own: &mut Budget| {
+            let [x, y] = [a, b].map(|f| kept_net(asked, f, own, stop));
+            let (x, y) = (x?, y?);
+            let ((Surface::Nurbs(m), pm), (Surface::Nurbs(n), pn)) = ((&*x.0, x.1), (&*y.0, y.1))
+            else {
+                return Ok(false);
+            };
+            let nets = [(&**m, pm), (&**n, pn)];
+            let limits = (allowed, zone);
+            // half at most: the proof below has the rest where this one does not come out
+            let most = own.remaining() / 2;
+            let mut half = own.part(most);
+            let faces = [a, b];
+            let told = round_axis::either_side(
+                body,
+                faces,
+                nets,
+                &slow_edges,
+                limits,
+                turned,
+                &mut half,
+                stop,
+            );
+            lost = half.used() > most;
+            own.record(half.used().min(most));
+            told
+        };
+        let told = on_share(budget, &mut out.asked, &mut told);
+        out.asked.short |= lost;
+        match told {
+            Ok(true) => return Ok(()),
+            Ok(false) | Err(Halt::Exhausted) => {}
+            Err(h) => return halt(h, open, out),
         }
     }
     // Two curved faces on shared edges, decided whole from both faces' enclosures (`band::both`,
