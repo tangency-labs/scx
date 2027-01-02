@@ -21,6 +21,7 @@ use crate::{Bend, BlendAsk, BlendOptions, Size};
 use scx_boolean::BooleanOp;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_curve::Curve;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
@@ -664,44 +665,44 @@ impl Lens {
             while let Some([a, b]) = open.pop() {
                 let spans = curve.spans_over(a, b) as u64;
                 m.pay(scx_curve::enclosure_units(curve).saturating_mul(spans), cx)?;
-                let half = 0.5 * (b - a);
-                let mid = a + half;
-                let seen = |p: Point3<Ivl>| self.seen(p);
-                let jet = curve.enclose_derivs_over::<1>(Ivl::new(a, b));
-                let (over, way) = (seen(jet.point), self.turned(jet.d[0]));
-                let at = seen(curve.point_over(Ivl::from(mid)));
-                let step = Ivl::new(-half, half);
-                let (mut out_of, mut inside) = (false, true);
-                for l in &limits {
-                    let here = l.value(at);
-                    // by the mean value: what the limit is in the middle, and how fast it changes
-                    let whole = here + l.rate(over, way) * step;
-                    let high = l.value(over).hi.min(if whole.hi.is_nan() {
-                        f64::INFINITY
-                    } else {
-                        whole.hi
-                    });
-                    if high < 0.0 {
-                        out_of = true;
-                        break;
-                    }
-                    inside &= here.lo >= 0.0;
+                match self.piece_in(curve, [a, b], &limits, clear) {
+                    Piece::Clear => {}
+                    Piece::In => return Ok(Some(true)),
+                    Piece::Untold => told = None,
+                    Piece::Open(mid) => open.extend([[a, mid], [mid, b]]),
                 }
-                if out_of {
-                    continue;
-                }
-                if inside {
-                    return Ok(Some(true));
-                }
-                let wide = over.map(|x| x.hi - x.lo);
-                if !(a < mid && mid < b) || wide.iter().all(|w| *w <= FIND * clear) {
-                    told = None;
-                    continue;
-                }
-                open.extend([[a, mid], [mid, b]]);
             }
         }
         Ok(told)
+    }
+
+    /// Where the piece of `curve` over `[a, b]` lies against `limits`: outside of one of them over its whole
+    /// length, inside all of them in its middle, or neither.
+    fn piece_in(&self, curve: &Curve, [a, b]: [f64; 2], limits: &[Limit], clear: f64) -> Piece {
+        let mid = a + 0.5 * (b - a);
+        let jet = curve.enclose_derivs_over::<1>(Ivl::new(a, b));
+        let (over, way) = (self.seen(jet.point), self.turned(jet.d[0]));
+        let at = self.seen(curve.point_over(Ivl::from(mid)));
+        // from the middle as it is rounded, which may be nearer to one end, or that end itself
+        let step = Ivl::new(a, b) - Ivl::from(mid);
+        let mut inside = true;
+        for l in limits {
+            let here = l.value(at);
+            // by the mean value: what the limit is in the middle, and how fast it changes
+            let whole = here + l.rate(over, way) * step;
+            if l.value(over).hi < 0.0 || whole.hi < 0.0 {
+                return Piece::Clear;
+            }
+            inside &= here.lo >= 0.0;
+        }
+        if inside {
+            return Piece::In;
+        }
+        let small = over.iter().all(|x| x.hi - x.lo <= FIND * clear);
+        if small || !(a < mid && mid < b) {
+            return Piece::Untold;
+        }
+        Piece::Open(mid)
     }
 
     /// `p` in the prism's frame.
@@ -833,6 +834,19 @@ fn hull_of(
     Ok(curve.hull_points(a, b).map(|h| h.0))
 }
 
+/// A piece of an edge against a region's [`Limit`]s ([`Lens::piece_in`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Piece {
+    /// No point of it is in the region.
+    Clear,
+    /// Its middle is.
+    In,
+    /// Not told, and too short to halve.
+    Untold,
+    /// To be halved here.
+    Open(f64),
+}
+
 /// A side of a region across the edge, its value zero on it and above inside ([`Lens::limits`]).
 enum Limit {
     /// `n . p - from`.
@@ -949,5 +963,55 @@ pub(super) fn bend_of(
         Ok(Character::Sharp(b)) => Ok(Some(b)),
         Err(e) if stops(e.kind()) => Err(InsertError::Plan(e)),
         Ok(_) | Err(_) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_num::units::Length;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use std::sync::Arc;
+
+    /// A line over two neighbouring floats, its middle one of them. It runs from `z = -0.0003` to `0.0001`, or
+    /// back, and the prism begins at 0: its last quarter is in it, and it is never taken to be clear.
+    #[test]
+    fn a_piece_whose_middle_rounds_to_its_end_keeps_the_other_end() {
+        let plane = |n: Vec3| Quadric::Plane {
+            origin: Point3::ORIGIN,
+            normal: n,
+        };
+        let out = [Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)];
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let pick = Pick {
+            edge: EdgeId::from_raw(0),
+            half: 1.0,
+        };
+        let size = Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(1.0001)));
+        let lens = Lens::of(
+            (out, out.map(plane)),
+            (Point3::ORIGIN, up, Point3::ORIGIN + up),
+            [pick; 2],
+            (&size, Section::Chord, 1.0001),
+        )
+        .unwrap();
+        let clear = 1e-5;
+        let limits = lens.limits([0.0, 1.0], clear).unwrap();
+        let far = 1_099_511_627_776.0_f64; // 2^40
+        // the middle rounds to the even one of the two, so to either end
+        for a in [1.0_f64, 1.0_f64.next_up(), far, far.next_up()] {
+            let b = a.next_up();
+            for z in [[-0.0003, 0.0001], [0.0001, -0.0003], [-0.0003, -0.0001]] {
+                let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+                let poles = z.map(|z| [0.5, 0.5, z]).to_vec();
+                let line = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, poles, None).unwrap()));
+                let got = lens.piece_in(&line, [a, b], &limits, clear);
+                let enters = z.iter().any(|z| *z > 0.0);
+                assert_eq!(got == Piece::Clear, !enters, "{a} {z:?}: {got:?}");
+                assert!(!matches!(got, Piece::Open(_)), "{a} {z:?}: {got:?}");
+            }
+        }
     }
 }
