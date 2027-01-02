@@ -715,6 +715,156 @@ fn a_v_notch_deleted_fuses_the_front_into_one_face() {
     assert_eq!(done.body.faces().len(), 6);
 }
 
+/// A cylinder of radius `r` from `z` on, `h` high, its axis upright at (`x`, 0) and its seam `seam`
+/// degrees round.
+fn upright(x: f64, r: f64, [z, h]: [f64; 2], seam: f64) -> Brep {
+    let (sin, cos) = scx_num::fmath::sin_cos(seam.to_radians());
+    let f = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::new(cos, sin, 0.0)).unwrap();
+    scx_make::cylinder(&f, mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The faces of `b` that stand wholly or in part strictly between the heights `lo` and `hi`, or lie flat there,
+/// and are not on a cylinder of radius `r`.
+fn across(b: &Brep, [lo, hi]: [f64; 2], r: f64) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| {
+            let on = f.bounding_box().unwrap();
+            on.max().z > lo
+                && on.min().z < hi
+                && !matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == r)
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// Deletes `faces` of `b` under both proofs, as picks and as a step of another operation: the two pieces of the
+/// flat face come back as one, `want` is the volume and `count` the faces left.
+fn joined(b: &Brep, faces: &[FaceId], want: f64, count: usize, what: &str) {
+    for proofs in [scx_num::Proofs::Prove, scx_num::Proofs::Sample] {
+        let settings = scx_brep::op::Settings::new().with_proofs(proofs);
+        let (d, mut scratch, stop) = (doc(), scx_brep::op::Scratch::new(), Stop::new());
+        let mut cx =
+            scx_brep::op::Cx::new(&d, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        for alone in [true, false] {
+            let done = if alone {
+                scx_local::delete_picks_alone(b, faces, &mut cx)
+            } else {
+                delete_faces(b, faces, &mut cx)
+            };
+            let done = done.unwrap_or_else(|e| panic!("{what}, {proofs:?}, {alone}: {e:?}"));
+            let v = vol(&done.body);
+            assert!(
+                (v - want).abs() <= 1e-9 * want,
+                "{what}, {proofs:?}, {alone}: {v} != {want}"
+            );
+            assert_eq!(
+                done.body.faces().len(),
+                count,
+                "{what}, {proofs:?}, {alone}"
+            );
+            assert_eq!(
+                class(&done.body),
+                Class::Solid,
+                "{what}, {proofs:?}, {alone}"
+            );
+        }
+    }
+}
+
+/// #4903: what divides a flat face, a slot or a bar across it, joins its two pieces when it goes.
+#[test]
+fn what_divides_a_flat_face_joins_it_when_deleted() {
+    let block = block_at([0.0; 3], [60.0, 40.0, 20.0]);
+    // a slot 10 wide and 5 deep: three faces between z 15 and 20
+    let slot = combine(
+        &block,
+        &block_at([25.0, -5.0, 15.0], [10.0, 50.0, 10.0]),
+        BooleanOp::Subtract,
+    );
+    close(vol(&slot), 46_000.0);
+    let walls = faces_in(&slot, ext([25.0, 0.0, 15.0], [35.0, 40.0, 20.0]));
+    joined(&slot, &walls, 48_000.0, 6, "a slot");
+    // a bar on it, flush with both sides: the new edges run where the sides stand now
+    for high in [10.0, 40.0] {
+        let bar = combine(
+            &block,
+            &block_at([15.0, 0.0, 0.0], [30.0, 40.0, 20.0 + high]),
+            BooleanOp::Union,
+        );
+        close(vol(&bar), 48_000.0 + 1200.0 * high);
+        let walls = faces_in(&bar, ext([15.0, 0.0, 20.0], [45.0, 40.0, 20.0 + high]));
+        joined(&bar, &walls, 48_000.0, 6, "a bar");
+    }
+}
+
+/// #4903: a disc's top turned off but for two segments of 60 degrees, at 90 and at 200 degrees: one of
+/// the two arcs that join them again is 190 degrees long, past half a turn.
+#[test]
+fn two_segments_on_a_disc_join_over_more_than_half_a_turn() {
+    let (r, pi) = (20.0, std::f64::consts::PI);
+    let far = r * scx_num::fmath::cos(pi / 6.0);
+    let segment = r * r / 2.0 * (pi / 3.0 - scx_num::fmath::sin(pi / 3.0));
+    for seam in [0.0, 90.0, 145.0, 300.0] {
+        let mut off = block_at([-60.0, -60.0, 7.0], [120.0, 120.0, 10.0]);
+        for at in [90.0_f64, 200.0] {
+            let (sin, cos) = scx_num::fmath::sin_cos(at.to_radians());
+            let beyond = extrude_on(
+                polygon(&[[far, -50.0], [40.0, -50.0], [40.0, 50.0], [far, 50.0]]),
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                [cos, sin, 0.0],
+                30.0,
+            );
+            off = combine(&off, &beyond, BooleanOp::Subtract);
+        }
+        let disc = combine(
+            &upright(0.0, r, [0.0, 10.0], seam),
+            &off,
+            BooleanOp::Subtract,
+        );
+        close(
+            vol(&disc),
+            10.0 * pi * r * r - 3.0 * (pi * r * r - 2.0 * segment),
+        );
+        let low: Vec<FaceId> = across(&disc, [5.0, 9.0], r);
+        assert_eq!(low.len(), 3);
+        joined(
+            &disc,
+            &low,
+            10.0 * pi * r * r,
+            3,
+            &format!("seam at {seam}"),
+        );
+    }
+}
+
+/// #4903: a plate pointed at both ends, where its two round sides meet, with a slot or a bar across its
+/// top. Each piece of the top ends in a point between the same two sides, as a chamfer's flat end does between
+/// its two tubes, and the two still join.
+#[test]
+fn the_pointed_pieces_of_a_flat_face_join() {
+    // radius 25 about x = -15 and 15: the sides meet at y = -20 and 20
+    let plate = |z: [f64; 2]| {
+        combine(
+            &upright(-15.0, 25.0, z, 180.0),
+            &upright(15.0, 25.0, z, 0.0),
+            BooleanOp::Intersect,
+        )
+    };
+    let whole = 10.0 * 2.0 * (625.0 * scx_num::fmath::asin(0.8) - 300.0);
+    let (full, strip) = (plate([0.0, 10.0]), |z: f64, h: f64| {
+        block_at([-60.0, -4.0, z], [120.0, 8.0, h])
+    });
+    close(vol(&full), whole);
+    let slot = combine(&full, &strip(7.0, 10.0), BooleanOp::Subtract);
+    joined(&slot, &across(&slot, [5.0, 9.0], 25.0), whole, 4, "a slot");
+    let on = combine(&plate([0.0, 13.0]), &strip(0.0, 20.0), BooleanOp::Intersect);
+    let bar = combine(&full, &on, BooleanOp::Union);
+    joined(&bar, &across(&bar, [11.0, 14.0], 25.0), whole, 4, "a bar");
+}
+
 #[test]
 fn a_v_notch_between_two_planes_is_refused() {
     // The front's pieces are parallel but half a unit apart: not one surface, so no closure.
