@@ -1111,6 +1111,8 @@ fn join_edges(
     if joints.is_empty() {
         return Ok(());
     }
+    // (the joins are made in one call, which looks at no stop)
+    stop.check()?;
     let healed = draft.join_edges_among(&joints, &doc);
     report.edges.extend(healed.edges);
     let left = healed.left.into_iter();
