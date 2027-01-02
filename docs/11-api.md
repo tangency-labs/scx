@@ -300,7 +300,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-sheetmetal`](api/scx-sheetmetal.md) | 11 | solidcorex layer 4: flat pattern and fold of sheet metal parts, from a stated `Sheet` (research 78 §4, tasks SH1-SH7). | 385 |
 | [`scx-taper`](api/scx-taper.md) | 11 | solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5). | 17 |
 | [`scx-weld`](api/scx-weld.md) | 11 | solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3). | 103 |
-| [`scx-blend`](api/scx-blend.md) | 12 | solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27). | 696 |
+| [`scx-blend`](api/scx-blend.md) | 12 | solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27). | 783 |
 | [`scx-hybrid`](api/scx-hybrid.md) | 12 | Revisioned solid adapters for external field nodes. | 106 |
 | [`scx-paths`](api/scx-paths.md) | 12 | Path features: space paths, sweeps along points or a helix, lofts to a point and projection onto a face (research 88 PT41; research 89). | 126 |
 | [`scx-prismatic`](api/scx-prismatic.md) | 12 | Prismatic features: cuts and bosses made from extruded or revolved tools (research 86 §3, tasks FE1, FE2 and FE6; research 89). | 79 |

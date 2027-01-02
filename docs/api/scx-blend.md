@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27).
 
-**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 696 (696 with a doc comment)
+**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 783 (783 with a doc comment)
 
 ### Entry-point functions
 
@@ -20,12 +20,20 @@
 | `scx_blend::blend_patched` | `fn blend_patched(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, spec: &CornerPatchSpec, cx: &mut Cx<'_>) -> Result<BlendPatched, PatchedError>` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | `body` with `asks` blended under `opts` and every setback corner filled by a patch as `spec` says, instead of by the blend's own fill (module docs). |
 | `scx_blend::blend_patched_sizes` | `fn blend_patched_sizes(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, spec: &CornerPatchSpec, cx: &mut Cx<'_>) -> Result<Vec<ShortCorner>, PatchedError>` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | The corners of `blend_patched`'s blend whose setbacks are too short, with setbacks it builds with (module docs), found by building; none where it builds as asked and `Scope::Feature` completed without a finding. |
 | `scx_blend::blend_step` | `fn blend_step(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, cx: &mut Cx<'_>) -> Result<Blended, InsertError>` | [insert.rs](../../crates/scx-blend/src/insert.rs) | `blend_with` as a step of another operation, whose body is not the one the user blended (a round put back after an offset or a deletion, a blend on a copy with its holes filled): the edges it cuts in two are that step's, so none is named (`WarningKind::BlendCutEdge`). |
+| `scx_blend::blend_tier3` | `fn blend_tier3(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, policy: SpatialPolicy, cx: &mut Cx<'_>) -> Result<Blended, InsertError>` | [tier3.rs](../../crates/scx-blend/src/tier3.rs) | Blend `asks` on `body` using the default CPU spatial oracle under `policy`. |
 | `scx_blend::blend_with` | `fn blend_with(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, cx: &mut Cx<'_>) -> Result<Blended, InsertError>` | [insert.rs](../../crates/scx-blend/src/insert.rs) | `body` with `asks` blended under `opts` (the module docs), within `cx.doc`'s resolution. |
+| `scx_blend::blend_with_options_and_oracle` | `fn blend_with_options_and_oracle(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, oracle: &dyn SpatialSiteOracle, cx: &mut Cx<'_>) -> Result<Blended, InsertError>` | [tier3.rs](../../crates/scx-blend/src/tier3.rs) | Blend `asks` on `body` with explicit `BlendOptions` through the single-pass rule-based planner (`NormalForm -> Reader -> Rules -> StateMachine`) using a caller-supplied `SpatialSiteOracle`. |
+| `scx_blend::blend_with_oracle` | `fn blend_with_oracle(body: &Brep, asks: &[BlendAsk], oracle: &dyn SpatialSiteOracle, cx: &mut Cx<'_>) -> Result<Blended, InsertError>` | [tier3.rs](../../crates/scx-blend/src/tier3.rs) | Blend `asks` on `body` with default `BlendOptions` through the rule-based planner using a caller-supplied `SpatialSiteOracle`. |
 | `scx_blend::carried_faces` | `fn carried_faces(body: &Brep, edge: EdgeId, radius: f64, budget: &mut Budget, stop: &Stop) -> Result<Vec<CarriedFace>, CarryError>` | [carried.rs](../../crates/scx-blend/src/carried.rs) | The flat faces of the straight concave edge `edge` that a round of radius `radius` can be carried on past, each with its slab, in the edge's fin order. |
 | `scx_blend::chamfer_end_by_cone` | `fn chamfer_end_by_cone(body: &Brep, end: &ThreadEnd, cx: &mut Cx<'_>) -> Result<EndChamfered, RimConeError>` | [rim_cone.rs](../../crates/scx-blend/src/rim_cone.rs) | The chamfer of a thread's end on `body` as the cut by its cone (`RimCone::at_end`): the crest's circle about `end.axis` through `end.centre` of `end.radius`, the chamfer's feet `end.distance` along the end face and `end.depth` down the crest's wall (row `PF2604`; SolidCraft's solidcore after the pin, tangency-labs/solidcraft#12993, `solidcore-ops` `blend::chamfer_end_by_cone`, which SolidCraft's `smlib_chamfer_end` calls for a Thread's chamfered start). |
 | `scx_blend::classify` | `fn classify(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner, opts: &BlendOptions) -> CornerRoute` | [corner.rs](../../crates/scx-blend/src/corner.rs) | Routes `corner` of `plan` (planned from `asks` on `body`) to the builder that takes it. Total: every corner gets a route, read from the plan and the body. |
 | `scx_blend::corner_cuts` | `fn corner_cuts(corners: &[VertexCorner]) -> Result<Vec<VertexCut>, VertexChamferRefusal>` | [vertex_chamfer.rs](../../crates/scx-blend/src/vertex_chamfer.rs) | The cut of each corner of `corners`, in order. |
 | `scx_blend::crease_sheet` | `fn crease_sheet(body: &Brep, asks: &[BlendAsk], reads: crate::Reads<'_>, tolerance: Length, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<Option<CreaseSheet>, InsertError>` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | The sheet of `asks`' one chain on `body`, traced past its face (`crate::plan::plan_past`) within `tolerance` (the module docs); `None` where the sheet is refused. |
+| `scx_blend::decide_corner` | `const fn decide_corner(fact: CornerFact, corner_policy: CornerPolicy, mixed_policy: MixedOverlapPolicy) -> CornerRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Exhaustively decide `CornerRule` from pure geometric `CornerFact`, `CornerPolicy`, and `MixedOverlapPolicy` with zero hidden trial-build flags (polish #3–#4). |
+| `scx_blend::decide_end` | `const fn decide_end(fact: EndFact, style: ResolvedEndStyle) -> EndRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Exhaustively decide `EndRule` for one end of a blend strip (`E1`–`E3`) from a `ResolvedEndStyle` produced by `resolve_end_style`. |
+| `scx_blend::decide_fit` | `const fn decide_fit(fact: FitFact, policy: MixedOverlapPolicy) -> FitRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Exhaustively decide `FitRule` for a shared face or whole-part network (`F1`–`F3`). |
+| `scx_blend::decide_foot` | `const fn decide_foot(bend: BendSense, fact: FootFact, obstacle: ObstacleFact, overflow: OverflowPolicy, wall_foot: WallFootPolicy) -> FootDecision` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Exhaustively decide `FootDecision` for one foot of a blend strip (`S1`–`S8`). |
+| `scx_blend::decide_strip_pair` | `const fn decide_strip_pair(bend: BendSense, s0: StripFootRule, s1: StripFootRule) -> StripPairRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Exhaustively pair both feet `(s0, s1)` of one strip into a strictly symmetric `StripPairRule`. |
 | `scx_blend::delete_faces_past_later_round` | `fn delete_faces_past_later_round(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<Deleted>, LocalError>` | [delete_later.rs](../../crates/scx-blend/src/delete_later.rs) | `body` less `faces`, the gap closed (`scx_local::delete_faces`), and where that is refused because a deleted round ends in a later round's corner patch, the later round taken off, the faces deleted and the later round put back on the sharp edges (module docs). |
 | `scx_blend::diagnose_tier3` | `fn diagnose_tier3(body: &Brep, asks: &[BlendAsk], oracle: &dyn SpatialSiteOracle, cx: &mut Cx<'_>) -> Result<Tier3Diagnosis, InsertError>` | [tier3.rs](../../crates/scx-blend/src/tier3.rs) | Run the read-only Tier-3 spatial search and diagnosis pipeline (Gear 1 -&gt; Certified `SoA` Snapshot -&gt; Oracle -&gt; Canonical Sort Barrier -&gt; Exact Refinement) without modifying `body`. |
 | `scx_blend::edge_faces_along` | `fn edge_faces_along(body: &Brep, edge: EdgeId, dir: Vec3, budget: &mut Budget, stop: &Stop) -> Result<[(FaceId, f64); 2], TraceError>` | [query.rs](../../crates/scx-blend/src/query.rs) | The two faces of `edge`, each with its outward unit normal at the edge's middle dotted with `dir`: the larger number is the face `dir` points out of more. |
@@ -61,10 +69,15 @@
 | `scx_blend::patch_sphere` | `fn patch_sphere(centre: Point3, r: f64, dirs: &[Vec3]) -> Option<Surface>` | [corner.rs](../../crates/scx-blend/src/corner.rs) | The sphere of radius `r` about `centre` for a patch whose corners lie along `dirs` from it, its poles and seam clear of the patch (`sphere_on`); `None` where the corners span a hemisphere. |
 | `scx_blend::plan` | `fn plan(body: &Brep, asks: &[BlendAsk], tolerance: Length, budget: &mut Budget, stop: &Stop) -> Result<Plan, PlanError>` | [plan.rs](../../crates/scx-blend/src/plan.rs) | The plan of blending `asks` on `body`, each chain traced to `tolerance` (the module docs). Each work unit is one edge read, or the trace's and the intersector's. |
 | `scx_blend::plan_across_seams` | `fn plan_across_seams(body: &Brep, asks: &[BlendAsk], tolerance: Length, budget: &mut Budget, stop: &Stop) -> Result<Plan, PlanError>` | [plan.rs](../../crates/scx-blend/src/plan.rs) | Row `BL16u`: `plan` across smooth seams. |
+| `scx_blend::plan_blend_rules` | `fn plan_blend_rules(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, oracle: &dyn SpatialSiteOracle, cx: &mut Cx<'_>) -> Result<(PartFacts, ExecutionPlan), ReaderError>` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Public read-only planning API: normalize `body`, read `PartFacts`, and run the pure `plan_execution` state machine without building anything. |
+| `scx_blend::plan_execution` | `fn plan_execution(facts: &PartFacts, opts: &BlendOptions) -> ExecutionPlan` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Pure, zero-body state machine: compute the ordered `ExecutionPlan` from `PartFacts` and `BlendOptions` using the locked **Q#1 = A** default. |
+| `scx_blend::plan_execution_with_policy` | `fn plan_execution_with_policy(facts: &PartFacts, opts: &BlendOptions, policy: RuleSetPolicy) -> ExecutionPlan` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Pure, zero-body state machine with an explicit `RuleSetPolicy` (enabling 1-line testing of the §10 Q#1 `crate::rules::MixedOverlapPolicy` hook without constructing any B-Rep). |
 | `scx_blend::plan_overflow` | `fn plan_overflow(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<OverflowPlan, InsertError>` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | The plan's overflows built across, in plan order (rows `BL16`, research 80): each `Overflow::Off` chain's roll, solved in closed form from the body and the plan (an off chain has no trace, so this reads the body, not the trace's leaves). |
 | `scx_blend::plan_under` | `fn plan_under(body: &Brep, asks: &[BlendAsk], tolerance: Length, budget: &mut Budget, stop: &Stop, reads: Reads<'_>) -> Result<Plan, PlanError>` | [plan.rs](../../crates/scx-blend/src/plan.rs) | `plan` under the caller's `proofs` (row PF3742): under `Proofs::Sample` each chain is traced by the pin's sampled trace (the decision site `SampledTrace`). |
 | `scx_blend::plane_face_survives` | `fn plane_face_survives(body: &Brep, origin: Point3, along: Vec3, across: Vec3, budget: &mut Budget, stop: &Stop) -> Result<bool, CarryError>` | [carried.rs](../../crates/scx-blend/src/carried.rs) | Whether `body` keeps a planar face on the plane through `origin` whose outward normal is `along` × `across` (the pin's `blend::carried_face::plane_face_survives`, ops `plane_face_survives`): an application that carried a face on (`CarriedFace`) and rounded the edge asks whether the carried face survived in the result. |
 | `scx_blend::radius_supported` | `fn radius_supported(size: f64, zone: f64) -> bool` | [too_small.rs](../../crates/scx-blend/src/too_small.rs) | Whether `size` (mm) is at least the smallest a round builds on a body of resolution `zone` (mm): `SUPPORTED_ZONES` zones, lowered by `EFF_ZERO_SQRT` of it; NaN is not (the pin's `is_radius_supported`). |
+| `scx_blend::read_blend_facts` | `fn read_blend_facts(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, oracle: &dyn SpatialSiteOracle, cx: &mut Cx<'_>) -> Result<PartFacts, ReaderError>` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Public read-only inspection API: normalize `body` into `one surface = one face` form and read `PartFacts` without modifying the caller's body or invoking any builder. |
+| `scx_blend::resolve_end_style` | `const fn resolve_end_style(style: EndStyle, old_rule: LegacyEndRule) -> ResolvedEndStyle` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Thin up-front compatibility translator converting `(EndStyle, LegacyEndRule)` into `ResolvedEndStyle` *before* `decide_end` runs (Option A, polish #1). |
 | `scx_blend::rolled_off_other_face` | `fn rolled_off_other_face(body: &Brep, other: FaceId, rounded: &Brep, candidates: &[(FaceId, EdgeId)], along: Vec3, budget: &mut Budget, stop: &Stop) -> Result<bool, CarryError>` | [carried.rs](../../crates/scx-blend/src/carried.rs) | Whether the blend `rounded` rolled off `other` onto a sharp edge of it (the pin's ops `rolled_off_other_face`, from its kernel's `rolled_edge_samples` and `any_sample_tilted_from_face`): of the `candidates` (a face of `rounded` and an edge of it), those whose edge runs along `along` at its middle (`\|dir · along\| > 0.99`) give a sample, the edge's middle and the face's outward normal there; the blend rolled off where any sample's normal turns from `other`'s outward normal at the same point (on `body`) by more than 0.25 degrees. |
 | `scx_blend::say_ends_gone` | `fn say_ends_gone<K>(mut done: Done<K>, body: &Brep, picked: &[FaceId], gone: &[FaceId]) -> Done<K>` | [flat_end.rs](../../crates/scx-blend/src/flat_end.rs) | `done`, the deletion of `picked` from `body` with the ends `gone` holds besides (`with_flat_ends`), saying each such end and the picked blend it went with. |
 | `scx_blend::scaled_options` | `fn scaled_options(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner, opts: &BlendOptions, k: f64, budget: &mut Budget, stop: &Stop) -> Result<BlendOptions, HoleError>` | [setback.rs](../../crates/scx-blend/src/setback.rs) | Options that ask each round at `corner` for `k` times its setback under `opts` there, ahead of `opts`' own asks: the setbacks `search_scale` scales. |
@@ -139,6 +152,9 @@
 | `scx_blend::BehindOther` | `struct BehindOther` | [carried.rs](../../crates/scx-blend/src/carried.rs) | The space behind the other face of a carried-on edge (`behind_other`): `outline` in the frame (`x`, `y`) from the edge's start, extruded along the edge (`x` × `y`) from `along[0]` to `along[1]`. |
 | `scx_blend::Bend` | `enum Bend` | [plan.rs](../../crates/scx-blend/src/plan.rs) | Whether an edge's faces meet at less (convex) or more (concave) than 180 degrees inside the material. |
 | `scx_blend::BendLimit` | `enum BendLimit` | [bend_corner.rs](../../crates/scx-blend/src/bend_corner.rs) | What ends the sizes a rim's round has a corner for at a bend tighter than it (`crate::TraceError::TooTight`, row `PF11513`). |
+| `scx_blend::BendSense` | `enum BendSense` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed bend convexity sense of the selected edge (`ConvexCut` removes material; `ConcaveFill` adds material). |
+| `BendSense::ALL` | `const ALL: [Self; 2]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
+| `BendSense::from_is_convex` | `const fn from_is_convex(is_convex: bool) -> Self` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Project a boolean `is_convex` flag onto this closed enum. |
 | `scx_blend::BesideWhy` | `enum BesideWhy` | [lone_piece.rs](../../crates/scx-blend/src/past_opening/lone_piece.rs) | Why the end beside an opening is not built (`InsertError::BesideOpening`). |
 | `scx_blend::BetweenAsk` | `struct BetweenAsk` | [between.rs](../../crates/scx-blend/src/between.rs) | Faces to round between, with one size and section (module docs). |
 | `scx_blend::BlendAsk` | `struct BlendAsk` | [plan.rs](../../crates/scx-blend/src/plan.rs) | Edges to blend with one size and section. |
@@ -203,12 +219,20 @@
 | `scx_blend::CornerAt` | `struct CornerAt` | [corner.rs](../../crates/scx-blend/src/corner.rs) | A corner style asked at one vertex (`BlendOptions::corner_at`, row `PF5508`). |
 | `scx_blend::CornerChoice` | `enum CornerChoice` | [corner.rs](../../crates/scx-blend/src/corner.rs) | How selected rounds close at a vertex where two or more meet (rows `PF5190`, `PF5508`, Brett 12-17, 12-18: a user parameter of the blend, read by `classify` before anything is built; beyond the pin, which has no setback corner by choice and refuses the rolling ball's). |
 | `scx_blend::CornerEvent` | `enum CornerEvent` | [corner.rs](../../crates/scx-blend/src/corner.rs) | The event a corner is, as its builder names it. |
+| `scx_blend::CornerFact` | `enum CornerFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed pure-geometric fact read at a vertex where two or more selected strips meet (zero hidden trial-build flags; mirrors `corner::classify`'s pure geometric predicates). |
+| `CornerFact::ALL` | `const ALL: [Self; 8]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
+| `CornerFact::is_reader_implemented` | `const fn is_reader_implemented(&self) -> bool` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Whether `crate::reader` currently populates this fact from real B-Rep geometry. |
 | `scx_blend::CornerKind` | `enum CornerKind` | [plan.rs](../../crates/scx-blend/src/plan.rs) | What happens at a vertex an asked edge ends at (the module docs). |
+| `scx_blend::CornerNodeFact` | `struct CornerNodeFact` | [reader.rs](../../crates/scx-blend/src/reader.rs) | Corner-level fact read at a vertex where two or more selected edges meet (pure geometric predicates including exact common-ball check across all incident planes; review #10). |
 | `scx_blend::CornerPatch` | `struct CornerPatch` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | One corner's patch. |
 | `scx_blend::CornerPatchSpec` | `struct CornerPatchSpec` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | How the opened corners are filled. |
 | `scx_blend::CornerPickWhy` | `enum CornerPickWhy` | [insert.rs](../../crates/scx-blend/src/insert.rs) | Why a corner style asked at a vertex is refused (`InsertError::CornerPick`, row `PF5508`). |
 | `CornerPickWhy::code` | `const fn code(self) -> &'static str` | [insert.rs](../../crates/scx-blend/src/insert.rs) | The stable code. |
+| `scx_blend::CornerPolicy` | `enum CornerPolicy` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed mirror of `CornerChoice` for exhaustive corner-rule matching (`#13`, polish #3). |
+| `CornerPolicy::ALL` | `const ALL: [Self; 3]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
+| `CornerPolicy::from_choice` | `const fn from_choice(choice: CornerChoice) -> Self` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Project `CornerChoice` onto this closed enum (zero `_` wildcard arms). |
 | `scx_blend::CornerRoute` | `enum CornerRoute` | [corner.rs](../../crates/scx-blend/src/corner.rs) | Which builder takes a corner (`classify`). |
+| `scx_blend::CornerRule` | `enum CornerRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed corner rule (`C1`, `C2PathAExact`, `C2TodayFill`, `C2PathBGeneralHole`, polish #3). |
 | `scx_blend::CornerShape` | `enum CornerShape` | [made_corner.rs](../../crates/scx-blend/src/made_corner.rs) | The shape a corner of a blend was built in (`MadeCorner::shape`). |
 | `CornerShape::name` | `const fn name(self) -> &'static str` | [made_corner.rs](../../crates/scx-blend/src/made_corner.rs) | The stable name of the shape. |
 | `scx_blend::CreaseSheet` | `struct CreaseSheet` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | A chain's round as the lamina a crease trim sections (the module docs). |
@@ -221,6 +245,7 @@
 | `scx_blend::DraftFault` | `struct DraftFault` | [pole_fault.rs](../../crates/scx-blend/src/pole_fault.rs) | A ball's face of a draft that does not finish, which the cause names: what tells which face of the body asked it is, whatever id the step gave it; and the pole it fails at, where the draft shows one. |
 | `scx_blend::EdgeExtension` | `struct EdgeExtension` | [corner.rs](../../crates/scx-blend/src/corner.rs) | The `SurfaceExtension` of one asked edge (`BlendOptions::edge_extensions`, row `PF9455`). A chamfer does not read it. |
 | `EdgeExtension::new` | `const fn new(edge: EdgeId, extension: SurfaceExtension) -> Self` | [corner.rs](../../crates/scx-blend/src/corner.rs) | `extension` at both ends of `edge`. |
+| `scx_blend::EdgeFacts` | `struct EdgeFacts` | [reader.rs](../../crates/scx-blend/src/reader.rs) | All read-only facts collected for one selected edge. |
 | `scx_blend::EdgeLaw` | `struct EdgeLaw` | [size.rs](../../crates/scx-blend/src/size.rs) | A radius or chord width varying along an edge, or a tangent chain of edges, from its vertex `from` to the far end (module docs): one or more polynomial pieces in Bernstein form, each over its own part of the run. |
 | `EdgeLaw::new` | `fn new(measure: Measure, round: LawRound, values: &[Length], from: VertexId) -> Result<Self, SizeError>` | [size.rs](../../crates/scx-blend/src/size.rs) | The law of `measure` asking for `round` (`LawRound`), one polynomial piece with Bernstein values `values` (two to four), the first at vertex `from`. |
 | `EdgeLaw::bspline` | `fn bspline(measure: Measure, round: LawRound, degree: usize, knots: &[f64], values: &[Length], from: VertexId) -> Result<Self, SizeError>` | [size.rs](../../crates/scx-blend/src/size.rs) | The B-spline law of `measure` asking for `round` (`LawRound`): degree `degree` (one to three), clamped `knots` (nondecreasing, the first and last `degree + 1` each equal, no interior knot repeated more than `degree` times; an end knot repeated more often goes, with the control value it leaves without effect) and control values `values`, the first at vertex `from` and the knots' range mapped onto the edge, or the chain of edges, evenly along its length (row `PF5833`; along an edge with a corner of the law inside it, or whose length cannot be measured, evenly in the edge's parameter: `EdgeLaw::reads_length`). |
@@ -254,6 +279,7 @@
 | `EdgeRoll::size` | `fn size(&self) -> scx_surface::blend::Size` | [insert.rs](../../crates/scx-blend/src/insert.rs) | The ball's size. |
 | `EdgeRoll::section` | `const fn section(&self) -> scx_surface::blend::Section` | [insert.rs](../../crates/scx-blend/src/insert.rs) | The section (the ball's circle). |
 | `EdgeRoll::round` | `fn round(&self) -> Option<scx_surface::blend::ExactRound>` | [insert.rs](../../crates/scx-blend/src/insert.rs) | The round's exact surface: the torus (circle edge) or cylinder (line edge) the ball's arc sweeps; `None` where the edge is neither (a groove's rim, row `PF6362`: a net). |
+| `scx_blend::EdgeRuleSummary` | `struct EdgeRuleSummary` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Per-edge rule summary recorded in `ExecutionPlan`. |
 | `scx_blend::EdgeSetback` | `struct EdgeSetback` | [corner.rs](../../crates/scx-blend/src/corner.rs) | One round's setback at a corner (`setbacks`). |
 | `scx_blend::EdgeTurn` | `struct EdgeTurn` | [corner.rs](../../crates/scx-blend/src/corner.rs) | One asked edge's turn rule when one blend re-runs edges from several earlier operations together (the pin's `EdgeTurn`, `blend_with_turns`, row `PF1268`): at a turn of two rounds, the corner takes the `TurnChoice` of whichever blended edge meeting there carries the highest `group`, ties going `Mitre < Auto < Swept`. |
 | `EdgeTurn::new` | `const fn new(edge: EdgeId, turn: TurnChoice, group: u32) -> Self` | [corner.rs](../../crates/scx-blend/src/corner.rs) | The rule `turn` in `group` at both ends of `edge`. |
@@ -263,10 +289,14 @@
 | `scx_blend::EndChamfered` | `struct EndChamfered` | [rim_cone.rs](../../crates/scx-blend/src/rim_cone.rs) | A thread's end chamfered by its cone (`chamfer_end_by_cone`): the body and the faces the cut made on the cone (none where the part's own end already clears the cone). |
 | `scx_blend::EndChoice` | `enum EndChoice` | [ends.rs](../../crates/scx-blend/src/ends.rs) | Whether an end has a choice. |
 | `scx_blend::EndFaceStep` | `enum EndFaceStep` | [end_face.rs](../../crates/scx-blend/src/end_face.rs) | Why an end-face mitre (row `PF1619`) is refused: the pin's `CornerStep::EndFaceMitre*` refusals, each decided from its own geometry before the corner is built. |
+| `scx_blend::EndFact` | `enum EndFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed fact read at one end vertex (or loop status) of a selected blend strip (`#1`–`#6`). |
+| `EndFact::ALL` | `const ALL: [Self; 12]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
+| `EndFact::is_reader_implemented` | `const fn is_reader_implemented(&self) -> bool` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Whether `crate::reader` currently populates this fact from real B-Rep geometry. |
 | `scx_blend::EndKind` | `enum EndKind` | [plan.rs](../../crates/scx-blend/src/plan.rs) | How a chain ends at a vertex. |
 | `scx_blend::EndPickWhy` | `enum EndPickWhy` | [corner.rs](../../crates/scx-blend/src/corner.rs) | Why an entry of `BlendOptions::edge_extensions` is refused (`InsertError::EndPick`, row `PF9455`). |
 | `EndPickWhy::code` | `const fn code(self) -> &'static str` | [corner.rs](../../crates/scx-blend/src/corner.rs) | The stable code. |
 | `scx_blend::EndRecord` | `struct EndRecord` | [ends.rs](../../crates/scx-blend/src/ends.rs) | How a blend ended at one end (`crate::Blended::ends`): what the application saves with the feature, so that a later edit keeps the choice and does not read it back from the shape. |
+| `scx_blend::EndRule` | `enum EndRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed end rule (`E1`–`E3` + explicit legacy `AsBefore` routes; ZERO `"or"` cells!). |
 | `scx_blend::EndStyle` | `enum EndStyle` | [ends.rs](../../crates/scx-blend/src/ends.rs) | How a blend ends at the end of a picked edge past which the part goes on (row `PF7967`, Brett D166: "Add an option to run on, but the kernel default should stay stopping at the edge you've selected"). |
 | `EndStyle::OFFERED` | `const OFFERED: [Self; 2]` | [ends.rs](../../crates/scx-blend/src/ends.rs) | The styles a user chooses from. |
 | `EndStyle::code` | `const fn code(self) -> &'static str` | [ends.rs](../../crates/scx-blend/src/ends.rs) | The stable code, to save with a feature. |
@@ -275,6 +305,8 @@
 | `scx_blend::EndsShown` | `struct EndsShown` | [ends_shown.rs](../../crates/scx-blend/src/ends_shown.rs) | What a round's ends show of its choice (module docs). |
 | `EndsShown::and` | `fn and(&self, other: &Self) -> Option<Self>` | [ends_shown.rs](../../crates/scx-blend/src/ends_shown.rs) | What this round and `other`, put back as one, both show; `None` where no choice gives both. |
 | `EndsShown::on` | `fn on(&self, body: &Brep, ask: &BlendAsk, cx: &Cx<'_>) -> Result<Kept, InsertError>` | [ends_shown.rs](../../crates/scx-blend/src/ends_shown.rs) | The choice for `ask`, the round put back on `body` (module docs). |
+| `scx_blend::ExecutionPlan` | `struct ExecutionPlan` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Complete deterministic execution plan computed purely from `PartFacts` and `BlendOptions`. |
+| `ExecutionPlan::primary_stage` | `fn primary_stage(&self) -> Option<&PlanStage>` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | The highest-priority stage identified in `Self::stages`. |
 | `scx_blend::FaceEnd` | `enum FaceEnd` | [geom.rs](../../crates/scx-blend/src/geom.rs) | How a blend face ends at one end of its run. |
 | `scx_blend::FaceRail` | `struct FaceRail` | [geom.rs](../../crates/scx-blend/src/geom.rs) | Where a blend face meets one support: the new boundary of both, by the spine parameter. |
 | `FaceRail::is_pole` | `const fn is_pole(&self) -> bool` | [geom.rs](../../crates/scx-blend/src/geom.rs) | Whether the rail stands at one point, a pole of the round (row `BL31b`): its curve and pcurves are constant there. |
@@ -293,10 +325,20 @@
 | `FarCut::shared` | `const fn shared(&self) -> Option<&SharedFoot>` | [geom.rs](../../crates/scx-blend/src/geom.rs) | D64's shared foot, where the lune clipped is no wider than the resolution. |
 | `scx_blend::FillMade` | `enum FillMade` | [fill.rs](../../crates/scx-blend/src/fill.rs) | How a `SetbackFill` was made. |
 | `scx_blend::FillPastRim` | `struct FillPastRim` | [fill_past_rim.rs](../../crates/scx-blend/src/fill_past_rim.rs) | Where a concave chamfer fills past its walls' rims, and the solids that carry the walls on and clip what the chamfer adds (the pin's `FillPastRim`; module docs). The application: |
+| `scx_blend::FitFact` | `enum FitFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed fact read for how blend bands fit together on a shared face or across the whole part. |
+| `FitFact::ALL` | `const ALL: [Self; 12]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
+| `FitFact::is_reader_implemented` | `const fn is_reader_implemented(&self) -> bool` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Whether `crate::reader` currently populates this fact from real B-Rep geometry. |
+| `scx_blend::FitRule` | `enum FitRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed network / fit rule (`F1`–`F3`). |
 | `scx_blend::FitSite` | `struct FitSite` | [insert.rs](../../crates/scx-blend/src/insert.rs) | Where a fit's bound is (`InsertError::TooLarge`): the face it is on and, where named, the point of it the blend reaches at the size that fits (the pin's `FaceFit` and `BandFit`, #24997): on the edge's middle alone, a closed edge's limit can be on the far side of the part. |
 | `scx_blend::FlatEnd` | `struct FlatEnd` | [flat_end.rs](../../crates/scx-blend/src/flat_end.rs) | A blend's flat end, and the curved face it goes straight on from. |
+| `scx_blend::FootDecision` | `struct FootDecision` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Complete per-foot rule decision: one strip-foot rule (`S1`–`S7`) plus one orthogonal obstacle rule (`None` or `S8`). |
+| `scx_blend::FootFact` | `enum FootFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed fact read for one foot (side 0 or side 1) of a selected blend strip. |
+| `FootFact::ALL` | `const ALL: [Self; 17]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
+| `FootFact::is_reader_implemented` | `const fn is_reader_implemented(&self) -> bool` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Whether `crate::reader` currently populates this fact from real B-Rep geometry. |
 | `scx_blend::FootPart` | `enum FootPart` | [capped_foot.rs](../../crates/scx-blend/src/capped_foot.rs) | The parts of the fill of a capped foot, in the order they are laid out (`CappedFootError::Shape`). |
+| `scx_blend::FootStretchFact` | `struct FootStretchFact` | [reader.rs](../../crates/scx-blend/src/reader.rs) | One spatial stretch along a support foot, canonically ordered by endpoint-oriented `[t0, t1]`, smooth-hop depth, and atomic `FootFact` (PR #4510 Pass-2 Body 1 build-order invariance). |
 | `scx_blend::FullAsk` | `struct FullAsk` | [full.rs](../../crates/scx-blend/src/full.rs) | Three faces to round between (module docs). |
+| `scx_blend::FullRoundTouchEvent` | `struct FullRoundTouchEvent` | [refine.rs](../../crates/scx-blend/src/tier3/refine.rs) | Confirmed exact full-round touch event where two opposing same-bend selected blends meet tangentially across a shared face (`\|combined_reach - face_width\| <= 10 * res`, rule `F3`). |
 | `scx_blend::Gear1Flag` | `enum Gear1Flag` | [gear1.rs](../../crates/scx-blend/src/tier3/gear1.rs) | Specific reason Gear 1 flagged an edge neighborhood for Tier-3 escalation. |
 | `scx_blend::Gear1Verdict` | `enum Gear1Verdict` | [gear1.rs](../../crates/scx-blend/src/tier3/gear1.rs) | Outcome of the lightweight Gear-1 fast-path check (`D2`). |
 | `Gear1Verdict::is_clear` | `const fn is_clear(&self) -> bool` | [gear1.rs](../../crates/scx-blend/src/tier3/gear1.rs) | Whether Gear 1 cleared the model for the fast path (Tier 3 skipped). |
@@ -314,6 +356,7 @@
 | `Inside::bare_edge` | `fn bare_edge(&self, sheet: &CreaseSheet) -> Option<EdgeId>` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | The first of `sheet`'s chain edges whose round keeps no piece (the pin's `trim_sheet_into`, step 3): the blend keeps no length of that edge, larger than the faces allow (`CornersTakeWholeEdge`, `OverflowKeepsNothing`); `None` where every edge keeps one. |
 | `scx_blend::JoinKind` | `enum JoinKind` | [plan.rs](../../crates/scx-blend/src/plan.rs) | How two rounds of one convexity meet tangentially. |
 | `scx_blend::JumpBasis` | `enum JumpBasis` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | What a `ReportedJump` rests on. |
+| `scx_blend::KeepFeatureDispatch` | `enum KeepFeatureDispatch` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Which whole-body `S8KeepFeature` builder owns the request. |
 | `scx_blend::Kept` | `struct Kept` | [ends_shown.rs](../../crates/scx-blend/src/ends_shown.rs) | How a round goes back (`EndsShown::on`). |
 | `scx_blend::LeastSetback` | `struct LeastSetback` | [corner.rs](../../crates/scx-blend/src/corner.rs) | The least setback at a corner (`least_setback`, `vertex_least_setback`). |
 | `scx_blend::Leave` | `struct Leave` | [leave.rs](../../crates/scx-blend/src/leave.rs) | Where one rail of a run leaves its face. |
@@ -331,6 +374,9 @@
 | `Leave::gap` | `const fn gap(&self) -> f64` | [leave.rs](../../crates/scx-blend/src/leave.rs) | The distance from `Leave::point` to `Leave::on_edge`, rounded up: within `Leave::bound` plus the edge's accuracy. |
 | `Leave::onto` | `const fn onto(&self) -> FaceId` | [leave.rs](../../crates/scx-blend/src/leave.rs) | The face across the edge: the one the section meets at the rail's end, and the one an overflow rolls onto. |
 | `Leave::vertex` | `const fn vertex(&self) -> Option<VertexId>` | [leave.rs](../../crates/scx-blend/src/leave.rs) | The edge's end vertex the rail leaves through, where the crossing is within the bound (plus the edge's accuracy) of it. |
+| `scx_blend::LegacyEndRule` | `enum LegacyEndRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed mirror of `OldRule` read per single end so `resolve_end_style` translates `OldRule::Is(style)` ONLY into `Square`/`RunOn` while keeping `NoEquivalent` and `Unknown` explicitly routed to the legacy end route (Option A, polish #1). |
+| `LegacyEndRule::ALL` | `const ALL: [Self; 4]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
+| `LegacyEndRule::from_old_rule` | `const fn from_old_rule(old: OldRule) -> Self` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Project `OldRule` onto this closed enum (zero `_` wildcard arms). |
 | `scx_blend::Lens` | `struct Lens` | [geom.rs](../../crates/scx-blend/src/geom.rs) | The lens past a chain's end (row `PF997`, `FaceEnd::Lens`): the end link's round, its net over the link, on the near side of the end face. |
 | `scx_blend::Lies` | `enum Lies` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | Where a free edge of the kept lamina lies on the body (`Inside::on`). |
 | `scx_blend::Link` | `struct Link` | [chain.rs](../../crates/scx-blend/src/chain.rs) | One link of a chain: the edges it runs over, and the way the chain runs along them. |
@@ -370,6 +416,9 @@
 | `MadeFull::blend` | `const fn blend(&self) -> &MadeBlend` | [full.rs](../../crates/scx-blend/src/full.rs) | The blend definition: the ball between the wall and the middle face. |
 | `scx_blend::MixedChamfers` | `enum MixedChamfers` | [corner.rs](../../crates/scx-blend/src/corner.rs) | How the corner of a filling (concave) and a cutting (convex) chamfer made in one blend is closed where the vertex's one other edge stays sharp (row `PF7424`, Brett D127 12-23). |
 | `MixedChamfers::is_fill_first` | `const fn is_fill_first(&self) -> bool` | [corner.rs](../../crates/scx-blend/src/corner.rs) | Whether this is `MixedChamfers::FillFirst`, the default (a saved form's `skip_serializing_if`). |
+| `scx_blend::MixedOverlapDispatch` | `enum MixedOverlapDispatch` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | How `F2MixedOverlap` builds opposite-bend overlapping bands (§10 Q#1 hook). |
+| `scx_blend::MixedOverlapPolicy` | `enum MixedOverlapPolicy` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Explicit 1-line policy hook for `blend-selection-gist.md` §10 Q#1 (locked to **Q#1 = A**: `Self::OutsideFirst` globally). |
+| `MixedOverlapPolicy::ALL` | `const ALL: [Self; 3]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
 | `scx_blend::MixedPatch` | `enum MixedPatch` | [corner.rs](../../crates/scx-blend/src/corner.rs) | The constructions of the patch between two rounds that bend opposite ways and one sharp edge (`BlendOptions::mixed_patch`, row `PF8439`). |
 | `scx_blend::MixedPoint` | `enum MixedPoint` | [mixed.rs](../../crates/scx-blend/src/mixed.rs) | One of the Mixed corner's vertices, as the module docs name them. |
 | `scx_blend::MixedStep` | `enum MixedStep` | [algebra.rs](../../crates/scx-blend/src/mixed/algebra.rs) | Where the Mixed corner's construction stops (the pin's `MixedStep`, status `SM_ERR`), or `MixedStep::Table` where an index or size is past a table of the algebra (the pin's `Defect`). |
@@ -379,6 +428,7 @@
 | `Monotone::unproven` | `const fn unproven() -> Self` | [setback.rs](../../crates/scx-blend/src/setback.rs) | No proof: the search's answer is `ScaleClaim::Unproven` past the grid's first scale. |
 | `Monotone::argument` | `const fn argument(&self) -> Option<&'static str>` | [setback.rs](../../crates/scx-blend/src/setback.rs) | The argument, where proved. |
 | `scx_blend::NamedFit` | `enum NamedFit` | [corner.rs](../../crates/scx-blend/src/corner.rs) | What size a blend of one size refused as too large names (row `PF4351`). |
+| `scx_blend::NetworkFitFact` | `struct NetworkFitFact` | [reader.rs](../../crates/scx-blend/src/reader.rs) | Network-level or whole-part fit fact connecting one or more selected edges/faces. |
 | `scx_blend::NextValley` | `struct NextValley` | [geom.rs](../../crates/scx-blend/src/geom.rs) | Row PF5338 s4e3c-2: the next valley inside one cap past a `CapPiece` (toward the cap): its lune clipped by the same cap, the piece's section at its station kept from its apex to `b` (where the cap's plane cuts it), and the piece on the cap's side of it. |
 | `NextValley::section` | `const fn section(&self) -> &Rib` | [geom.rs](../../crates/scx-blend/src/geom.rs) | The section of the piece before it from the lune's apex to `NextValley::b`. |
 | `NextValley::t` | `const fn t(&self) -> f64` | [geom.rs](../../crates/scx-blend/src/geom.rs) | The change-over's spine parameter. |
@@ -388,6 +438,12 @@
 | `scx_blend::NoChoice` | `enum NoChoice` | [ends.rs](../../crates/scx-blend/src/ends.rs) | Why an end has no choice. |
 | `scx_blend::NoItems` | `enum NoItems` | [insert.rs](../../crates/scx-blend/src/insert.rs) | The blend operation has no items to skip: it finishes whole or fails. |
 | `scx_blend::NoRoomWhy` | `enum NoRoomWhy` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | Why the pin refuses an overflow it classifies before building it (`InsertError::NoRoom`, the pin's `choose_cliff_overflow` and its `NoRoomReason`s, row `PF4427`): a refusal of the overflow as asked, typed as the pin types it, decided in `plan_overflow` where the roll here does not build the overflow either. |
+| `scx_blend::NormSummary` | `struct NormSummary` | [normal_form.rs](../../crates/scx-blend/src/normal_form.rs) | Summary of which valid `one surface = one face` normalizations were applied by `normalize_on_budget`. |
+| `NormSummary::any_applied` | `const fn any_applied(&self) -> bool` | [normal_form.rs](../../crates/scx-blend/src/normal_form.rs) | Whether any normalization transform modified the input body. |
+| `scx_blend::ObstacleFact` | `enum ObstacleFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed orthogonal non-local obstacle fact read on one foot's side of the blend band (`#9`). |
+| `ObstacleFact::ALL` | `const ALL: [Self; 8]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
+| `ObstacleFact::is_reader_implemented` | `const fn is_reader_implemented(&self) -> bool` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Whether `crate::reader` currently populates this fact from real B-Rep geometry. |
+| `scx_blend::ObstacleRule` | `enum ObstacleRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed orthogonal obstacle rule (`S8`), paired with `StripFootRule` in `FootDecision`. |
 | `scx_blend::OldRule` | `enum OldRule` | [ends.rs](../../crates/scx-blend/src/ends.rs) | What the rule before Brett's D166 did at an end. A reading of the old rule, not of a body built by it: an application replays a design saved without a style by it, and compares. |
 | `scx_blend::OneNet` | `struct OneNet` | [made_merge.rs](../../crates/scx-blend/src/made_merge.rs) | Faces of a body on nets of one surface, and the one net that goes on over them all: the first face's (`OneNet::of`, row `PF7670`). |
 | `OneNet::of` | `fn of(body: &Brep, faces: &[FaceId]) -> Option<Self>` | [made_merge.rs](../../crates/scx-blend/src/made_merge.rs) | The net of the first of `faces` run on over the others, where each face's own net, the first's too, is proved to be it at the same parameters over that whole face, to `ONE_NET` of the resolution (`NurbsSurface::apart_over`). |
@@ -402,12 +458,20 @@
 | `scx_blend::OverflowPlan` | `struct OverflowPlan` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | The overflows of a plan, each built across in plan order (`plan_overflow`). |
 | `OverflowPlan::rolls` | `fn rolls(&self) -> &[Roll]` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | The rolls, in plan order. |
 | `OverflowPlan::roll` | `fn roll(&self, chain: usize) -> Option<&Roll>` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | Chain `chain`'s roll in closed form, where it overflows. |
+| `scx_blend::OverflowPolicy` | `enum OverflowPolicy` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed mirror of `EdgeOverflow` for exhaustive rule matching. |
+| `OverflowPolicy::ALL` | `const ALL: [Self; 2]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
+| `OverflowPolicy::from_option` | `const fn from_option(opt: EdgeOverflow) -> Self` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Project `EdgeOverflow` onto this closed enum (zero `_` wildcard arms). |
+| `scx_blend::PartFacts` | `struct PartFacts` | [reader.rs](../../crates/scx-blend/src/reader.rs) | Complete, pure-data read-only fact snapshot produced by `read_facts`. |
 | `scx_blend::Plan` | `struct Plan` | [plan.rs](../../crates/scx-blend/src/plan.rs) | The plan of a blend (the module docs). |
 | `Plan::on_neighbours` | `fn on_neighbours(&self) -> bool` | [plan.rs](../../crates/scx-blend/src/plan.rs) | Row `BL16u`: whether a run of the plan lies on a smooth neighbour of its edge's face or a roll-on piece rolls on again; only `plan_across_seams` plans either. |
 | `Plan::chains` | `fn chains(&self) -> &[Planned]` | [plan.rs](../../crates/scx-blend/src/plan.rs) | The chains, in the order of their first asked edge. |
 | `Plan::corners` | `fn corners(&self) -> &[Corner]` | [plan.rs](../../crates/scx-blend/src/plan.rs) | The corners, each vertex once, in the order the chains reach them. |
 | `Plan::corner` | `fn corner(&self, vertex: VertexId) -> Option<&Corner>` | [plan.rs](../../crates/scx-blend/src/plan.rs) | The corner at `vertex`, if an asked edge ends there. |
 | `Plan::overflows` | `fn overflows(&self) -> &[Overflow]` | [plan.rs](../../crates/scx-blend/src/plan.rs) | The overflows, in chain order and then run order. |
+| `scx_blend::PlanDispatch` | `enum PlanDispatch` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Option-(a) up-front execution dispatch chosen purely from `PartFacts` and `ExecutionPlan` before any builder touches the body (review #1–#3, #5–#7, Pass-2 Body 4). |
+| `scx_blend::PlanStage` | `enum PlanStage` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Ordered isolated execution stage identified by `plan_execution`. |
+| `PlanStage::order` | `const fn order(&self) -> u8` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Canonical integer precedence rank (`0..=11`), useful for verifying monotonicity. |
+| `PlanStage::has_live_whole_body_builder` | `const fn has_live_whole_body_builder(&self) -> bool` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Whether this stage has a whole-body builder currently live on `main` that covers every picked edge under Option (a) (review #1–#3, #5–#6). |
 | `scx_blend::PlanarFillRefusal` | `enum PlanarFillRefusal` | [planar_fill.rs](../../crates/scx-blend/src/planar_fill.rs) | Why a fill is not made between planes (`FillError::Planar`); the pin's `CornerStep`s. |
 | `PlanarFillRefusal::name` | `const fn name(self) -> &'static str` | [planar_fill.rs](../../crates/scx-blend/src/planar_fill.rs) | The stable name. |
 | `scx_blend::Planned` | `struct Planned` | [plan.rs](../../crates/scx-blend/src/plan.rs) | One chain of the plan: the asked edges in order, the ask they came from, their convexity, and the trace with its leaves. |
@@ -422,6 +486,8 @@
 | `scx_blend::RefinedPlan` | `struct RefinedPlan` | [refine.rs](../../crates/scx-blend/src/tier3/refine.rs) | Complete deterministic set of refined Tier-3 events produced from a `Tier3Scene` and canonicalized oracle candidates. |
 | `RefinedPlan::has_events` | `fn has_events(&self) -> bool` | [refine.rs](../../crates/scx-blend/src/tier3/refine.rs) | Whether exact CPU refinement confirmed at least one Tier-3 overflow/collision/unread/undecided event. |
 | `scx_blend::ReportedJump` | `struct ReportedJump` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | The largest curvature jump a patch reports to the faces beside it: of `scx_repair::Hole::jumps`, of `scx_repair::Hole::matched`, and of `scx_repair::Hole::iso`. |
+| `scx_blend::ResolvedEndStyle` | `enum ResolvedEndStyle` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed, canonicalized end style consumed by `decide_end` (Option A + polish #1). |
+| `ResolvedEndStyle::ALL` | `const ALL: [Self; 4]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
 | `scx_blend::Rib` | `struct Rib` | [geom.rs](../../crates/scx-blend/src/geom.rs) | An end rib: the curve a blend face ends on, from rail 0's end to rail 1's (in either order of its parameter). |
 | `Rib::curve` | `const fn curve(&self) -> &Curve` | [geom.rs](../../crates/scx-blend/src/geom.rs) | The 3-D curve. |
 | `Rib::over` | `const fn over(&self) -> Extent1d` | [geom.rs](../../crates/scx-blend/src/geom.rs) | Its parameter's span. |
@@ -442,6 +508,9 @@
 | `RollRefusedWhy::kind` | `const fn kind(self) -> ErrorKind` | [insert.rs](../../crates/scx-blend/src/insert.rs) | What kind of failure: a lack of room refuses the sizes asked, the rest are not built. |
 | `scx_blend::RollWhy` | `enum RollWhy` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | Why an overflow is not built yet (every one is row `BL16`'s, named for the step that takes it). |
 | `RollWhy::refuses` | `const fn refuses(self) -> bool` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | Whether the overflow is refused as asked (no round of that size exists there), not left to a later step. |
+| `scx_blend::RuleSetPolicy` | `struct RuleSetPolicy` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Complete closed policy bundle extracted from `BlendOptions` plus the locked §10 Q#1 hook. |
+| `RuleSetPolicy::from_options` | `const fn from_options(opts: &BlendOptions) -> Self` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Build the rule policy from caller `BlendOptions`. |
+| `RuleSetPolicy::with_mixed_overlap` | `const fn with_mixed_overlap(mut self, mixed_overlap: MixedOverlapPolicy) -> Self` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Return a copy of this policy with the §10 Q#1 `MixedOverlapPolicy` overridden. |
 | `scx_blend::Run` | `struct Run` | [trace.rs](../../crates/scx-blend/src/trace.rs) | One edge's traced round: the blend with its traced rails, the certified spans, and each rail's run and ends. |
 | `Run::swapped` | `const fn swapped(&self) -> [Option<f64>; 2]` | [trace.rs](../../crates/scx-blend/src/trace.rs) | Per support, where the support is the pin's net of a closed chamfer on an offset (research 88 `PF960`), its certified distance from the face's exact offset, the copy's gap across the seam included: the rail's pcurve is checked against the face, with this added to its reach. |
 | `Run::ruled` | `const fn ruled(&self) -> [bool; 2]` | [trace.rs](../../crates/scx-blend/src/trace.rs) | Per support, whether it is its face's own NURBS surface continued past the face's domain by the ruled tangent extension (row `PF1955`, the pin's G1R): the face's parameters are the support's, and the face's old boundary is a knot line of the support, so a rail crossing an edge whose pcurve is an iso line there is read by its foot's parameter, as the pin classifies its rail on the face in `uv` (`curve_on_classify`). |
@@ -523,6 +592,7 @@
 | `Size::held` | `fn held(&self, edge: EdgeId, faces: [FaceId; 2], wedge: f64, section: Section) -> Result<Option<Held>, SizeError>` | [size.rs](../../crates/scx-blend/src/size.rs) | A chamfer's setbacks in the trace's support order, `faces`, to be held at every station where the trace holds them (`DefSize::Setbacks`; module docs), else `None`: a radius, a chord width, or a law. |
 | `Size::at_wedge` | `fn at_wedge(&self, edge: EdgeId, faces: [FaceId; 2], wedge: f64, section: Section) -> Result<AtWedge, SizeError>` | [size.rs](../../crates/scx-blend/src/size.rs) | The definition's size at `edge`, whose faces are `faces` in the trace's support order, across a wedge of angle `wedge` (radians), for `section` (module docs). |
 | `Size::setbacks` | `fn setbacks(&self, edge: EdgeId, faces: [FaceId; 2], wedge: f64) -> Result<Option<[f64; 2]>, SizeError>` | [size.rs](../../crates/scx-blend/src/size.rs) | A chamfer's or a chord width's setbacks at `edge`, whose faces are `faces` in the trace's support order, across a wedge of angle `wedge` (radians): the distances given, an angle's second setback by the law of sines, a chord's `w / (2 sin(a/2))` (module docs); `None` for a radius or a law. |
+| `scx_blend::SpatialPolicy` | `enum SpatialPolicy` | [tier3.rs](../../crates/scx-blend/src/tier3.rs) | Policy controlling whether a blend uses the rule-based spatial planner or the legacy core path. |
 | `scx_blend::Spoke` | `struct Spoke` | [geom.rs](../../crates/scx-blend/src/geom.rs) | A spoke end's shape (row `BL35s`, `FaceEnd::Cuts`): the run-out rail, its support's edge on the end face (which goes), that edge's far vertex, the end face's and the support's next edges there and the face beyond them, and the rail's end. |
 | `scx_blend::Spring` | `struct Spring` | [setback.rs](../../crates/scx-blend/src/setback.rs) | The spring curve on the face (or the two coplanar faces) between two rounds' rail ends at a setback corner. |
 | `Spring::controls` | `fn controls(&self) -> Vec<Point3>` | [setback.rs](../../crates/scx-blend/src/setback.rs) | The spring's control points, from `ends[0]` to `ends[1]`: its Bezier's, or for a `SpringForm::Crease` its B-spline's. |
@@ -530,6 +600,10 @@
 | `scx_blend::SpringForm` | `enum SpringForm` | [setback.rs](../../crates/scx-blend/src/setback.rs) | What a `Spring` is, as a Bezier from `ends[0]` to `ends[1]` over `[0, 1]`. |
 | `scx_blend::SquareEnd` | `struct SquareEnd` | [square_end.rs](../../crates/scx-blend/src/square_end.rs) | A blend's square end (`square_ends`). |
 | `SquareEnd::faces` | `fn faces(&self) -> impl Iterator<Item = FaceId> + use<>` | [square_end.rs](../../crates/scx-blend/src/square_end.rs) | The faces that come and go with the blend: the flat, and the piece before it. |
+| `scx_blend::StripFootRule` | `enum StripFootRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed strip-foot rule (`S1`–`S7`, composite stretches, and explicit `NoPathUndecided`) selected for one side of a blend edge. |
+| `StripFootRule::ALL` | `const ALL: [Self; 19]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing of `decide_strip_pair`. |
+| `StripFootRule::rank` | `const fn rank(self) -> u8` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Total canonical rank (`0..19`) used to order `StripPairRule::BothSidesTwoRule` symmetrically regardless of face-ID order. |
+| `scx_blend::StripPairRule` | `enum StripPairRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed symmetric pairing rule combining both feet (`side 0` and `side 1`) of a single strip. |
 | `scx_blend::SurfaceExtension` | `enum SurfaceExtension` | [corner.rs](../../crates/scx-blend/src/corner.rs) | What closes a convex round's end where its edge ends on a curved face that stops at the wall the round runs into, so that no face of the body lies under the round behind the wall (row `PF6136`, Brett D120 12-23: "'Tangent' as the default, since it's generally solvable. |
 | `SurfaceExtension::saved` | `const fn saved(written: Option<Self>) -> Self` | [corner.rs](../../crates/scx-blend/src/corner.rs) | The choice of a saved round: what was written with it, and for a round saved before the choice existed `SurfaceExtension::FollowUnlessLevel`, the end it had, never the default of new rounds. |
 | `scx_blend::SwallowedWhy` | `enum SwallowedWhy` | [insert.rs](../../crates/scx-blend/src/insert.rs) | Why an asked edge an earlier pass of the blend took away whole is not carried into the result (`InsertError::Swallowed`, row `PF2798`). |
@@ -563,6 +637,9 @@
 | `scx_blend::Voids` | `enum Voids` | [past_voids.rs](../../crates/scx-blend/src/past_voids.rs) | What a blend does where its band reaches a closed cavity inside the part. |
 | `scx_blend::WallFoot` | `enum WallFoot` | [corner.rs](../../crates/scx-blend/src/corner.rs) | What a convex blend does where its band, from the edge to its contact or setback line on a face it rolls on, reaches the foot of a wall standing on that face (row `PF5612`, Brett D69 12-18). |
 | `WallFoot::is_stop` | `const fn is_stop(&self) -> bool` | [corner.rs](../../crates/scx-blend/src/corner.rs) | Whether this is `WallFoot::Stop`, the default (a saved form's `skip_serializing_if`). |
+| `scx_blend::WallFootPolicy` | `enum WallFootPolicy` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Closed mirror of `WallFoot` for exhaustive rule matching (applies to walls & bosses only, never to holes/voids). |
+| `WallFootPolicy::ALL` | `const ALL: [Self; 2]` | [rules.rs](../../crates/scx-blend/src/rules.rs) | All closed variants, for exhaustive Cartesian testing. |
+| `WallFootPolicy::from_option` | `const fn from_option(opt: WallFoot) -> Self` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Project `WallFoot` onto this closed enum (zero `_` wildcard arms). |
 | `scx_blend::Wedge` | `struct Wedge` | [picked_wedge.rs](../../crates/scx-blend/src/picked_wedge.rs) | A wedge of an edge that more than two faces share, as `WedgeWhy` lists them. |
 | `scx_blend::WedgePick` | `struct WedgePick` | [picked_wedge.rs](../../crates/scx-blend/src/picked_wedge.rs) | The wedge an ask means of an edge that more than two faces share (`BlendOptions::wedges`). |
 | `scx_blend::WedgeWhy` | `enum WedgeWhy` | [picked_wedge.rs](../../crates/scx-blend/src/picked_wedge.rs) | Why the wedge of a shared edge is not taken (`InsertError::Wedge`). |
@@ -646,6 +723,8 @@
 | `CreaseError::kind` | `const fn kind(&self) -> ErrorKind` | [crease.rs](../../crates/scx-blend/src/crease.rs) | What kind of failure. |
 | `scx_blend::CurvedFillWhy` | `enum CurvedFillWhy` | [certify.rs](../../crates/scx-blend/src/corner/curved/certify.rs) | Why a fill beside curved faces is not certified. |
 | `CurvedFillWhy::name` | `const fn name(&self) -> &'static str` | [certify.rs](../../crates/scx-blend/src/corner/curved/certify.rs) | The stable name. |
+| `scx_blend::EdgeUndecidedCause` | `enum EdgeUndecidedCause` | [reader.rs](../../crates/scx-blend/src/reader.rs) | Closed cause recording why spatial refinement left an edge or foot undecided (PR #4510 Pass-2 Body 4 — zero `_` wildcards against `UndecidedReason`). |
+| `EdgeUndecidedCause::from_undecided_reason` | `const fn from_undecided_reason(reason: UndecidedReason) -> Self` | [reader.rs](../../crates/scx-blend/src/reader.rs) | Project `UndecidedReason` onto this closed enum (zero `_` wildcard arms). |
 | `scx_blend::FillError` | `enum FillError` | [fill.rs](../../crates/scx-blend/src/fill.rs) | Why `setback_fill` gives no fill. |
 | `FillError::kind` | `const fn kind(&self) -> ErrorKind` | [fill.rs](../../crates/scx-blend/src/fill.rs) | The kind. |
 | `FillError::name` | `const fn name(&self) -> &'static str` | [fill.rs](../../crates/scx-blend/src/fill.rs) | The stable name. |
@@ -684,10 +763,18 @@
 | `PlanError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-blend/src/error.rs) | What kind of failure. |
 | `PlanError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-blend/src/error.rs) | A stable name: a trace cause's own (`TraceError::name`) for `PlanError::Read` and `PlanError::Trace`, so the refusal names what stopped the trace. |
 | `PlanError::row` | `const fn row(&self) -> Option<&'static str>` | [error.rs](../../crates/scx-blend/src/error.rs) | The plan row that builds what was refused, where it is one: a trace cause's own (`TraceError::row`) for `PlanError::Read` and `PlanError::Trace`. |
+| `scx_blend::ReaderError` | `enum ReaderError` | [reader.rs](../../crates/scx-blend/src/reader.rs) | Error returned by the single-pass read-only `read_facts_on_budget` phase. |
+| `ReaderError::into_insert_error` | `fn into_insert_error(self) -> InsertError` | [reader.rs](../../crates/scx-blend/src/reader.rs) | Convert this reader error into an `InsertError` preserving the exact `UnreadFact` kind and offending entity IDs (review #11). |
 | `scx_blend::RegionError` | `enum RegionError` | [region_writer.rs](../../crates/scx-blend/src/region_writer.rs) | Why a `closed_region` is not written: a region valid input can fail to make (a crease's curved-law region, `crate::CreaseError::Region`). |
 | `RegionError::kind` | `const fn kind(&self) -> ErrorKind` | [region_writer.rs](../../crates/scx-blend/src/region_writer.rs) | `ErrorKind::Refused` for a curve or a loop the faces' geometry gives no exact form, and a draft whose structure or geometry does not finish; `ErrorKind::Defect` for a use naming no edge (the writer's own indices) and a draft's missing curve; `ErrorKind::Exhausted` for a full table. |
 | `scx_blend::RimConeError` | `enum RimConeError` | [rim_cone.rs](../../crates/scx-blend/src/rim_cone.rs) | Why a threaded rim's chamfer, once `plan` has taken it, was not cut. |
 | `RimConeError::kind` | `const fn kind(&self) -> ErrorKind` | [rim_cone.rs](../../crates/scx-blend/src/rim_cone.rs) | What kind of failure. |
+| `scx_blend::RuleRefusal` | `enum RuleRefusal` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Named pre-build policy or geometric rule refusal carrying exact kind and offending entity IDs (review #11: never collapsed into generic `Crease { chain: 0, NoRound }`). |
+| `RuleRefusal::kind` | `const fn kind(&self) -> ErrorKind` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Stable classification kind for structured error reporting. |
+| `RuleRefusal::name` | `const fn name(&self) -> &'static str` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Stable machine-readable name of this pre-build refusal. |
+| `scx_blend::RuleUnreadFact` | `enum UnreadFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Named refusal when the single-pass read-only `crate::reader` cannot determine a required geometric or topological fact (`blend-selection-gist.md` §3 & §10 Q#4). |
+| `RuleUnreadFact::kind` | `const fn kind(&self) -> ErrorKind` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Stable classification kind for structured error reporting. |
+| `RuleUnreadFact::name` | `const fn name(&self) -> &'static str` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Stable machine-readable name of this unreadable fact. |
 | `scx_blend::SetbackError` | `enum SetbackError` | [corner.rs](../../crates/scx-blend/src/corner.rs) | Why `setbacks` gives no distances. |
 | `SetbackError::kind` | `const fn kind(&self) -> ErrorKind` | [corner.rs](../../crates/scx-blend/src/corner.rs) | How the failure is classified. |
 | `scx_blend::SizeError` | `enum SizeError` | [size.rs](../../crates/scx-blend/src/size.rs) | Why an ask's size gives no definition at an edge. |
@@ -731,7 +818,11 @@
 | `scx_blend::full_exact` | [full_exact.rs](../../crates/scx-blend/src/full_exact.rs) | Edge laws for the two analytic full rounds with a flat middle face (issue 669). |
 | `scx_blend::full_trace` | [full_trace.rs](../../crates/scx-blend/src/full_trace.rs) | Three-support tracing for an open full round (issue 669). |
 | `scx_blend::keep_edge` | [keep_edge.rs](../../crates/scx-blend/src/keep_edge.rs) | The geometry of the "keep edge" round (row `LP1-NG6`, the pin's `blend::keep_edge_section`): a concave round taller than the wall it rises on, ending on the wall's top edge instead of running on past it. |
+| `scx_blend::normal_form` | [normal_form.rs](../../crates/scx-blend/src/normal_form.rs) | Up-front `one surface = one face` normal form for the rule-based blend planner. |
+| `scx_blend::reader` | [reader.rs](../../crates/scx-blend/src/reader.rs) | Single-pass read-only fact reader for the rule-based blend planner (`blend-selection-gist.md` §3, §8; PR #4510 review fixes #4–#12). |
 | `scx_blend::rolling_corner` | [rolling_corner.rs](../../crates/scx-blend/src/rolling_corner.rs) | The rolling-ball corner's exact geometry (row `PF5190`, Brett D62 12-17; beyond the pin, which refuses the corner as `CornerUnsupported`): where three concave rounds of one radius `r` meet at a square saddle vertex with the three convex edges between them left sharp (the user case `three_square`), the corner a ball of radius `r` leaves when it rolls everywhere it fits. |
+| `scx_blend::rules` | [rules.rs](../../crates/scx-blend/src/rules.rs) | Exhaustive, closed-enum rule table for the rule-based blend planner (`blend-selection-gist.md` §2, §4, §7, §8, §10; finalized against Issue `#4369` review findings `#1`–`#13` and final polish points 1–5). |
+| `scx_blend::state_machine` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | Deterministic state machine and Option-(a) whole-body executor for the rule-based blend planner (`blend-selection-gist.md` §3, §8, §9; PR #4510 review fixes #1–#3, #5–#7, #11). |
 | `scx_blend::tier3` | [tier3.rs](../../crates/scx-blend/src/tier3.rs) | Read-only Tier-3 spatial search and overflow diagnosis for `scx-blend`. |
 | `scx_blend::tier3::footprint` | [footprint.rs](../../crates/scx-blend/src/tier3/footprint.rs) | Effective footprint law `R_eff(tau, theta)` for Tier-3 spatial queries (`D8`). |
 | `scx_blend::tier3::gear1` | [gear1.rs](../../crates/scx-blend/src/tier3/gear1.rs) | Gear-1 fast-path room and `BoxTree` pre-check (`D2`), plus shared edge/face geometric neighborhood utilities used across the Tier-3 spatial planner. |
@@ -750,6 +841,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::BehindOther` | `BehindOther` | [carried.rs](../../crates/scx-blend/src/carried.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Bend` | `Bend` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::BendLimit` | `BendLimit` | [bend_corner.rs](../../crates/scx-blend/src/bend_corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::BendSense` | `BendSense` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::BesideWhy` | `BesideWhy` | [lone_piece.rs](../../crates/scx-blend/src/past_opening/lone_piece.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::BetweenAsk` | `BetweenAsk` | [between.rs](../../crates/scx-blend/src/between.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::BetweenError` | `BetweenError` | [error.rs](../../crates/scx-blend/src/between/error.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -778,11 +870,15 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::CornerChoice` | `CornerChoice` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::CornerError` | `CornerError` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::CornerEvent` | `CornerEvent` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::CornerFact` | `CornerFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::CornerKind` | `CornerKind` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::CornerNodeFact` | `CornerNodeFact` | [reader.rs](../../crates/scx-blend/src/reader.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::CornerPatch` | `CornerPatch` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::CornerPatchSpec` | `CornerPatchSpec` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::CornerPickWhy` | `CornerPickWhy` | [insert.rs](../../crates/scx-blend/src/insert.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::CornerPolicy` | `CornerPolicy` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::CornerRoute` | `CornerRoute` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::CornerRule` | `CornerRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::CornerShape` | `CornerShape` | [made_corner.rs](../../crates/scx-blend/src/made_corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::CreaseError` | `CreaseError` | [crease.rs](../../crates/scx-blend/src/crease.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::CreaseSheet` | `CreaseSheet` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -792,23 +888,29 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::CurvedFillWhy` | `CurvedFillWhy` | [certify.rs](../../crates/scx-blend/src/corner/curved/certify.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::DraftFault` | `DraftFault` | [pole_fault.rs](../../crates/scx-blend/src/pole_fault.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EdgeExtension` | `EdgeExtension` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::EdgeFacts` | `EdgeFacts` | [reader.rs](../../crates/scx-blend/src/reader.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EdgeLaw` | `EdgeLaw` | [size.rs](../../crates/scx-blend/src/size.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EdgeOverflow` | `EdgeOverflow` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EdgePieces` | `EdgePieces` | [pieces.rs](../../crates/scx-blend/src/pieces.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EdgeRoll` | `EdgeRoll` | [insert.rs](../../crates/scx-blend/src/insert.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::EdgeRuleSummary` | `EdgeRuleSummary` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EdgeSetback` | `EdgeSetback` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EdgeTurn` | `EdgeTurn` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::EdgeUndecidedCause` | `EdgeUndecidedCause` | [reader.rs](../../crates/scx-blend/src/reader.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EndAt` | `EndAt` | [ends.rs](../../crates/scx-blend/src/ends.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EndAtWhy` | `EndAtWhy` | [ends.rs](../../crates/scx-blend/src/ends.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EndChamfered` | `EndChamfered` | [rim_cone.rs](../../crates/scx-blend/src/rim_cone.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EndChoice` | `EndChoice` | [ends.rs](../../crates/scx-blend/src/ends.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EndFaceStep` | `EndFaceStep` | [end_face.rs](../../crates/scx-blend/src/end_face.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::EndFact` | `EndFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EndKind` | `EndKind` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EndPickWhy` | `EndPickWhy` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EndRecord` | `EndRecord` | [ends.rs](../../crates/scx-blend/src/ends.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::EndRule` | `EndRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EndStyle` | `EndStyle` | [ends.rs](../../crates/scx-blend/src/ends.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EndsNow` | `EndsNow` | [ends.rs](../../crates/scx-blend/src/ends.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::EndsShown` | `EndsShown` | [ends_shown.rs](../../crates/scx-blend/src/ends_shown.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::ExecutionPlan` | `ExecutionPlan` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::FIT_BASIS` | `FIT_BASIS` | [fit.rs](../../crates/scx-blend/src/fit.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::FaceEnd` | `FaceEnd` | [geom.rs](../../crates/scx-blend/src/geom.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::FaceRail` | `FaceRail` | [geom.rs](../../crates/scx-blend/src/geom.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -818,11 +920,17 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::FillMade` | `FillMade` | [fill.rs](../../crates/scx-blend/src/fill.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::FillPastRim` | `FillPastRim` | [fill_past_rim.rs](../../crates/scx-blend/src/fill_past_rim.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::FillPastRimError` | `FillPastRimError` | [fill_past_rim.rs](../../crates/scx-blend/src/fill_past_rim.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::FitFact` | `FitFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::FitRule` | `FitRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::FitSite` | `FitSite` | [insert.rs](../../crates/scx-blend/src/insert.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::FlatEnd` | `FlatEnd` | [flat_end.rs](../../crates/scx-blend/src/flat_end.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::FootDecision` | `FootDecision` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::FootFact` | `FootFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::FootPart` | `FootPart` | [capped_foot.rs](../../crates/scx-blend/src/capped_foot.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::FootStretchFact` | `FootStretchFact` | [reader.rs](../../crates/scx-blend/src/reader.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::FullAsk` | `FullAsk` | [full.rs](../../crates/scx-blend/src/full.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::FullError` | `FullError` | [error.rs](../../crates/scx-blend/src/full/error.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::FullRoundTouchEvent` | `FullRoundTouchEvent` | [refine.rs](../../crates/scx-blend/src/tier3/refine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Gear1Flag` | `Gear1Flag` | [gear1.rs](../../crates/scx-blend/src/tier3/gear1.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Gear1Verdict` | `Gear1Verdict` | [gear1.rs](../../crates/scx-blend/src/tier3/gear1.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::GeomError` | `GeomError` | [geom.rs](../../crates/scx-blend/src/geom.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -837,12 +945,14 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::JoinKind` | `JoinKind` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::JumpBasis` | `JumpBasis` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::KeepError` | `KeepError` | [keep_features.rs](../../crates/scx-blend/src/keep_features.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::KeepFeatureDispatch` | `KeepFeatureDispatch` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Kept` | `Kept` | [ends_shown.rs](../../crates/scx-blend/src/ends_shown.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::LAW_VALUES_MAX` | `LAW_VALUES_MAX` | [size.rs](../../crates/scx-blend/src/size.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::LEAN` | `LEAN` | [carried.rs](../../crates/scx-blend/src/carried.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::LeastSetback` | `LeastSetback` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::LeastSetbackError` | `LeastSetbackError` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Leave` | `Leave` | [leave.rs](../../crates/scx-blend/src/leave.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::LegacyEndRule` | `LegacyEndRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Lens` | `Lens` | [geom.rs](../../crates/scx-blend/src/geom.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Lies` | `Lies` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Link` | `Link` | [chain.rs](../../crates/scx-blend/src/chain.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -853,16 +963,22 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::MadeFull` | `MadeFull` | [full.rs](../../crates/scx-blend/src/full.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::MixedChamfers` | `MixedChamfers` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::MixedError` | `MixedError` | [mixed.rs](../../crates/scx-blend/src/mixed.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::MixedOverlapDispatch` | `MixedOverlapDispatch` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::MixedOverlapPolicy` | `MixedOverlapPolicy` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::MixedPatch` | `MixedPatch` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::MixedPoint` | `MixedPoint` | [mixed.rs](../../crates/scx-blend/src/mixed.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::MixedStep` | `MixedStep` | [algebra.rs](../../crates/scx-blend/src/mixed/algebra.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::MixedVertices` | `MixedVertices` | [mixed.rs](../../crates/scx-blend/src/mixed.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Monotone` | `Monotone` | [setback.rs](../../crates/scx-blend/src/setback.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::NamedFit` | `NamedFit` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::NetworkFitFact` | `NetworkFitFact` | [reader.rs](../../crates/scx-blend/src/reader.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::NextValley` | `NextValley` | [geom.rs](../../crates/scx-blend/src/geom.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::NoChoice` | `NoChoice` | [ends.rs](../../crates/scx-blend/src/ends.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::NoItems` | `NoItems` | [insert.rs](../../crates/scx-blend/src/insert.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::NoRoomWhy` | `NoRoomWhy` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::NormSummary` | `NormSummary` | [normal_form.rs](../../crates/scx-blend/src/normal_form.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::ObstacleFact` | `ObstacleFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::ObstacleRule` | `ObstacleRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::OldRule` | `OldRule` | [ends.rs](../../crates/scx-blend/src/ends.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::OneFaceError` | `OneFaceError` | [one_face.rs](../../crates/scx-blend/src/one_face.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::OneNet` | `OneNet` | [made_merge.rs](../../crates/scx-blend/src/made_merge.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -873,18 +989,24 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::OverOpeningWhy` | `OverOpeningWhy` | [insert.rs](../../crates/scx-blend/src/insert.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Overflow` | `Overflow` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::OverflowPlan` | `OverflowPlan` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::OverflowPolicy` | `OverflowPolicy` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::PartFacts` | `PartFacts` | [reader.rs](../../crates/scx-blend/src/reader.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::PatchedError` | `PatchedError` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Plan` | `Plan` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::PlanDispatch` | `PlanDispatch` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::PlanError` | `PlanError` | [error.rs](../../crates/scx-blend/src/error.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::PlanStage` | `PlanStage` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::PlanarFillRefusal` | `PlanarFillRefusal` | [planar_fill.rs](../../crates/scx-blend/src/planar_fill.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Planned` | `Planned` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::PoleFault` | `PoleFault` | [pole_fault.rs](../../crates/scx-blend/src/pole_fault.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::PoleLink` | `PoleLink` | [pole_fault.rs](../../crates/scx-blend/src/pole_fault.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::ROLL_BASIS` | `ROLL_BASIS` | [tangent_roll.rs](../../crates/scx-blend/src/tangent_roll.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::ReaderError` | `ReaderError` | [reader.rs](../../crates/scx-blend/src/reader.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Reads` | `Reads` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RefinedPlan` | `RefinedPlan` | [refine.rs](../../crates/scx-blend/src/tier3/refine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RegionError` | `RegionError` | [region_writer.rs](../../crates/scx-blend/src/region_writer.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::ReportedJump` | `ReportedJump` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::ResolvedEndStyle` | `ResolvedEndStyle` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Rib` | `Rib` | [geom.rs](../../crates/scx-blend/src/geom.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RimBound` | `RimBound` | [fill_past_rim.rs](../../crates/scx-blend/src/fill_past_rim.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RimConeError` | `RimConeError` | [rim_cone.rs](../../crates/scx-blend/src/rim_cone.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -892,6 +1014,9 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::Roll` | `Roll` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RollRefusedWhy` | `RollRefusedWhy` | [insert.rs](../../crates/scx-blend/src/insert.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RollWhy` | `RollWhy` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::RuleRefusal` | `RuleRefusal` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::RuleSetPolicy` | `RuleSetPolicy` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::RuleUnreadFact` | `UnreadFact` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Run` | `Run` | [trace.rs](../../crates/scx-blend/src/trace.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RunOnWhy` | `RunOnWhy` | [ends.rs](../../crates/scx-blend/src/ends.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RunOutWhy` | `RunOutWhy` | [insert.rs](../../crates/scx-blend/src/insert.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -919,11 +1044,14 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::SideGap` | `SideGap` | [geom.rs](../../crates/scx-blend/src/geom.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Size` | `Size` | [size.rs](../../crates/scx-blend/src/size.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::SizeError` | `SizeError` | [size.rs](../../crates/scx-blend/src/size.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::SpatialPolicy` | `SpatialPolicy` | [tier3.rs](../../crates/scx-blend/src/tier3.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Spoke` | `Spoke` | [geom.rs](../../crates/scx-blend/src/geom.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Spring` | `Spring` | [setback.rs](../../crates/scx-blend/src/setback.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::SpringForm` | `SpringForm` | [setback.rs](../../crates/scx-blend/src/setback.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::SpringWhy` | `SpringWhy` | [spring_on.rs](../../crates/scx-blend/src/setback/spring_on.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::SquareEnd` | `SquareEnd` | [square_end.rs](../../crates/scx-blend/src/square_end.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::StripFootRule` | `StripFootRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::StripPairRule` | `StripPairRule` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::SurfaceExtension` | `SurfaceExtension` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::SwallowedWhy` | `SwallowedWhy` | [insert.rs](../../crates/scx-blend/src/insert.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::SweptRefusal` | `SweptRefusal` | [swept.rs](../../crates/scx-blend/src/corner/swept.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -954,6 +1082,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::Voids` | `Voids` | [past_voids.rs](../../crates/scx-blend/src/past_voids.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::WallCause` | `WallCause` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::WallFoot` | `WallFoot` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::WallFootPolicy` | `WallFootPolicy` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Wedge` | `Wedge` | [picked_wedge.rs](../../crates/scx-blend/src/picked_wedge.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::WedgePick` | `WedgePick` | [picked_wedge.rs](../../crates/scx-blend/src/picked_wedge.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::WedgeWhy` | `WedgeWhy` | [picked_wedge.rs](../../crates/scx-blend/src/picked_wedge.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -966,12 +1095,20 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::blend_patched` | `blend_patched` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::blend_patched_sizes` | `blend_patched_sizes` | [patched_corners.rs](../../crates/scx-blend/src/patched_corners.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::blend_step` | `blend_step` | [insert.rs](../../crates/scx-blend/src/insert.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::blend_tier3` | `blend_tier3` | [tier3.rs](../../crates/scx-blend/src/tier3.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::blend_with` | `blend_with` | [insert.rs](../../crates/scx-blend/src/insert.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::blend_with_options_and_oracle` | `blend_with_options_and_oracle` | [tier3.rs](../../crates/scx-blend/src/tier3.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::blend_with_oracle` | `blend_with_oracle` | [tier3.rs](../../crates/scx-blend/src/tier3.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::carried_faces` | `carried_faces` | [carried.rs](../../crates/scx-blend/src/carried.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::chamfer_end_by_cone` | `chamfer_end_by_cone` | [rim_cone.rs](../../crates/scx-blend/src/rim_cone.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::classify` | `classify` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::corner_cuts` | `corner_cuts` | [vertex_chamfer.rs](../../crates/scx-blend/src/vertex_chamfer.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::crease_sheet` | `crease_sheet` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::decide_corner` | `decide_corner` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::decide_end` | `decide_end` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::decide_fit` | `decide_fit` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::decide_foot` | `decide_foot` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::decide_strip_pair` | `decide_strip_pair` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::delete_faces_past_later_round` | `delete_faces_past_later_round` | [delete_later.rs](../../crates/scx-blend/src/delete_later.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::diagnose_tier3` | `diagnose_tier3` | [tier3.rs](../../crates/scx-blend/src/tier3.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::edge_faces_along` | `edge_faces_along` | [query.rs](../../crates/scx-blend/src/query.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -999,10 +1136,15 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::patch_sphere` | `patch_sphere` | [corner.rs](../../crates/scx-blend/src/corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::plan` | `plan` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::plan_across_seams` | `plan_across_seams` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::plan_blend_rules` | `plan_blend_rules` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::plan_execution` | `plan_execution` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::plan_execution_with_policy` | `plan_execution_with_policy` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::plan_overflow` | `plan_overflow` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::plan_under` | `plan_under` | [plan.rs](../../crates/scx-blend/src/plan.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::plane_face_survives` | `plane_face_survives` | [carried.rs](../../crates/scx-blend/src/carried.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::radius_supported` | `radius_supported` | [too_small.rs](../../crates/scx-blend/src/too_small.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::read_blend_facts` | `read_blend_facts` | [state_machine.rs](../../crates/scx-blend/src/state_machine.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::resolve_end_style` | `resolve_end_style` | [rules.rs](../../crates/scx-blend/src/rules.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::rolled_off_other_face` | `rolled_off_other_face` | [carried.rs](../../crates/scx-blend/src/carried.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::say_ends_gone` | `say_ends_gone` | [flat_end.rs](../../crates/scx-blend/src/flat_end.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::scaled_options` | `scaled_options` | [setback.rs](../../crates/scx-blend/src/setback.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
@@ -1023,6 +1165,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::tier3::EdgeEndExtension` | `EdgeEndExtension` | [gear1.rs](../../crates/scx-blend/src/tier3/gear1.rs) | [tier3.rs](../../crates/scx-blend/src/tier3.rs) |
 | `scx_blend::tier3::FootprintRange` | `FootprintRange` | [footprint.rs](../../crates/scx-blend/src/tier3/footprint.rs) | [tier3.rs](../../crates/scx-blend/src/tier3.rs) |
 | `scx_blend::tier3::ForeignObstructionEvent` | `ForeignObstructionEvent` | [refine.rs](../../crates/scx-blend/src/tier3/refine.rs) | [tier3.rs](../../crates/scx-blend/src/tier3.rs) |
+| `scx_blend::tier3::FullRoundTouchEvent` | `FullRoundTouchEvent` | [refine.rs](../../crates/scx-blend/src/tier3/refine.rs) | [tier3.rs](../../crates/scx-blend/src/tier3.rs) |
 | `scx_blend::tier3::Gear1Flag` | `Gear1Flag` | [gear1.rs](../../crates/scx-blend/src/tier3/gear1.rs) | [tier3.rs](../../crates/scx-blend/src/tier3.rs) |
 | `scx_blend::tier3::Gear1Verdict` | `Gear1Verdict` | [gear1.rs](../../crates/scx-blend/src/tier3/gear1.rs) | [tier3.rs](../../crates/scx-blend/src/tier3.rs) |
 | `scx_blend::tier3::HoldLineStation` | `HoldLineStation` | [refine.rs](../../crates/scx-blend/src/tier3/refine.rs) | [tier3.rs](../../crates/scx-blend/src/tier3.rs) |

@@ -908,7 +908,7 @@ mod tests {
                 e.middle()
                     .is_some_and(|m| m.y.abs() < 1.0e-3 && (m.z - 10.0).abs() < 1.0e-3)
             })
-            .map(|e| e.id())
+            .map(scx_brep::Edge::id)
             .collect();
         assert_eq!(
             front_edges.len(),

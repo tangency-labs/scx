@@ -291,8 +291,33 @@ impl RuleSetPolicy {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-// 1. Per-Foot Facts & Rules (S1–S8, solidcorex #7–#10 & polish #2)
+// 1. Per-Foot Facts & Rules (S1–S8, BendSense, StripPairRule; solidcorex #7–#10 & Pass-2)
 // ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/// Closed bend convexity sense of the selected edge (`ConvexCut` removes material; `ConcaveFill`
+/// adds material).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BendSense {
+    /// Convex (outside) blend removing material from the solid.
+    ConvexCut,
+    /// Concave (inside) blend adding material to the solid.
+    ConcaveFill,
+}
+
+impl BendSense {
+    /// All closed variants, for exhaustive Cartesian testing.
+    pub const ALL: [Self; 2] = [Self::ConvexCut, Self::ConcaveFill];
+
+    /// Project a boolean `is_convex` flag onto this closed enum.
+    #[must_use]
+    pub const fn from_is_convex(is_convex: bool) -> Self {
+        if is_convex {
+            Self::ConvexCut
+        } else {
+            Self::ConcaveFill
+        }
+    }
+}
 
 /// Closed fact read for one foot (side 0 or side 1) of a selected blend strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -326,6 +351,16 @@ pub enum FootFact {
     PastWallInFarBoundarySharedCorner,
     /// Foot passes an inward-turning wall foot standing inside / along part of the face (`#8`).
     PastWallInInterior,
+    /// Two or more distinct border types occur along different stretches of the same foot (e.g.,
+    /// half-cut sharp drop-off + half rising wall behind the same support face; PR #4510 Pass-2
+    /// Body 1 build-order invariance).
+    MultiBorderAlongLength,
+    /// Foot rolls across a smooth ($G^1$) border onto a continuation face, then hits a sharp outer
+    /// border (`S2` followed by `S3`/`S4`).
+    SmoothThenSharpOut,
+    /// Foot rolls across a smooth ($G^1$) border onto a continuation face, then hits an inward
+    /// rising wall (`S2` followed by `S5`).
+    SmoothThenWallIn,
     /// The two feet of the strip meet (support faces become tangent; strip vanishes).
     FeetMeet,
     /// Support surface bends tighter than the rolling ball, and pure pre-build geometry check
@@ -333,11 +368,14 @@ pub enum FootFact {
     TightCurvatureBridgeable,
     /// Support surface bends tighter than the rolling ball with no valid bridge (`#10`).
     TightCurvatureUnbuildable,
+    /// Spatial refinement could not decide whether this foot stays clear or overflows (PR #4510
+    /// Pass-2 Body 4: never silently collapsed into [`Self::OnOwnFace`] / `S1Plain`).
+    Undecided,
 }
 
 impl FootFact {
     /// All closed variants, for exhaustive Cartesian testing.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 17] = [
         Self::OnOwnFace,
         Self::AtFreeSheetEdge,
         Self::PastSmoothBorder,
@@ -348,10 +386,38 @@ impl FootFact {
         Self::PastWallInFarBoundaryHoldable,
         Self::PastWallInFarBoundarySharedCorner,
         Self::PastWallInInterior,
+        Self::MultiBorderAlongLength,
+        Self::SmoothThenSharpOut,
+        Self::SmoothThenWallIn,
         Self::FeetMeet,
         Self::TightCurvatureBridgeable,
         Self::TightCurvatureUnbuildable,
+        Self::Undecided,
     ];
+
+    /// Whether [`crate::reader`] currently populates this fact from real B-Rep geometry.
+    #[must_use]
+    pub const fn is_reader_implemented(&self) -> bool {
+        match self {
+            Self::OnOwnFace
+            | Self::AtFreeSheetEdge
+            | Self::PastSmoothBorder
+            | Self::PastSharpOutHoldableConstantR
+            | Self::PastSharpOutHoldableVaryingR
+            | Self::PastSharpOutTypedAngleChamfer
+            | Self::PastSharpOutUnheldOrTangentChain
+            | Self::PastWallInFarBoundaryHoldable
+            | Self::PastWallInFarBoundarySharedCorner
+            | Self::PastWallInInterior
+            | Self::MultiBorderAlongLength
+            | Self::SmoothThenSharpOut
+            | Self::SmoothThenWallIn
+            | Self::TightCurvatureBridgeable
+            | Self::TightCurvatureUnbuildable
+            | Self::Undecided => true,
+            Self::FeetMeet => false,
+        }
+    }
 }
 
 /// Closed orthogonal non-local obstacle fact read on one foot's side of the blend band (`#9`).
@@ -369,20 +435,49 @@ pub enum ObstacleFact {
     VoidWholeInsideStrip,
     /// A hole/void mouth partially intersects the blend strip (`#9`: independent of `WallFoot`).
     VoidPartialInStrip,
+    /// A subsurface hollow/cavity touching neither support loop lies strictly on the material side
+    /// of both supports and is broken open by a convex cut (PR #4510 Pass-2 Body 3; impossible on
+    /// [`BendSense::ConcaveFill`]).
+    SubsurfaceHollowBrokenOpen,
+    /// Two or more distinct obstacle kinds stand under the same foot (e.g. a wall and a void, or a
+    /// boss and a void — never dropped by a lossy precedence merge).
+    MultipleObstacles,
+    /// Spatial refinement could not decide whether a foreign obstacle interferes on this side
+    /// (PR #4510 Pass-2 Body 4: never silently collapsed into [`Self::Clear`]).
+    Undecided,
 }
 
 impl ObstacleFact {
     /// All closed variants, for exhaustive Cartesian testing.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Clear,
         Self::Boss,
         Self::Wall,
         Self::VoidWholeInsideStrip,
         Self::VoidPartialInStrip,
+        Self::SubsurfaceHollowBrokenOpen,
+        Self::MultipleObstacles,
+        Self::Undecided,
     ];
+
+    /// Whether [`crate::reader`] currently populates this fact from real B-Rep geometry.
+    #[must_use]
+    pub const fn is_reader_implemented(&self) -> bool {
+        match self {
+            Self::Clear
+            | Self::Boss
+            | Self::Wall
+            | Self::VoidWholeInsideStrip
+            | Self::VoidPartialInStrip
+            | Self::SubsurfaceHollowBrokenOpen
+            | Self::MultipleObstacles
+            | Self::Undecided => true,
+        }
+    }
 }
 
-/// Closed strip-foot rule (`S1`–`S7`) selected for one side of a blend edge.
+/// Closed strip-foot rule (`S1`–`S7`, composite stretches, and explicit `NoPathUndecided`) selected
+/// for one side of a blend edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StripFootRule {
     /// `S1`: Plain strip on its own support face.
@@ -391,6 +486,14 @@ pub enum StripFootRule {
     S1OpenSheet,
     /// `S2`: Roll smoothly across $G^1$ seam(s) onto the continuation face.
     S2RollSmooth,
+    /// `S2` -> `S3`: Roll across $G^1$ border onto continuation face, then hold on sharp outer edge.
+    S2RollSmoothThenHoldOnEdge,
+    /// `S2` -> `S4`: Roll across $G^1$ border onto continuation face, then roll past sharp outer edge.
+    S2RollSmoothThenRollPast,
+    /// `S2` -> `S5` (`Stop`): Roll across $G^1$ border onto continuation face, then stop on inward wall.
+    S2RollSmoothThenEndOnWall,
+    /// `S2` -> `S5` (`CutUnder`): Roll across $G^1$ border onto continuation face, then cut under wall.
+    S2RollSmoothThenCutUnderWall,
     /// `S3` (constant radius): Hold the rolling-ball contact on the sharp outer edge (Mode B hold-line).
     S3HoldOnEdge,
     /// `S3` (varying radius, PR #4362): Keep the existing `main` hold-edge route up front until
@@ -410,12 +513,69 @@ pub enum StripFootRule {
     /// `S5` (`WallFoot::CutUnder`): Cut the strip under the rising wall's foot (always wins over
     /// `KeepEdges` on every `PastWallIn*` variant; polish #2).
     S5CutUnderWall,
+    /// Multi-border composite strip combining distinct border rules along different stretches of
+    /// the same foot (PR #4510 Pass-2 Body 1).
+    MultiBorderComposite,
     /// `S6`: Strip vanishes where its two feet meet.
     S6Vanishes,
     /// `S7` (bridge, `#10`): Bridge a tight corner cylinder with one patch (`tight.rs` / prune).
     S7Bridge,
     /// `S7` (refuse, `#10`): Refuse unbuildable tight curvature fold by name.
     S7Refuse,
+    /// Unresolved foot — no concrete path claimed (PR #4510 Pass-2 Body 4; never `S1Plain`).
+    NoPathUndecided,
+}
+
+impl StripFootRule {
+    /// All closed variants, for exhaustive Cartesian testing of [`decide_strip_pair`].
+    pub const ALL: [Self; 19] = [
+        Self::S1Plain,
+        Self::S1OpenSheet,
+        Self::S2RollSmooth,
+        Self::S2RollSmoothThenHoldOnEdge,
+        Self::S2RollSmoothThenRollPast,
+        Self::S2RollSmoothThenEndOnWall,
+        Self::S2RollSmoothThenCutUnderWall,
+        Self::S3HoldOnEdge,
+        Self::S3HoldOnEdgeExistingRoute,
+        Self::S3HoldAtWallFoot,
+        Self::S4RollPast,
+        Self::S4RollPastWarned,
+        Self::S5EndOnWall,
+        Self::S5CutUnderWall,
+        Self::MultiBorderComposite,
+        Self::S6Vanishes,
+        Self::S7Bridge,
+        Self::S7Refuse,
+        Self::NoPathUndecided,
+    ];
+
+    /// Total canonical rank (`0..19`) used to order [`StripPairRule::BothSidesTwoRule`]
+    /// symmetrically regardless of face-ID order.
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::S1Plain => 0,
+            Self::S1OpenSheet => 1,
+            Self::S2RollSmooth => 2,
+            Self::S2RollSmoothThenHoldOnEdge => 3,
+            Self::S2RollSmoothThenRollPast => 4,
+            Self::S2RollSmoothThenEndOnWall => 5,
+            Self::S2RollSmoothThenCutUnderWall => 6,
+            Self::S3HoldOnEdge => 7,
+            Self::S3HoldOnEdgeExistingRoute => 8,
+            Self::S3HoldAtWallFoot => 9,
+            Self::S4RollPast => 10,
+            Self::S4RollPastWarned => 11,
+            Self::S5EndOnWall => 12,
+            Self::S5CutUnderWall => 13,
+            Self::MultiBorderComposite => 14,
+            Self::S7Bridge => 15,
+            Self::S6Vanishes => 16,
+            Self::S7Refuse => 17,
+            Self::NoPathUndecided => 18,
+        }
+    }
 }
 
 /// Closed orthogonal obstacle rule (`S8`), paired with [`StripFootRule`] in [`FootDecision`].
@@ -433,6 +593,16 @@ pub enum ObstacleRule {
     S8KeepHoleWhole,
     /// `S8` (hole partial, `#9`): Trim the hole mouth cleanly onto the strip (independent of `WallFoot`).
     S8TrimHoleMouth,
+    /// `S8` (subsurface hollow, Body 3): Convex cut breaks open an interior cavity behind both
+    /// support faces and trims the strip cleanly against the hollow.
+    S8BreakIntoHollow,
+    /// Impossible geometric combination for this [`BendSense`] (e.g., a concave fill adding material
+    /// outside the solid cannot break open a subsurface hollow inside the solid).
+    ImpossibleForBendSense,
+    /// `S8` (composite): Two or more distinct obstacle kinds under the same foot (never dropped).
+    S8CompositeObstacles,
+    /// Unresolved foreign obstacle — no concrete path claimed (Body 4; never `None`).
+    NoPathUndecided,
 }
 
 /// Complete per-foot rule decision: one strip-foot rule (`S1`–`S7`) plus one orthogonal
@@ -447,42 +617,73 @@ pub struct FootDecision {
 
 /// Exhaustively decide [`FootDecision`] for one foot of a blend strip (`S1`–`S8`).
 ///
-/// Contains **zero `_` wildcard arms**: every combination of `(FootFact, ObstacleFact,
+/// Contains **zero `_` wildcard arms**: every combination of `(BendSense, FootFact, ObstacleFact,
 /// OverflowPolicy, WallFootPolicy)` is answered explicitly and verified by the compiler.
 #[must_use]
 pub const fn decide_foot(
+    bend: BendSense,
     fact: FootFact,
     obstacle: ObstacleFact,
     overflow: OverflowPolicy,
     wall_foot: WallFootPolicy,
 ) -> FootDecision {
-    let foot = match (fact, overflow, wall_foot) {
+    let foot = match (bend, fact, overflow, wall_foot) {
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::OnOwnFace,
             OverflowPolicy::KeepEdges | OverflowPolicy::RollPast,
             WallFootPolicy::Stop | WallFootPolicy::CutUnder,
         ) => StripFootRule::S1Plain,
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::AtFreeSheetEdge,
             OverflowPolicy::KeepEdges | OverflowPolicy::RollPast,
             WallFootPolicy::Stop | WallFootPolicy::CutUnder,
         ) => StripFootRule::S1OpenSheet,
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::PastSmoothBorder,
             OverflowPolicy::KeepEdges | OverflowPolicy::RollPast,
             WallFootPolicy::Stop | WallFootPolicy::CutUnder,
         ) => StripFootRule::S2RollSmooth,
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            FootFact::SmoothThenSharpOut,
+            OverflowPolicy::KeepEdges,
+            WallFootPolicy::Stop | WallFootPolicy::CutUnder,
+        ) => StripFootRule::S2RollSmoothThenHoldOnEdge,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            FootFact::SmoothThenSharpOut,
+            OverflowPolicy::RollPast,
+            WallFootPolicy::Stop | WallFootPolicy::CutUnder,
+        ) => StripFootRule::S2RollSmoothThenRollPast,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            FootFact::SmoothThenWallIn,
+            OverflowPolicy::KeepEdges | OverflowPolicy::RollPast,
+            WallFootPolicy::Stop,
+        ) => StripFootRule::S2RollSmoothThenEndOnWall,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            FootFact::SmoothThenWallIn,
+            OverflowPolicy::KeepEdges | OverflowPolicy::RollPast,
+            WallFootPolicy::CutUnder,
+        ) => StripFootRule::S2RollSmoothThenCutUnderWall,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::PastSharpOutHoldableConstantR,
             OverflowPolicy::KeepEdges,
             WallFootPolicy::Stop | WallFootPolicy::CutUnder,
         ) => StripFootRule::S3HoldOnEdge,
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::PastSharpOutHoldableVaryingR,
             OverflowPolicy::KeepEdges,
             WallFootPolicy::Stop | WallFootPolicy::CutUnder,
         ) => StripFootRule::S3HoldOnEdgeExistingRoute,
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::PastSharpOutHoldableConstantR
             | FootFact::PastSharpOutHoldableVaryingR
             | FootFact::PastSharpOutTypedAngleChamfer
@@ -491,33 +692,39 @@ pub const fn decide_foot(
             WallFootPolicy::Stop | WallFootPolicy::CutUnder,
         ) => StripFootRule::S4RollPast,
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::PastSharpOutTypedAngleChamfer | FootFact::PastSharpOutUnheldOrTangentChain,
             OverflowPolicy::KeepEdges,
             WallFootPolicy::Stop | WallFootPolicy::CutUnder,
         )
         | (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::PastWallInFarBoundarySharedCorner,
             OverflowPolicy::KeepEdges,
             WallFootPolicy::Stop,
         ) => StripFootRule::S4RollPastWarned,
         // Polish #2: `S3HoldAtWallFoot` ONLY when `alone_or_low_top_corner` AND `WallFoot::Stop`!
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::PastWallInFarBoundaryHoldable,
             OverflowPolicy::KeepEdges,
             WallFootPolicy::Stop,
         ) => StripFootRule::S3HoldAtWallFoot,
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::PastWallInFarBoundaryHoldable | FootFact::PastWallInFarBoundarySharedCorner,
             OverflowPolicy::RollPast,
             WallFootPolicy::Stop,
         )
         | (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::PastWallInInterior,
             OverflowPolicy::KeepEdges | OverflowPolicy::RollPast,
             WallFootPolicy::Stop,
         ) => StripFootRule::S5EndOnWall,
         // Polish #2: `WallFoot::CutUnder` ALWAYS cuts under the wall foot, never holds it!
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::PastWallInFarBoundaryHoldable
             | FootFact::PastWallInFarBoundarySharedCorner
             | FootFact::PastWallInInterior,
@@ -525,43 +732,191 @@ pub const fn decide_foot(
             WallFootPolicy::CutUnder,
         ) => StripFootRule::S5CutUnderWall,
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            FootFact::MultiBorderAlongLength,
+            OverflowPolicy::KeepEdges | OverflowPolicy::RollPast,
+            WallFootPolicy::Stop | WallFootPolicy::CutUnder,
+        ) => StripFootRule::MultiBorderComposite,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::FeetMeet,
             OverflowPolicy::KeepEdges | OverflowPolicy::RollPast,
             WallFootPolicy::Stop | WallFootPolicy::CutUnder,
         ) => StripFootRule::S6Vanishes,
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::TightCurvatureBridgeable,
             OverflowPolicy::KeepEdges | OverflowPolicy::RollPast,
             WallFootPolicy::Stop | WallFootPolicy::CutUnder,
         ) => StripFootRule::S7Bridge,
         (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
             FootFact::TightCurvatureUnbuildable,
             OverflowPolicy::KeepEdges | OverflowPolicy::RollPast,
             WallFootPolicy::Stop | WallFootPolicy::CutUnder,
         ) => StripFootRule::S7Refuse,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            FootFact::Undecided,
+            OverflowPolicy::KeepEdges | OverflowPolicy::RollPast,
+            WallFootPolicy::Stop | WallFootPolicy::CutUnder,
+        ) => StripFootRule::NoPathUndecided,
     };
 
-    let obs_rule = match (obstacle, wall_foot) {
-        (ObstacleFact::Clear, WallFootPolicy::Stop | WallFootPolicy::CutUnder) => {
-            ObstacleRule::None
-        }
-        (ObstacleFact::Boss, WallFootPolicy::Stop) => ObstacleRule::S8KeepFeature,
-        (ObstacleFact::Wall, WallFootPolicy::Stop) => ObstacleRule::S8ForeignWall,
-        (ObstacleFact::Boss | ObstacleFact::Wall, WallFootPolicy::CutUnder) => {
-            ObstacleRule::S8CutUnderForeignWall
-        }
+    let obs_rule = match (bend, obstacle, wall_foot) {
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            ObstacleFact::Clear,
+            WallFootPolicy::Stop | WallFootPolicy::CutUnder,
+        ) => ObstacleRule::None,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            ObstacleFact::Boss,
+            WallFootPolicy::Stop,
+        ) => ObstacleRule::S8KeepFeature,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            ObstacleFact::Wall,
+            WallFootPolicy::Stop,
+        ) => ObstacleRule::S8ForeignWall,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            ObstacleFact::Boss | ObstacleFact::Wall,
+            WallFootPolicy::CutUnder,
+        ) => ObstacleRule::S8CutUnderForeignWall,
         // Holes are strictly independent of WallFoot (#9).
-        (ObstacleFact::VoidWholeInsideStrip, WallFootPolicy::Stop | WallFootPolicy::CutUnder) => {
-            ObstacleRule::S8KeepHoleWhole
-        }
-        (ObstacleFact::VoidPartialInStrip, WallFootPolicy::Stop | WallFootPolicy::CutUnder) => {
-            ObstacleRule::S8TrimHoleMouth
-        }
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            ObstacleFact::VoidWholeInsideStrip,
+            WallFootPolicy::Stop | WallFootPolicy::CutUnder,
+        ) => ObstacleRule::S8KeepHoleWhole,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            ObstacleFact::VoidPartialInStrip,
+            WallFootPolicy::Stop | WallFootPolicy::CutUnder,
+        ) => ObstacleRule::S8TrimHoleMouth,
+        // Subsurface hollow (Body 3): convex cut breaks into hollow; impossible for concave fill.
+        (
+            BendSense::ConvexCut,
+            ObstacleFact::SubsurfaceHollowBrokenOpen,
+            WallFootPolicy::Stop | WallFootPolicy::CutUnder,
+        ) => ObstacleRule::S8BreakIntoHollow,
+        (
+            BendSense::ConcaveFill,
+            ObstacleFact::SubsurfaceHollowBrokenOpen,
+            WallFootPolicy::Stop | WallFootPolicy::CutUnder,
+        ) => ObstacleRule::ImpossibleForBendSense,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            ObstacleFact::MultipleObstacles,
+            WallFootPolicy::Stop | WallFootPolicy::CutUnder,
+        ) => ObstacleRule::S8CompositeObstacles,
+        (
+            BendSense::ConvexCut | BendSense::ConcaveFill,
+            ObstacleFact::Undecided,
+            WallFootPolicy::Stop | WallFootPolicy::CutUnder,
+        ) => ObstacleRule::NoPathUndecided,
     };
 
     FootDecision {
         foot,
         obstacle: obs_rule,
+    }
+}
+
+/// Closed symmetric pairing rule combining both feet (`side 0` and `side 1`) of a single strip.
+///
+/// Strictly invariant to face-ID swap: `decide_strip_pair(bend, s0, s1) == decide_strip_pair(bend, s1, s0)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StripPairRule {
+    /// Both feet stay plain (`S1Plain` + `S1Plain`).
+    PlainBothSides,
+    /// Open sheet strip bounded at a free sheet edge (`S1OpenSheet` on one or both sides).
+    OpenSheetStrip,
+    /// One foot stays `S1Plain`, the other carries a single active rule.
+    OneSideEvent(StripFootRule),
+    /// Both feet carry the exact same non-plain active rule.
+    BothSidesSymmetric(StripFootRule),
+    /// Both feet carry distinct active rules (`lo.rank() < hi.rank()`, closing all two-rule cases).
+    BothSidesTwoRule(StripFootRule, StripFootRule),
+    /// Either foot vanishes where the two feet meet (`S6Vanishes`).
+    StripVanishes,
+    /// Either foot hits unbuildable tight curvature (`S7Refuse`).
+    RefuseUnbuildable,
+    /// Either foot remained undecided (`NoPathUndecided`).
+    NoPathUndecided,
+}
+
+/// Exhaustively pair both feet `(s0, s1)` of one strip into a strictly symmetric [`StripPairRule`].
+///
+/// Contains **zero `_` wildcard arms**: every [`BendSense`] and every [`StripFootRule`] variant is
+/// handled explicitly so adding a new foot rule is a compile error here too.
+#[must_use]
+pub const fn decide_strip_pair(
+    bend: BendSense,
+    s0: StripFootRule,
+    s1: StripFootRule,
+) -> StripPairRule {
+    // Explicit bend consumption (zero wildcards); bend-specific pair impossibilities go here as
+    // future rows tighten.
+    match bend {
+        BendSense::ConvexCut | BendSense::ConcaveFill => {}
+    }
+
+    let (lo, hi) = if s0.rank() <= s1.rank() {
+        (s0, s1)
+    } else {
+        (s1, s0)
+    };
+
+    // High-precedence terminal states (`NoPathUndecided` > `S7Refuse` > `S6Vanishes`).
+    // Match explicitly on `hi` (which holds the max-rank variant) with zero `_` wildcards!
+    match hi {
+        StripFootRule::NoPathUndecided => StripPairRule::NoPathUndecided,
+        StripFootRule::S7Refuse => StripPairRule::RefuseUnbuildable,
+        StripFootRule::S6Vanishes => StripPairRule::StripVanishes,
+        StripFootRule::S1Plain => StripPairRule::PlainBothSides,
+        StripFootRule::S1OpenSheet => StripPairRule::OpenSheetStrip,
+        StripFootRule::S2RollSmooth
+        | StripFootRule::S2RollSmoothThenHoldOnEdge
+        | StripFootRule::S2RollSmoothThenRollPast
+        | StripFootRule::S2RollSmoothThenEndOnWall
+        | StripFootRule::S2RollSmoothThenCutUnderWall
+        | StripFootRule::S3HoldOnEdge
+        | StripFootRule::S3HoldOnEdgeExistingRoute
+        | StripFootRule::S3HoldAtWallFoot
+        | StripFootRule::S4RollPast
+        | StripFootRule::S4RollPastWarned
+        | StripFootRule::S5EndOnWall
+        | StripFootRule::S5CutUnderWall
+        | StripFootRule::MultiBorderComposite
+        | StripFootRule::S7Bridge => match lo {
+            StripFootRule::S1Plain => StripPairRule::OneSideEvent(hi),
+            StripFootRule::S1OpenSheet
+            | StripFootRule::S2RollSmooth
+            | StripFootRule::S2RollSmoothThenHoldOnEdge
+            | StripFootRule::S2RollSmoothThenRollPast
+            | StripFootRule::S2RollSmoothThenEndOnWall
+            | StripFootRule::S2RollSmoothThenCutUnderWall
+            | StripFootRule::S3HoldOnEdge
+            | StripFootRule::S3HoldOnEdgeExistingRoute
+            | StripFootRule::S3HoldAtWallFoot
+            | StripFootRule::S4RollPast
+            | StripFootRule::S4RollPastWarned
+            | StripFootRule::S5EndOnWall
+            | StripFootRule::S5CutUnderWall
+            | StripFootRule::MultiBorderComposite
+            | StripFootRule::S6Vanishes
+            | StripFootRule::S7Bridge
+            | StripFootRule::S7Refuse
+            | StripFootRule::NoPathUndecided => {
+                if lo.rank() == hi.rank() {
+                    StripPairRule::BothSidesSymmetric(lo)
+                } else {
+                    StripPairRule::BothSidesTwoRule(lo, hi)
+                }
+            }
+        },
     }
 }
 
@@ -618,6 +973,25 @@ impl EndFact {
         Self::UsedUpBeforeTurn,
         Self::EndsCrossOnStrip,
     ];
+
+    /// Whether [`crate::reader`] currently populates this fact from real B-Rep geometry.
+    #[must_use]
+    pub const fn is_reader_implemented(&self) -> bool {
+        match self {
+            Self::EntersSolid
+            | Self::EndTurnGt10Deg
+            | Self::EndTurnLe10Deg
+            | Self::WideningOpening
+            | Self::RisingTopBesideEnd
+            | Self::OnEarlierRound
+            | Self::RunsIntoCorner
+            | Self::ClosedLoop => true,
+            Self::StandingOverEnd
+            | Self::SeparatedByShortSharpPiece
+            | Self::UsedUpBeforeTurn
+            | Self::EndsCrossOnStrip => false,
+        }
+    }
 }
 
 /// Closed end rule (`E1`–`E3` + explicit legacy `AsBefore` routes; ZERO `"or"` cells!).
@@ -801,6 +1175,25 @@ impl FitFact {
         Self::FaceConsumedBySingleEdge,
         Self::WholePartConsumed,
     ];
+
+    /// Whether [`crate::reader`] currently populates this fact from real B-Rep geometry.
+    #[must_use]
+    pub const fn is_reader_implemented(&self) -> bool {
+        match self {
+            Self::BandsApart
+            | Self::ParallelRibOverlap
+            | Self::LowStepMixedOverlapIsolated
+            | Self::LowStepMixedOverlapAtCorner
+            | Self::FaceUsedUpExact
+            | Self::FaceConsumedBySingleEdge
+            | Self::WholePartConsumed => true,
+            Self::NarrowFlatEqualOverlap
+            | Self::NarrowFlatUnequalOverlap
+            | Self::TwoRoundsCantBothHoldFarEdge
+            | Self::LowStepNarrowLowerFlat
+            | Self::GeneralMixedBandOverlap => false,
+        }
+    }
 }
 
 /// Closed network / fit rule (`F1`–`F3`).
@@ -963,6 +1356,21 @@ impl CornerFact {
         Self::ThreeOrMoreGeneral,
         Self::ThreeOrMoreMixed,
     ];
+
+    /// Whether [`crate::reader`] currently populates this fact from real B-Rep geometry.
+    #[must_use]
+    pub const fn is_reader_implemented(&self) -> bool {
+        match self {
+            Self::TwoTangentEqual
+            | Self::TwoTangentUnequal
+            | Self::TwoAtAngleSameBend
+            | Self::TwoAtAngleMixed
+            | Self::ThreeOrMoreExact
+            | Self::ThreeOrMoreSingleFaceFill
+            | Self::ThreeOrMoreGeneral
+            | Self::ThreeOrMoreMixed => true,
+        }
+    }
 }
 
 /// Closed corner rule (`C1`, `C2PathAExact`, `C2TodayFill`, `C2PathBGeneralHole`, polish #3).
@@ -1280,97 +1688,188 @@ mod tests {
     #[test]
     fn exhaustive_foot_and_obstacle_cartesian_combinations() {
         let mut count = 0_usize;
-        for &foot in &FootFact::ALL {
-            for &obstacle in &ObstacleFact::ALL {
-                for &overflow in &OverflowPolicy::ALL {
-                    for &wall_foot in &WallFootPolicy::ALL {
-                        let d = decide_foot(foot, obstacle, overflow, wall_foot);
-                        count += 1;
+        for &bend in &BendSense::ALL {
+            for &foot in &FootFact::ALL {
+                for &obstacle in &ObstacleFact::ALL {
+                    for &overflow in &OverflowPolicy::ALL {
+                        for &wall_foot in &WallFootPolicy::ALL {
+                            let d = decide_foot(bend, foot, obstacle, overflow, wall_foot);
+                            count += 1;
 
-                        let expected_foot = match (foot, overflow, wall_foot) {
-                            (FootFact::OnOwnFace, _, _) => StripFootRule::S1Plain,
-                            (FootFact::AtFreeSheetEdge, _, _) => StripFootRule::S1OpenSheet,
-                            (FootFact::PastSmoothBorder, _, _) => StripFootRule::S2RollSmooth,
-                            (
-                                FootFact::PastSharpOutHoldableConstantR,
-                                OverflowPolicy::KeepEdges,
-                                _,
-                            ) => StripFootRule::S3HoldOnEdge,
-                            (
-                                FootFact::PastSharpOutHoldableVaryingR,
-                                OverflowPolicy::KeepEdges,
-                                _,
-                            ) => StripFootRule::S3HoldOnEdgeExistingRoute,
-                            (
-                                FootFact::PastSharpOutHoldableConstantR
-                                | FootFact::PastSharpOutHoldableVaryingR
-                                | FootFact::PastSharpOutTypedAngleChamfer
-                                | FootFact::PastSharpOutUnheldOrTangentChain,
-                                OverflowPolicy::RollPast,
-                                _,
-                            ) => StripFootRule::S4RollPast,
-                            (
-                                FootFact::PastSharpOutTypedAngleChamfer
-                                | FootFact::PastSharpOutUnheldOrTangentChain,
-                                OverflowPolicy::KeepEdges,
-                                _,
-                            )
-                            | (
-                                FootFact::PastWallInFarBoundarySharedCorner,
-                                OverflowPolicy::KeepEdges,
-                                WallFootPolicy::Stop,
-                            ) => StripFootRule::S4RollPastWarned,
-                            (
-                                FootFact::PastWallInFarBoundaryHoldable,
-                                OverflowPolicy::KeepEdges,
-                                WallFootPolicy::Stop,
-                            ) => StripFootRule::S3HoldAtWallFoot,
-                            (
-                                FootFact::PastWallInFarBoundaryHoldable
-                                | FootFact::PastWallInFarBoundarySharedCorner,
-                                OverflowPolicy::RollPast,
-                                WallFootPolicy::Stop,
-                            )
-                            | (FootFact::PastWallInInterior, _, WallFootPolicy::Stop) => {
-                                StripFootRule::S5EndOnWall
-                            }
-                            (
-                                FootFact::PastWallInFarBoundaryHoldable
-                                | FootFact::PastWallInFarBoundarySharedCorner
-                                | FootFact::PastWallInInterior,
-                                _,
-                                WallFootPolicy::CutUnder,
-                            ) => StripFootRule::S5CutUnderWall,
-                            (FootFact::FeetMeet, _, _) => StripFootRule::S6Vanishes,
-                            (FootFact::TightCurvatureBridgeable, _, _) => StripFootRule::S7Bridge,
-                            (FootFact::TightCurvatureUnbuildable, _, _) => StripFootRule::S7Refuse,
-                        };
-                        assert_eq!(d.foot, expected_foot);
+                            let expected_foot = match (foot, overflow, wall_foot) {
+                                (FootFact::OnOwnFace, _, _) => StripFootRule::S1Plain,
+                                (FootFact::AtFreeSheetEdge, _, _) => StripFootRule::S1OpenSheet,
+                                (FootFact::PastSmoothBorder, _, _) => StripFootRule::S2RollSmooth,
+                                (FootFact::SmoothThenSharpOut, OverflowPolicy::KeepEdges, _) => {
+                                    StripFootRule::S2RollSmoothThenHoldOnEdge
+                                }
+                                (FootFact::SmoothThenSharpOut, OverflowPolicy::RollPast, _) => {
+                                    StripFootRule::S2RollSmoothThenRollPast
+                                }
+                                (FootFact::SmoothThenWallIn, _, WallFootPolicy::Stop) => {
+                                    StripFootRule::S2RollSmoothThenEndOnWall
+                                }
+                                (FootFact::SmoothThenWallIn, _, WallFootPolicy::CutUnder) => {
+                                    StripFootRule::S2RollSmoothThenCutUnderWall
+                                }
+                                (
+                                    FootFact::PastSharpOutHoldableConstantR,
+                                    OverflowPolicy::KeepEdges,
+                                    _,
+                                ) => StripFootRule::S3HoldOnEdge,
+                                (
+                                    FootFact::PastSharpOutHoldableVaryingR,
+                                    OverflowPolicy::KeepEdges,
+                                    _,
+                                ) => StripFootRule::S3HoldOnEdgeExistingRoute,
+                                (
+                                    FootFact::PastSharpOutHoldableConstantR
+                                    | FootFact::PastSharpOutHoldableVaryingR
+                                    | FootFact::PastSharpOutTypedAngleChamfer
+                                    | FootFact::PastSharpOutUnheldOrTangentChain,
+                                    OverflowPolicy::RollPast,
+                                    _,
+                                ) => StripFootRule::S4RollPast,
+                                (
+                                    FootFact::PastSharpOutTypedAngleChamfer
+                                    | FootFact::PastSharpOutUnheldOrTangentChain,
+                                    OverflowPolicy::KeepEdges,
+                                    _,
+                                )
+                                | (
+                                    FootFact::PastWallInFarBoundarySharedCorner,
+                                    OverflowPolicy::KeepEdges,
+                                    WallFootPolicy::Stop,
+                                ) => StripFootRule::S4RollPastWarned,
+                                (
+                                    FootFact::PastWallInFarBoundaryHoldable,
+                                    OverflowPolicy::KeepEdges,
+                                    WallFootPolicy::Stop,
+                                ) => StripFootRule::S3HoldAtWallFoot,
+                                (
+                                    FootFact::PastWallInFarBoundaryHoldable
+                                    | FootFact::PastWallInFarBoundarySharedCorner,
+                                    OverflowPolicy::RollPast,
+                                    WallFootPolicy::Stop,
+                                )
+                                | (FootFact::PastWallInInterior, _, WallFootPolicy::Stop) => {
+                                    StripFootRule::S5EndOnWall
+                                }
+                                (
+                                    FootFact::PastWallInFarBoundaryHoldable
+                                    | FootFact::PastWallInFarBoundarySharedCorner
+                                    | FootFact::PastWallInInterior,
+                                    _,
+                                    WallFootPolicy::CutUnder,
+                                ) => StripFootRule::S5CutUnderWall,
+                                (FootFact::MultiBorderAlongLength, _, _) => {
+                                    StripFootRule::MultiBorderComposite
+                                }
+                                (FootFact::FeetMeet, _, _) => StripFootRule::S6Vanishes,
+                                (FootFact::TightCurvatureBridgeable, _, _) => {
+                                    StripFootRule::S7Bridge
+                                }
+                                (FootFact::TightCurvatureUnbuildable, _, _) => {
+                                    StripFootRule::S7Refuse
+                                }
+                                (FootFact::Undecided, _, _) => StripFootRule::NoPathUndecided,
+                            };
+                            assert_eq!(d.foot, expected_foot);
 
-                        // #9: holes are strictly independent of WallFoot!
-                        let expected_obs = match (obstacle, wall_foot) {
-                            (ObstacleFact::Clear, _) => ObstacleRule::None,
-                            (ObstacleFact::Boss, WallFootPolicy::Stop) => {
-                                ObstacleRule::S8KeepFeature
-                            }
-                            (ObstacleFact::Wall, WallFootPolicy::Stop) => {
-                                ObstacleRule::S8ForeignWall
-                            }
-                            (ObstacleFact::Boss | ObstacleFact::Wall, WallFootPolicy::CutUnder) => {
-                                ObstacleRule::S8CutUnderForeignWall
-                            }
-                            (ObstacleFact::VoidWholeInsideStrip, _) => {
-                                ObstacleRule::S8KeepHoleWhole
-                            }
-                            (ObstacleFact::VoidPartialInStrip, _) => ObstacleRule::S8TrimHoleMouth,
-                        };
-                        assert_eq!(d.obstacle, expected_obs);
+                            // #9: holes are strictly independent of WallFoot!
+                            // Body 3: SubsurfaceHollowBrokenOpen is S8BreakIntoHollow on ConvexCut
+                            // and ImpossibleForBendSense on ConcaveFill!
+                            let expected_obs = match (bend, obstacle, wall_foot) {
+                                (_, ObstacleFact::Clear, _) => ObstacleRule::None,
+                                (_, ObstacleFact::Boss, WallFootPolicy::Stop) => {
+                                    ObstacleRule::S8KeepFeature
+                                }
+                                (_, ObstacleFact::Wall, WallFootPolicy::Stop) => {
+                                    ObstacleRule::S8ForeignWall
+                                }
+                                (
+                                    _,
+                                    ObstacleFact::Boss | ObstacleFact::Wall,
+                                    WallFootPolicy::CutUnder,
+                                ) => ObstacleRule::S8CutUnderForeignWall,
+                                (_, ObstacleFact::VoidWholeInsideStrip, _) => {
+                                    ObstacleRule::S8KeepHoleWhole
+                                }
+                                (_, ObstacleFact::VoidPartialInStrip, _) => {
+                                    ObstacleRule::S8TrimHoleMouth
+                                }
+                                (
+                                    BendSense::ConvexCut,
+                                    ObstacleFact::SubsurfaceHollowBrokenOpen,
+                                    _,
+                                ) => ObstacleRule::S8BreakIntoHollow,
+                                (
+                                    BendSense::ConcaveFill,
+                                    ObstacleFact::SubsurfaceHollowBrokenOpen,
+                                    _,
+                                ) => ObstacleRule::ImpossibleForBendSense,
+                                (_, ObstacleFact::MultipleObstacles, _) => {
+                                    ObstacleRule::S8CompositeObstacles
+                                }
+                                (_, ObstacleFact::Undecided, _) => ObstacleRule::NoPathUndecided,
+                            };
+                            assert_eq!(d.obstacle, expected_obs);
+                        }
                     }
                 }
             }
         }
-        // 13 FootFact * 5 ObstacleFact * 2 OverflowPolicy * 2 WallFootPolicy = 260
-        assert_eq!(count, 260);
+        // 2 BendSense * 17 FootFact * 8 ObstacleFact * 2 OverflowPolicy * 2 WallFootPolicy = 1088
+        assert_eq!(count, 1088);
+    }
+
+    #[test]
+    fn exhaustive_strip_pair_cartesian_combinations_and_symmetry() {
+        let mut count = 0_usize;
+        for &bend in &BendSense::ALL {
+            for &s0 in &StripFootRule::ALL {
+                for &s1 in &StripFootRule::ALL {
+                    let r01 = decide_strip_pair(bend, s0, s1);
+                    let r10 = decide_strip_pair(bend, s1, s0);
+                    count += 1;
+                    // Strict face-ID-swap symmetry across all 722 combinations.
+                    assert_eq!(
+                        r01, r10,
+                        "decide_strip_pair must be symmetric for ({bend:?}, {s0:?}, {s1:?})"
+                    );
+                    if s0 == StripFootRule::NoPathUndecided || s1 == StripFootRule::NoPathUndecided
+                    {
+                        assert_eq!(r01, StripPairRule::NoPathUndecided);
+                    } else if s0 == StripFootRule::S7Refuse || s1 == StripFootRule::S7Refuse {
+                        assert_eq!(r01, StripPairRule::RefuseUnbuildable);
+                    } else if s0 == StripFootRule::S6Vanishes || s1 == StripFootRule::S6Vanishes {
+                        assert_eq!(r01, StripPairRule::StripVanishes);
+                    } else if s0 == StripFootRule::S1Plain && s1 == StripFootRule::S1Plain {
+                        assert_eq!(r01, StripPairRule::PlainBothSides);
+                    } else if (s0 == StripFootRule::S1OpenSheet && s1 == StripFootRule::S1Plain)
+                        || (s0 == StripFootRule::S1Plain && s1 == StripFootRule::S1OpenSheet)
+                        || (s0 == StripFootRule::S1OpenSheet && s1 == StripFootRule::S1OpenSheet)
+                    {
+                        assert_eq!(r01, StripPairRule::OpenSheetStrip);
+                    } else if s0 == StripFootRule::S1Plain {
+                        assert_eq!(r01, StripPairRule::OneSideEvent(s1));
+                    } else if s1 == StripFootRule::S1Plain {
+                        assert_eq!(r01, StripPairRule::OneSideEvent(s0));
+                    } else if s0 == s1 {
+                        assert_eq!(r01, StripPairRule::BothSidesSymmetric(s0));
+                    } else {
+                        let (lo, hi) = if s0.rank() < s1.rank() {
+                            (s0, s1)
+                        } else {
+                            (s1, s0)
+                        };
+                        assert_eq!(r01, StripPairRule::BothSidesTwoRule(lo, hi));
+                    }
+                }
+            }
+        }
+        // 2 BendSense * 19 StripFootRule * 19 StripFootRule = 722
+        assert_eq!(count, 722);
     }
 
     #[test]
@@ -1630,6 +2129,7 @@ mod tests {
         // Polish #2 spot check: `PastWallInFarBoundaryHoldable` NEVER holds under `CutUnder`!
         assert_eq!(
             decide_foot(
+                BendSense::ConvexCut,
                 FootFact::PastWallInFarBoundaryHoldable,
                 ObstacleFact::Clear,
                 OverflowPolicy::KeepEdges,
@@ -1669,5 +2169,67 @@ mod tests {
             assert!(!scx_brep::Located::loci(u).is_empty());
             let _ = u.kind();
         }
+    }
+
+    #[test]
+    fn reader_implemented_audit_tracks_all_57_facts_and_10_open_rows() {
+        let total_facts = FootFact::ALL.len()
+            + ObstacleFact::ALL.len()
+            + EndFact::ALL.len()
+            + FitFact::ALL.len()
+            + CornerFact::ALL.len();
+        assert_eq!(
+            total_facts, 57,
+            "total closed fact rows in docs/18-blend-rule-table.md"
+        );
+
+        let open_foot: Vec<FootFact> = FootFact::ALL
+            .into_iter()
+            .filter(|f| !f.is_reader_implemented())
+            .collect();
+        let open_obs: Vec<ObstacleFact> = ObstacleFact::ALL
+            .into_iter()
+            .filter(|f| !f.is_reader_implemented())
+            .collect();
+        let open_end: Vec<EndFact> = EndFact::ALL
+            .into_iter()
+            .filter(|f| !f.is_reader_implemented())
+            .collect();
+        let open_fit: Vec<FitFact> = FitFact::ALL
+            .into_iter()
+            .filter(|f| !f.is_reader_implemented())
+            .collect();
+        let open_corner: Vec<CornerFact> = CornerFact::ALL
+            .into_iter()
+            .filter(|f| !f.is_reader_implemented())
+            .collect();
+
+        assert_eq!(open_foot, vec![FootFact::FeetMeet]);
+        assert!(open_obs.is_empty());
+        assert_eq!(
+            open_end,
+            vec![
+                EndFact::StandingOverEnd,
+                EndFact::SeparatedByShortSharpPiece,
+                EndFact::UsedUpBeforeTurn,
+                EndFact::EndsCrossOnStrip,
+            ]
+        );
+        assert_eq!(
+            open_fit,
+            vec![
+                FitFact::NarrowFlatEqualOverlap,
+                FitFact::NarrowFlatUnequalOverlap,
+                FitFact::TwoRoundsCantBothHoldFarEdge,
+                FitFact::LowStepNarrowLowerFlat,
+                FitFact::GeneralMixedBandOverlap,
+            ]
+        );
+        assert!(open_corner.is_empty());
+        assert_eq!(
+            open_foot.len() + open_obs.len() + open_end.len() + open_fit.len() + open_corner.len(),
+            10,
+            "exact count of Open — no reader rows"
+        );
     }
 }

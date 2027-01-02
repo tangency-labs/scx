@@ -53,7 +53,10 @@ use crate::tier3::gear1::{
     Gear1Verdict, SMOOTH_G1_ANGLE_RAD, curve_tangent_unit, edge_dihedral_and_convexity,
     face_outward_normal, is_smooth_seam,
 };
-use crate::tier3::{RefinedPlan, build_tier3_scene, refine_candidates};
+use crate::tier3::{
+    RefinedPlan, UndecidedReason, UnreadFact as Tier3UnreadFact, build_tier3_scene,
+    refine_candidates,
+};
 use crate::{BlendAsk, BlendOptions, InsertError, Size};
 
 /// 10-degree end-turn boundary (`#1`–`#6`: `EndTurnGt10Deg` vs. `EndTurnLe10Deg`).
@@ -95,6 +98,73 @@ impl From<InsertError> for ReaderError {
     }
 }
 
+/// One spatial stretch along a support foot, canonically ordered by endpoint-oriented `[t0, t1]`,
+/// smooth-hop depth, and atomic [`FootFact`] (PR #4510 Pass-2 Body 1 build-order invariance).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FootStretchFact {
+    /// Canonical normalized arc-fraction start in `[0.0, 1.0]` oriented from the
+    /// lexicographically smaller 3D endpoint to the larger (`[0.0, 1.0]` for whole-edge events).
+    pub t0: f64,
+    /// Canonical normalized arc-fraction end in `[0.0, 1.0]`.
+    pub t1: f64,
+    /// Smooth-border hop depth (`0` on the edge's own support face, `>= 1` after a smooth roll).
+    pub hop: u8,
+    /// Atomic foot fact observed along this stretch.
+    pub fact: FootFact,
+}
+
+/// Closed cause recording why spatial refinement left an edge or foot undecided (PR #4510 Pass-2
+/// Body 4 — zero `_` wildcards against [`UndecidedReason`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EdgeUndecidedCause {
+    /// Gear-1 boundary overflow flag neither proved clear nor resolved.
+    UnresolvedBoundaryOverflow,
+    /// Gear-1 foreign-face interference flag neither proved clear nor confirmed obstructed.
+    UnresolvedForeignInterference,
+    /// Curved/NURBS obstacle lower bound inside reach without a confirmed closest point.
+    UnverifiedObstacleBounds,
+    /// Picked edge curves inward on a support face tighter than its face setback.
+    TightEdgeCurvature,
+    /// Non-analytic curved support face not proved curvature-fold-free across the whole edge.
+    UnprovedSupportFold,
+    /// Outward-leaning curved/grazing edge end lacked a proved finite run-on bound.
+    UnboundedEndExtension,
+    /// Inward directions at closest pair of two competing blend edges could not be read.
+    UnreadCompetingBlendDirection,
+    /// Dihedral angle varies along edge without a proved whole-edge lower bound.
+    UnprovedVariableDihedral,
+    /// Curved edge's in-face geodesic curvature was not proved bounded over the whole edge.
+    UnprovedEdgeCurvature,
+    /// Support face curves toward the rolling ball without a proved closed-form reach bound.
+    CurvedSupportReach,
+    /// Competing non-opposing bands overlap on a shared face without head-on opposing directions.
+    OverlappingNonOpposingBands,
+    /// Confirmed sharp cliff whose Mode B hold-line stations could not be solved cleanly.
+    UnsolvedCliff,
+    /// Tier-3 spatial search recorded an unread neighborhood fact on this edge or its supports.
+    RefinedUnread,
+}
+
+impl EdgeUndecidedCause {
+    /// Project [`UndecidedReason`] onto this closed enum (zero `_` wildcard arms).
+    #[must_use]
+    pub const fn from_undecided_reason(reason: UndecidedReason) -> Self {
+        match reason {
+            UndecidedReason::UnresolvedBoundaryOverflow => Self::UnresolvedBoundaryOverflow,
+            UndecidedReason::UnresolvedForeignInterference => Self::UnresolvedForeignInterference,
+            UndecidedReason::UnverifiedObstacleBounds => Self::UnverifiedObstacleBounds,
+            UndecidedReason::TightEdgeCurvature => Self::TightEdgeCurvature,
+            UndecidedReason::UnprovedSupportFold => Self::UnprovedSupportFold,
+            UndecidedReason::UnboundedEndExtension => Self::UnboundedEndExtension,
+            UndecidedReason::UnreadCompetingBlendDirection => Self::UnreadCompetingBlendDirection,
+            UndecidedReason::UnprovedVariableDihedral => Self::UnprovedVariableDihedral,
+            UndecidedReason::UnprovedEdgeCurvature => Self::UnprovedEdgeCurvature,
+            UndecidedReason::CurvedSupportReach => Self::CurvedSupportReach,
+            UndecidedReason::OverlappingNonOpposingBands => Self::OverlappingNonOpposingBands,
+        }
+    }
+}
+
 /// All read-only facts collected for one selected edge.
 ///
 /// When returned by [`crate::read_blend_facts`] or [`crate::plan_blend_rules`], every entity ID
@@ -116,10 +186,18 @@ pub struct EdgeFacts {
     pub is_free_sheet_edge: bool,
     /// Whether the bend is convex (`true`: removes material) or concave (`false`: adds material).
     pub is_convex: bool,
-    /// Independent per-foot facts for side 0 (`faces[0]`) and side 1 (`faces[1]`).
+    /// Independent per-foot facts for side 0 (`faces[0]`) and side 1 (`faces[1]`), reduced
+    /// order-independently from [`Self::foot_stretches`].
     pub feet: [FootFact; 2],
-    /// Independent per-foot orthogonal obstacle facts for side 0 and side 1.
+    /// Canonically sorted per-stretch foot facts along side 0 and side 1 (build-order invariant).
+    pub foot_stretches: [Vec<FootStretchFact>; 2],
+    /// Independent per-foot orthogonal obstacle facts for side 0 and side 1, reduced
+    /// order-independently from [`Self::obstacle_stretches`].
     pub obstacles: [ObstacleFact; 2],
+    /// Canonically sorted & deduplicated obstacle kinds observed on side 0 and side 1.
+    pub obstacle_stretches: [Vec<ObstacleFact>; 2],
+    /// Canonically sorted & deduplicated causes if spatial refinement left this edge undecided.
+    pub undecided_reasons: Vec<EdgeUndecidedCause>,
     /// Independent end facts for `[start_vertex, end_vertex]`.
     pub ends: [EndFact; 2],
     /// Pre-D166 legacy end rules for `[start_vertex, end_vertex]` read from [`crate::blend_ends`]
@@ -416,7 +494,10 @@ pub(crate) fn read_facts_on_body(
                 is_free_sheet_edge,
                 is_convex,
                 feet: initial_feet,
+                foot_stretches: [Vec::new(), Vec::new()],
                 obstacles: [ObstacleFact::Clear, ObstacleFact::Clear],
+                obstacle_stretches: [Vec::new(), Vec::new()],
+                undecided_reasons: Vec::new(),
                 ends: if is_closed_loop {
                     [EndFact::ClosedLoop, EndFact::ClosedLoop]
                 } else {
@@ -444,8 +525,7 @@ pub(crate) fn read_facts_on_body(
     }
 
     // 3. Run Gear-1 fast check (skips BVH entirely when `Gear1Verdict::Clear`).
-    let (gear1, _) =
-        crate::tier3::gear1::check_gear1_cached(body, asks, cx.scratch, budget, cx.stop)?;
+    let gear1 = crate::tier3::gear1::check_gear1(body, asks, budget, cx.stop)?;
 
     let mut gear1_clear = false;
     let mut refined = RefinedPlan::default();
@@ -469,142 +549,7 @@ pub(crate) fn read_facts_on_body(
             canonicalize_candidates(&mut candidates);
             refined = refine_candidates(body, asks, &scene, &flags, &candidates, budget, cx.stop)?;
 
-            // Map refined Tier-3 spatial events onto per-edge `[FootFact; 2]` and `[ObstacleFact; 2]`.
-            for sw in &refined.swallowtails {
-                cx.stop.check().map_err(|_| InsertError::Stopped)?;
-                budget.charge(1).map_err(InsertError::Exhausted)?;
-                if let Some(&idx) = edge_to_idx.get(&sw.blend_edge)
-                    && let Some(ef) = edge_facts.get_mut(idx)
-                {
-                    // #4447 flags tight curvature starting at `0.95 * R` as a warning that
-                    // curvature gets tight. For `r <= min_curvature_radius`, nothing folds:
-                    // keep the foot as an ordinary `OnOwnFace` (review pass-2 item #1).
-                    if sw.requested_r <= sw.min_curvature_radius + res_mm {
-                        continue;
-                    }
-                    let foot_fact = if sw.min_curvature_radius > 2.0 * res_mm {
-                        FootFact::TightCurvatureBridgeable
-                    } else {
-                        FootFact::TightCurvatureUnbuildable
-                    };
-                    if ef.faces[0] == sw.face {
-                        ef.feet[0] = foot_fact;
-                    } else if ef.faces[1] == sw.face {
-                        ef.feet[1] = foot_fact;
-                    }
-                }
-            }
-            for sl in &refined.smooth_slivers {
-                cx.stop.check().map_err(|_| InsertError::Stopped)?;
-                budget.charge(1).map_err(InsertError::Exhausted)?;
-                if let Some(&idx) = edge_to_idx.get(&sl.blend_edge)
-                    && let Some(ef) = edge_facts.get_mut(idx)
-                {
-                    if sl.consumed_slivers.contains(&ef.faces[0]) {
-                        ef.feet[0] = FootFact::PastSmoothBorder;
-                    } else if sl.consumed_slivers.contains(&ef.faces[1]) {
-                        ef.feet[1] = FootFact::PastSmoothBorder;
-                    }
-                }
-            }
-            for cl in &refined.cliff_hold_lines {
-                cx.stop.check().map_err(|_| InsertError::Stopped)?;
-                budget.charge(1).map_err(InsertError::Exhausted)?;
-                if let Some(&idx) = edge_to_idx.get(&cl.blend_edge)
-                    && let Some(ef) = edge_facts.get_mut(idx)
-                {
-                    let is_typed_angle_chamfer = asks.get(cl.ask_index).is_some_and(|a| {
-                        matches!(a.size, Size::Chamfer(crate::Chamfer::DistanceAngle { .. }))
-                    });
-                    let is_varying_radius = asks
-                        .get(cl.ask_index)
-                        .is_some_and(|a| matches!(a.size, Size::Law(_)));
-                    let foot_fact = if cl.cliff_edge_is_convex {
-                        if is_typed_angle_chamfer {
-                            FootFact::PastSharpOutTypedAngleChamfer
-                        } else if is_varying_radius {
-                            FootFact::PastSharpOutHoldableVaryingR
-                        } else {
-                            FootFact::PastSharpOutHoldableConstantR
-                        }
-                    } else if cl.cliff_face_collapsed {
-                        let shares_other_asked =
-                            edge_shares_vertex_with_other(ef.end_vertices, &vertex_picked_count);
-                        if shares_other_asked {
-                            FootFact::PastWallInFarBoundarySharedCorner
-                        } else {
-                            FootFact::PastWallInFarBoundaryHoldable
-                        }
-                    } else {
-                        FootFact::PastWallInInterior
-                    };
-                    if ef.faces[0] == cl.cliff_face {
-                        ef.feet[0] = foot_fact;
-                    } else if ef.faces[1] == cl.cliff_face {
-                        ef.feet[1] = foot_fact;
-                    }
-                }
-            }
-            for obs in &refined.foreign_obstructions {
-                cx.stop.check().map_err(|_| InsertError::Stopped)?;
-                budget.charge(1).map_err(InsertError::Exhausted)?;
-                if let Some(&idx) = edge_to_idx.get(&obs.blend_edge)
-                    && let Some(ef) = edge_facts.get_mut(idx)
-                {
-                    let (side, kind) =
-                        classify_foreign_obstacle(body, ef, obs.obstacle_face, budget, cx.stop)?;
-                    if side == 0 {
-                        ef.obstacles[0] = promote_obstacle(ef.obstacles[0], kind);
-                    } else {
-                        ef.obstacles[1] = promote_obstacle(ef.obstacles[1], kind);
-                    }
-                }
-            }
-
-            // Populate network fit facts from Tier-3 refinement.
-            for rib in &refined.colliding_ribs {
-                cx.stop.check().map_err(|_| InsertError::Stopped)?;
-                budget.charge(1).map_err(InsertError::Exhausted)?;
-                fits.push(NetworkFitFact {
-                    fact: FitFact::ParallelRibOverlap,
-                    edges: vec![rib.edge_a, rib.edge_b],
-                    face: Some(rib.consumed_face),
-                });
-            }
-            for step in &refined.low_step_pairs {
-                cx.stop.check().map_err(|_| InsertError::Stopped)?;
-                budget.charge(1).map_err(InsertError::Exhausted)?;
-                let top_verts = edge_to_idx
-                    .get(&step.top_edge)
-                    .and_then(|&i| edge_facts.get(i))
-                    .and_then(|ef| ef.end_vertices);
-                let foot_verts = edge_to_idx
-                    .get(&step.foot_edge)
-                    .and_then(|&i| edge_facts.get(i))
-                    .and_then(|ef| ef.end_vertices);
-                let at_corner = edge_shares_vertex_with_other(top_verts, &vertex_picked_count)
-                    || edge_shares_vertex_with_other(foot_verts, &vertex_picked_count);
-                fits.push(NetworkFitFact {
-                    fact: if at_corner {
-                        FitFact::LowStepMixedOverlapAtCorner
-                    } else {
-                        FitFact::LowStepMixedOverlapIsolated
-                    },
-                    edges: vec![step.top_edge, step.foot_edge],
-                    face: Some(step.riser_face),
-                });
-            }
-            for fr in &refined.full_round_touches {
-                cx.stop.check().map_err(|_| InsertError::Stopped)?;
-                budget.charge(1).map_err(InsertError::Exhausted)?;
-                fits.push(NetworkFitFact {
-                    fact: FitFact::FaceUsedUpExact,
-                    edges: vec![fr.edge_a, fr.edge_b],
-                    face: Some(fr.consumed_face),
-                });
-            }
-
-            // Read-only whole-part / flat-top / keep-features / carry-on checks on `main`.
+            // Read-only whole-part / flat-top / keep-features checks on `main`.
             let tier3_spatial_claimed = !refined.colliding_ribs.is_empty()
                 || !refined.low_step_pairs.is_empty()
                 || !refined.cliff_hold_lines.is_empty()
@@ -672,7 +617,11 @@ pub(crate) fn read_facts_on_body(
                 }
             }
 
-            if !has_explicit_end_stops
+            // Body 2 & Body 3: read `keep_features::ahead` BEFORE foreign-obstacle classification
+            // so (a) each hit attaches to its actual `(edge, side)` via `Kept::hits()` (pick-order
+            // invariant!), (b) `is_boss == false` maps directly to `VoidWholeInsideStrip` (never
+            // `Boss`!), and (c) cap/floor faces of kept features are recognized via `Kept::face_kind`.
+            let kept_opt = if !has_explicit_end_stops
                 && !has_whole_part_ball_filled
                 && !has_taken_whole_refusal
                 && !has_taken_whole_at_limit
@@ -680,12 +629,345 @@ pub(crate) fn read_facts_on_body(
                 && any_support_has_unasked_loop(body, &edge_facts, budget, cx.stop)?
             {
                 let ahead = crate::keep_features::ahead(body, asks, opts.wall_foot, budget, cx)?;
-                if ahead.value.kept.is_some() {
-                    has_legacy_keep_features = true;
-                    if let Some(ef) = edge_facts.first_mut() {
-                        ef.obstacles[0] = promote_obstacle(ef.obstacles[0], ObstacleFact::Boss);
+                ahead.value.kept
+            } else {
+                None
+            };
+
+            if let Some(ref kept) = kept_opt {
+                has_legacy_keep_features = true;
+                for hit in kept.hits() {
+                    cx.stop.check().map_err(|_| InsertError::Stopped)?;
+                    budget.charge(1).map_err(InsertError::Exhausted)?;
+                    if let Some(&idx) = edge_to_idx.get(&hit.edge)
+                        && let Some(ef) = edge_facts.get_mut(idx)
+                    {
+                        let side =
+                            usize::from(!ef.is_free_sheet_edge && ef.faces[1] == hit.support);
+                        let kind = if hit.is_boss {
+                            ObstacleFact::Boss
+                        } else {
+                            ObstacleFact::VoidWholeInsideStrip
+                        };
+                        push_obstacle_stretch(ef, side, kind);
                     }
                 }
+            }
+
+            // Record smooth continuation faces per `(edge, side)` so a cliff found on a smooth
+            // target face records `hop = 1` (enabling `SmoothThenSharpOut` / `SmoothThenWallIn`).
+            let mut smooth_targets: BTreeMap<(EdgeId, FaceId), usize> = BTreeMap::new();
+            for sl in &refined.smooth_slivers {
+                cx.stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                if let Some(&idx) = edge_to_idx.get(&sl.blend_edge)
+                    && let Some(ef) = edge_facts.get_mut(idx)
+                {
+                    if sl.consumed_slivers.contains(&ef.faces[0]) {
+                        push_foot_stretch(
+                            ef,
+                            0,
+                            FootStretchFact {
+                                t0: 0.0,
+                                t1: 1.0,
+                                hop: 0,
+                                fact: FootFact::PastSmoothBorder,
+                            },
+                        );
+                        smooth_targets.insert((sl.blend_edge, sl.target_face), 0);
+                    } else if !ef.is_free_sheet_edge && sl.consumed_slivers.contains(&ef.faces[1]) {
+                        push_foot_stretch(
+                            ef,
+                            1,
+                            FootStretchFact {
+                                t0: 0.0,
+                                t1: 1.0,
+                                hop: 0,
+                                fact: FootFact::PastSmoothBorder,
+                            },
+                        );
+                        smooth_targets.insert((sl.blend_edge, sl.target_face), 1);
+                    }
+                }
+            }
+
+            // Map refined Tier-3 spatial events onto per-edge canonical stretches (build-order
+            // invariant: never overwrite an earlier stretch on the same foot!).
+            for sw in &refined.swallowtails {
+                cx.stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                if let Some(&idx) = edge_to_idx.get(&sw.blend_edge)
+                    && let Some(ef) = edge_facts.get_mut(idx)
+                {
+                    // #4447 flags tight curvature starting at `0.95 * R` as a warning that
+                    // curvature gets tight. For `r <= min_curvature_radius`, nothing folds:
+                    // keep the foot as an ordinary `OnOwnFace` (review pass-2 item #1).
+                    if sw.requested_r <= sw.min_curvature_radius + res_mm {
+                        continue;
+                    }
+                    let foot_fact = if sw.min_curvature_radius > 2.0 * res_mm {
+                        FootFact::TightCurvatureBridgeable
+                    } else {
+                        FootFact::TightCurvatureUnbuildable
+                    };
+                    let stretch = FootStretchFact {
+                        t0: 0.0,
+                        t1: 1.0,
+                        hop: 0,
+                        fact: foot_fact,
+                    };
+                    if ef.faces[0] == sw.face {
+                        push_foot_stretch(ef, 0, stretch);
+                    } else if !ef.is_free_sheet_edge && ef.faces[1] == sw.face {
+                        push_foot_stretch(ef, 1, stretch);
+                    }
+                }
+            }
+
+            for cl in &refined.cliff_hold_lines {
+                cx.stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                if let Some(&idx) = edge_to_idx.get(&cl.blend_edge)
+                    && let Some(ef) = edge_facts.get_mut(idx)
+                {
+                    let is_typed_angle_chamfer = asks.get(cl.ask_index).is_some_and(|a| {
+                        matches!(a.size, Size::Chamfer(crate::Chamfer::DistanceAngle { .. }))
+                    });
+                    let is_varying_radius = asks
+                        .get(cl.ask_index)
+                        .is_some_and(|a| matches!(a.size, Size::Law(_)));
+                    let foot_fact = if cl.cliff_edge_is_convex {
+                        if is_typed_angle_chamfer {
+                            FootFact::PastSharpOutTypedAngleChamfer
+                        } else if is_varying_radius {
+                            FootFact::PastSharpOutHoldableVaryingR
+                        } else {
+                            FootFact::PastSharpOutHoldableConstantR
+                        }
+                    } else if cl.cliff_face_collapsed {
+                        let shares_other_asked =
+                            edge_shares_vertex_with_other(ef.end_vertices, &vertex_picked_count);
+                        if shares_other_asked {
+                            FootFact::PastWallInFarBoundarySharedCorner
+                        } else {
+                            FootFact::PastWallInFarBoundaryHoldable
+                        }
+                    } else {
+                        FootFact::PastWallInInterior
+                    };
+                    let (t0, t1) = canonical_cliff_span(body, ef.edge, &cl.stations);
+                    if ef.faces[0] == cl.cliff_face {
+                        push_foot_stretch(
+                            ef,
+                            0,
+                            FootStretchFact {
+                                t0,
+                                t1,
+                                hop: 0,
+                                fact: foot_fact,
+                            },
+                        );
+                    } else if !ef.is_free_sheet_edge && ef.faces[1] == cl.cliff_face {
+                        push_foot_stretch(
+                            ef,
+                            1,
+                            FootStretchFact {
+                                t0,
+                                t1,
+                                hop: 0,
+                                fact: foot_fact,
+                            },
+                        );
+                    } else if let Some(&side) = smooth_targets.get(&(cl.blend_edge, cl.cliff_face))
+                    {
+                        push_foot_stretch(
+                            ef,
+                            side,
+                            FootStretchFact {
+                                t0,
+                                t1,
+                                hop: 1,
+                                fact: foot_fact,
+                            },
+                        );
+                    }
+                }
+            }
+
+            for obs in &refined.foreign_obstructions {
+                cx.stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                if let Some(&idx) = edge_to_idx.get(&obs.blend_edge)
+                    && let Some(ef) = edge_facts.get_mut(idx)
+                {
+                    let (side, kind) = classify_foreign_obstacle(
+                        body,
+                        asks,
+                        ef,
+                        obs.obstacle_face,
+                        kept_opt.as_ref(),
+                        res_mm,
+                        budget,
+                        cx.stop,
+                    )?;
+                    push_obstacle_stretch(ef, side, kind);
+                }
+            }
+
+            // Body 4: wire `refined.undecided`, `refined.unsolved_cliffs`, and
+            // `refined.unread_facts` explicitly into `EdgeFacts` so an undecided edge/foot NEVER
+            // falls through silently as `OnOwnFace` / `S1Plain`!
+            for ev in &refined.undecided {
+                cx.stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                if let Some(&idx) = edge_to_idx.get(&ev.blend_edge)
+                    && let Some(ef) = edge_facts.get_mut(idx)
+                {
+                    push_undecided_cause(ef, EdgeUndecidedCause::from_undecided_reason(ev.reason));
+                    match ev.reason {
+                        UndecidedReason::UnresolvedForeignInterference
+                        | UndecidedReason::UnverifiedObstacleBounds => {
+                            let side =
+                                usize::from(!ef.is_free_sheet_edge && ev.face == Some(ef.faces[1]));
+                            push_obstacle_stretch(ef, side, ObstacleFact::Undecided);
+                        }
+                        UndecidedReason::UnresolvedBoundaryOverflow
+                        | UndecidedReason::TightEdgeCurvature
+                        | UndecidedReason::UnprovedSupportFold
+                        | UndecidedReason::UnboundedEndExtension
+                        | UndecidedReason::UnreadCompetingBlendDirection
+                        | UndecidedReason::UnprovedVariableDihedral
+                        | UndecidedReason::UnprovedEdgeCurvature
+                        | UndecidedReason::CurvedSupportReach
+                        | UndecidedReason::OverlappingNonOpposingBands => {
+                            let stretch = FootStretchFact {
+                                t0: 0.0,
+                                t1: 1.0,
+                                hop: 0,
+                                fact: FootFact::Undecided,
+                            };
+                            if ev.face == Some(ef.faces[0]) {
+                                push_foot_stretch(ef, 0, stretch);
+                            } else if !ef.is_free_sheet_edge && ev.face == Some(ef.faces[1]) {
+                                push_foot_stretch(ef, 1, stretch);
+                            } else {
+                                push_foot_stretch(ef, 0, stretch.clone());
+                                if !ef.is_free_sheet_edge {
+                                    push_foot_stretch(ef, 1, stretch);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for uc in &refined.unsolved_cliffs {
+                cx.stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                if let Some(&idx) = edge_to_idx.get(&uc.blend_edge)
+                    && let Some(ef) = edge_facts.get_mut(idx)
+                {
+                    push_undecided_cause(ef, EdgeUndecidedCause::UnsolvedCliff);
+                    let stretch = FootStretchFact {
+                        t0: 0.0,
+                        t1: 1.0,
+                        hop: 0,
+                        fact: FootFact::Undecided,
+                    };
+                    if ef.faces[0] == uc.cliff_face {
+                        push_foot_stretch(ef, 0, stretch);
+                    } else if !ef.is_free_sheet_edge && ef.faces[1] == uc.cliff_face {
+                        push_foot_stretch(ef, 1, stretch);
+                    } else {
+                        push_foot_stretch(ef, 0, stretch);
+                    }
+                }
+            }
+            for uf in &refined.unread_facts {
+                cx.stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                match *uf {
+                    Tier3UnreadFact::Edge { edge, .. } => {
+                        if let Some(&idx) = edge_to_idx.get(&edge)
+                            && let Some(ef) = edge_facts.get_mut(idx)
+                        {
+                            push_undecided_cause(ef, EdgeUndecidedCause::RefinedUnread);
+                            let stretch = FootStretchFact {
+                                t0: 0.0,
+                                t1: 1.0,
+                                hop: 0,
+                                fact: FootFact::Undecided,
+                            };
+                            push_foot_stretch(ef, 0, stretch.clone());
+                            if !ef.is_free_sheet_edge {
+                                push_foot_stretch(ef, 1, stretch);
+                            }
+                        }
+                    }
+                    Tier3UnreadFact::Face { face, .. } => {
+                        for ef in &mut edge_facts {
+                            if ef.faces[0] == face
+                                || (!ef.is_free_sheet_edge && ef.faces[1] == face)
+                            {
+                                push_undecided_cause(ef, EdgeUndecidedCause::RefinedUnread);
+                                let side =
+                                    usize::from(!ef.is_free_sheet_edge && ef.faces[1] == face);
+                                push_foot_stretch(
+                                    ef,
+                                    side,
+                                    FootStretchFact {
+                                        t0: 0.0,
+                                        t1: 1.0,
+                                        hop: 0,
+                                        fact: FootFact::Undecided,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Populate network fit facts from Tier-3 refinement.
+            for rib in &refined.colliding_ribs {
+                cx.stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                fits.push(NetworkFitFact {
+                    fact: FitFact::ParallelRibOverlap,
+                    edges: vec![rib.edge_a, rib.edge_b],
+                    face: Some(rib.consumed_face),
+                });
+            }
+            for step in &refined.low_step_pairs {
+                cx.stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                let top_verts = edge_to_idx
+                    .get(&step.top_edge)
+                    .and_then(|&i| edge_facts.get(i))
+                    .and_then(|ef| ef.end_vertices);
+                let foot_verts = edge_to_idx
+                    .get(&step.foot_edge)
+                    .and_then(|&i| edge_facts.get(i))
+                    .and_then(|ef| ef.end_vertices);
+                let at_corner = edge_shares_vertex_with_other(top_verts, &vertex_picked_count)
+                    || edge_shares_vertex_with_other(foot_verts, &vertex_picked_count);
+                fits.push(NetworkFitFact {
+                    fact: if at_corner {
+                        FitFact::LowStepMixedOverlapAtCorner
+                    } else {
+                        FitFact::LowStepMixedOverlapIsolated
+                    },
+                    edges: vec![step.top_edge, step.foot_edge],
+                    face: Some(step.riser_face),
+                });
+            }
+            for fr in &refined.full_round_touches {
+                cx.stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                fits.push(NetworkFitFact {
+                    fact: FitFact::FaceUsedUpExact,
+                    edges: vec![fr.edge_a, fr.edge_b],
+                    face: Some(fr.consumed_face),
+                });
             }
         }
     }
@@ -785,21 +1067,47 @@ pub(crate) fn read_facts_on_body(
     }
 
     // 4b. Upgrade open sharp outer cliffs lying on a smooth tangent continuation (`EndTurnLe10Deg`)
-    //     to `FootFact::PastSharpOutUnheldOrTangentChain` (`#7`).
+    //     to `FootFact::PastSharpOutUnheldOrTangentChain` (`#7`), then canonically sort and reduce
+    //     `foot_stretches` -> `feet` and `obstacle_stretches` -> `obstacles` (order-independent!).
     for ef in &mut edge_facts {
         let on_tangent_chain = ef.end_vertices.is_some()
             && (ef.ends[0] == EndFact::EndTurnLe10Deg || ef.ends[1] == EndFact::EndTurnLe10Deg);
-        if on_tangent_chain {
-            for foot in &mut ef.feet {
-                if matches!(
-                    *foot,
-                    FootFact::PastSharpOutHoldableConstantR
-                        | FootFact::PastSharpOutHoldableVaryingR
-                ) {
-                    *foot = FootFact::PastSharpOutUnheldOrTangentChain;
+        let default_feet = if ef.is_free_sheet_edge {
+            [FootFact::OnOwnFace, FootFact::AtFreeSheetEdge]
+        } else {
+            [FootFact::OnOwnFace, FootFact::OnOwnFace]
+        };
+        for (((stretches, foot), default_foot), (obs_stretches, obs)) in ef
+            .foot_stretches
+            .iter_mut()
+            .zip(ef.feet.iter_mut())
+            .zip(default_feet)
+            .zip(
+                ef.obstacle_stretches
+                    .iter_mut()
+                    .zip(ef.obstacles.iter_mut()),
+            )
+        {
+            if on_tangent_chain {
+                for st in stretches.iter_mut() {
+                    if matches!(
+                        st.fact,
+                        FootFact::PastSharpOutHoldableConstantR
+                            | FootFact::PastSharpOutHoldableVaryingR
+                    ) {
+                        st.fact = FootFact::PastSharpOutUnheldOrTangentChain;
+                    }
                 }
             }
+            canonicalize_foot_stretches(stretches);
+            *foot = reduce_foot_stretches(stretches, default_foot);
+
+            obs_stretches.sort();
+            obs_stretches.dedup();
+            *obs = reduce_obstacle_stretches(obs_stretches);
         }
+        ef.undecided_reasons.sort();
+        ef.undecided_reasons.dedup();
     }
 
     // 5. Precompute pure dispatch coverage metadata so `plan_execution` never touches `&Brep`.
@@ -931,16 +1239,337 @@ fn any_support_has_unasked_loop(
     Ok(false)
 }
 
+/// Push a foot stretch fact onto `ef.foot_stretches[side]`.
+fn push_foot_stretch(ef: &mut EdgeFacts, side: usize, stretch: FootStretchFact) {
+    if let Some(slot) = ef.foot_stretches.get_mut(side) {
+        slot.push(stretch);
+    }
+}
+
+/// Push an obstacle fact onto `ef.obstacle_stretches[side]`.
+fn push_obstacle_stretch(ef: &mut EdgeFacts, side: usize, obs: ObstacleFact) {
+    if obs != ObstacleFact::Clear
+        && let Some(slot) = ef.obstacle_stretches.get_mut(side)
+    {
+        slot.push(obs);
+    }
+}
+
+/// Push an undecided cause onto `ef.undecided_reasons`.
+fn push_undecided_cause(ef: &mut EdgeFacts, cause: EdgeUndecidedCause) {
+    ef.undecided_reasons.push(cause);
+}
+
+/// Quantize a coordinate to `1e-4` mm for deterministic, rotation/noise-tolerant endpoint ordering.
+fn quantize_coord(v: f64) -> i64 {
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        (v * 1.0e4).round() as i64
+    }
+}
+
+/// Canonical normalized arc-fraction `[t0, t1]` in `[0.0, 1.0]` for a cliff hold-line event's
+/// stations along `edge_id`, oriented from the lexicographically smaller 3D endpoint to the larger
+/// so reversing edge orientation or flipping build order produces identical `[t0, t1]`.
+fn canonical_cliff_span(
+    body: &Brep,
+    edge_id: EdgeId,
+    stations: &[crate::tier3::HoldLineStation],
+) -> (f64, f64) {
+    let Some(ev) = body.edge(edge_id) else {
+        return (0.0, 1.0);
+    };
+    let EdgeShape::Curve { curve, interval } = ev.shape() else {
+        return (0.0, 1.0);
+    };
+    let t_min = interval.min();
+    let t_max = interval.max();
+    let span = t_max - t_min;
+    if span <= 1.0e-12 || stations.is_empty() {
+        return (0.0, 1.0);
+    }
+    let p_start = curve.point(t_min);
+    let p_end = curve.point(t_max);
+    let key_s = (
+        quantize_coord(p_start.x),
+        quantize_coord(p_start.y),
+        quantize_coord(p_start.z),
+    );
+    let key_e = (
+        quantize_coord(p_end.x),
+        quantize_coord(p_end.y),
+        quantize_coord(p_end.z),
+    );
+    let reverse = key_e < key_s;
+
+    let project_frac = |pt: Point3| -> f64 {
+        let mut best_u = 0.0_f64;
+        let mut best_d2 = f64::INFINITY;
+        for k in 0..=16_usize {
+            let u = (k as f64) / 16.0;
+            let q = curve.point(t_min + u * span);
+            let diff = pt - q;
+            let d2 = diff.dot(diff);
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_u = u;
+            }
+        }
+        if reverse { 1.0 - best_u } else { best_u }
+    };
+
+    let mut lo = 1.0_f64;
+    let mut hi = 0.0_f64;
+    for st in stations {
+        let u = project_frac(st.edge_point);
+        if u < lo {
+            lo = u;
+        }
+        if u > hi {
+            hi = u;
+        }
+    }
+    if lo > hi {
+        (0.0, 1.0)
+    } else {
+        (lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0))
+    }
+}
+
+/// Canonically sort and deduplicate `stretches` by `(hop, fact, quantized t0, quantized t1)`.
+fn canonicalize_foot_stretches(stretches: &mut Vec<FootStretchFact>) {
+    stretches.sort_by(|a, b| {
+        (a.hop, a.fact, quantize_coord(a.t0), quantize_coord(a.t1)).cmp(&(
+            b.hop,
+            b.fact,
+            quantize_coord(b.t0),
+            quantize_coord(b.t1),
+        ))
+    });
+    stretches.dedup_by(|a, b| {
+        a.hop == b.hop
+            && a.fact == b.fact
+            && quantize_coord(a.t0) == quantize_coord(b.t0)
+            && quantize_coord(a.t1) == quantize_coord(b.t1)
+    });
+}
+
+/// Order-independent reduction of per-stretch foot facts into one closed [`FootFact`] (Body 1 &
+/// Body 4: strictly independent of input face/edge IDs and build order).
+fn reduce_foot_stretches(stretches: &[FootStretchFact], default_foot: FootFact) -> FootFact {
+    if stretches
+        .iter()
+        .any(|s| s.fact == FootFact::TightCurvatureUnbuildable)
+    {
+        return FootFact::TightCurvatureUnbuildable;
+    }
+    if stretches
+        .iter()
+        .any(|s| s.fact == FootFact::TightCurvatureBridgeable)
+    {
+        return FootFact::TightCurvatureBridgeable;
+    }
+
+    let mut distinct_borders: Vec<FootFact> = Vec::new();
+    let mut has_undecided = false;
+    for st in stretches {
+        match st.fact {
+            FootFact::OnOwnFace | FootFact::AtFreeSheetEdge => {}
+            FootFact::Undecided => {
+                has_undecided = true;
+            }
+            FootFact::PastSmoothBorder
+            | FootFact::PastSharpOutHoldableConstantR
+            | FootFact::PastSharpOutHoldableVaryingR
+            | FootFact::PastSharpOutTypedAngleChamfer
+            | FootFact::PastSharpOutUnheldOrTangentChain
+            | FootFact::PastWallInFarBoundaryHoldable
+            | FootFact::PastWallInFarBoundarySharedCorner
+            | FootFact::PastWallInInterior
+            | FootFact::MultiBorderAlongLength
+            | FootFact::SmoothThenSharpOut
+            | FootFact::SmoothThenWallIn
+            | FootFact::FeetMeet
+            | FootFact::TightCurvatureBridgeable
+            | FootFact::TightCurvatureUnbuildable => {
+                if !distinct_borders.contains(&st.fact) {
+                    distinct_borders.push(st.fact);
+                }
+            }
+        }
+    }
+
+    let has_smooth = distinct_borders.contains(&FootFact::PastSmoothBorder);
+    let non_smooth: Vec<FootFact> = distinct_borders
+        .iter()
+        .copied()
+        .filter(|&f| f != FootFact::PastSmoothBorder)
+        .collect();
+
+    if has_smooth && !non_smooth.is_empty() {
+        let all_sharp_out = non_smooth.iter().all(|f| {
+            matches!(
+                f,
+                FootFact::PastSharpOutHoldableConstantR
+                    | FootFact::PastSharpOutHoldableVaryingR
+                    | FootFact::PastSharpOutTypedAngleChamfer
+                    | FootFact::PastSharpOutUnheldOrTangentChain
+            )
+        });
+        let all_wall_in = non_smooth.iter().all(|f| {
+            matches!(
+                f,
+                FootFact::PastWallInFarBoundaryHoldable
+                    | FootFact::PastWallInFarBoundarySharedCorner
+                    | FootFact::PastWallInInterior
+            )
+        });
+        if all_sharp_out {
+            return FootFact::SmoothThenSharpOut;
+        }
+        if all_wall_in {
+            return FootFact::SmoothThenWallIn;
+        }
+        return FootFact::MultiBorderAlongLength;
+    }
+
+    if distinct_borders.len() >= 2 {
+        return FootFact::MultiBorderAlongLength;
+    }
+    if let Some(&only) = distinct_borders.first() {
+        return only;
+    }
+    if has_undecided {
+        return FootFact::Undecided;
+    }
+    default_foot
+}
+
+/// Order-independent reduction of obstacle kinds observed under one foot into a closed
+/// [`ObstacleFact`] (never silently drops a second obstacle of a different kind!).
+fn reduce_obstacle_stretches(obstacles: &[ObstacleFact]) -> ObstacleFact {
+    let mut concrete: Vec<ObstacleFact> = Vec::new();
+    let mut has_undecided = false;
+    for &obs in obstacles {
+        match obs {
+            ObstacleFact::Clear => {}
+            ObstacleFact::Undecided => {
+                has_undecided = true;
+            }
+            ObstacleFact::MultipleObstacles => return ObstacleFact::MultipleObstacles,
+            ObstacleFact::Boss
+            | ObstacleFact::Wall
+            | ObstacleFact::VoidWholeInsideStrip
+            | ObstacleFact::VoidPartialInStrip
+            | ObstacleFact::SubsurfaceHollowBrokenOpen => {
+                if !concrete.contains(&obs) {
+                    concrete.push(obs);
+                }
+            }
+        }
+    }
+    if concrete.len() >= 2 {
+        return ObstacleFact::MultipleObstacles;
+    }
+    if let Some(&only) = concrete.first() {
+        return only;
+    }
+    if has_undecided {
+        return ObstacleFact::Undecided;
+    }
+    ObstacleFact::Clear
+}
+
+/// Closest point on `edge_id`'s curve to `query_pt` (charging `budget` and polling `stop`).
+fn closest_point_on_edge_curve(
+    body: &Brep,
+    edge_id: EdgeId,
+    query_pt: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, Point3)>, ReaderError> {
+    let Some(ev) = body.edge(edge_id) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = ev.shape() else {
+        return Ok(None);
+    };
+    let t_min = interval.min();
+    let t_max = interval.max();
+    let span = t_max - t_min;
+    let mut best_t = t_min;
+    let mut best_p = curve.point(t_min);
+    let d0 = query_pt - best_p;
+    let mut best_d2 = d0.dot(d0);
+    let samples = 16_usize;
+    for k in 1..=samples {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        let t = t_min + span * (k as f64) / (samples as f64);
+        let p = curve.point(t);
+        let diff = query_pt - p;
+        let d2 = diff.dot(diff);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_t = t;
+            best_p = p;
+        }
+    }
+    // 6 rounds of local ternary refinement around `best_t`.
+    let mut step = span / (samples as f64);
+    for _ in 0..6 {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        for delta in [-step * 0.5, step * 0.5] {
+            let t = (best_t + delta).clamp(t_min, t_max);
+            let p = curve.point(t);
+            let diff = query_pt - p;
+            let d2 = diff.dot(diff);
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_t = t;
+                best_p = p;
+            }
+        }
+        step *= 0.5;
+    }
+    Ok(Some((best_t, best_p)))
+}
+
+/// Outward unit normal of `face_id` evaluated near `pt` via closest-UV projection.
+fn face_outward_normal_near(body: &Brep, face_id: FaceId, pt: Point3) -> Option<Vec3> {
+    let fv = body.face(face_id)?;
+    let seed = match fv.surface() {
+        scx_surface::Surface::Nurbs(n) => {
+            let dom = n.domain();
+            scx_num::vector2d::Point2::new(
+                0.5 * (dom.min().x + dom.max().x),
+                0.5 * (dom.min().y + dom.max().y),
+            )
+        }
+        _ => scx_num::vector2d::Point2::new(0.0, 0.0),
+    };
+    let uv = crate::tier3::gear1::project_point_onto_surface_fast(fv.surface(), pt, seed)
+        .unwrap_or(seed);
+    face_outward_normal(body, face_id, uv)
+}
+
 /// Determine which support side (`0` or `1`) a foreign obstacle face affects and whether it is a
-/// `Boss`, `Wall`, or `VoidPartialInStrip` (`#9`), charging budget and polling stop (review #12).
+/// `Boss`, `Wall`, `VoidWholeInsideStrip`, `VoidPartialInStrip`, or `SubsurfaceHollowBrokenOpen`
+/// (`#9`, Pass-2 Body 3), charging budget and polling stop (review #12).
+#[allow(clippy::too_many_arguments)]
 fn classify_foreign_obstacle(
     body: &Brep,
+    asks: &[BlendAsk],
     ef: &EdgeFacts,
     obs_face: FaceId,
+    kept: Option<&crate::keep_features::Kept>,
+    res_mm: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(usize, ObstacleFact), ReaderError> {
-    let mut touches = |support: FaceId| -> Result<Option<bool>, ReaderError> {
+    // Check whether `obs_face` touches a loop of `support`, returning `Some(loop_idx)`.
+    let mut touches = |support: FaceId| -> Result<Option<usize>, ReaderError> {
         let Some(fv) = body.face(support) else {
             return Ok(None);
         };
@@ -949,77 +1578,178 @@ fn classify_foreign_obstacle(
                 stop.check().map_err(|_| InsertError::Stopped)?;
                 budget.charge(1).map_err(InsertError::Exhausted)?;
                 if u.edge().fins().any(|fin| fin.face == obs_face) {
-                    return Ok(Some(loop_idx > 0));
+                    return Ok(Some(loop_idx));
                 }
             }
         }
         Ok(None)
     };
 
-    let (side, support_face, on_inner_loop) = if let Some(inner) = touches(ef.faces[0])? {
-        (0, ef.faces[0], inner)
-    } else if !ef.is_free_sheet_edge
-        && let Some(inner) = touches(ef.faces[1])?
-    {
-        (1, ef.faces[1], inner)
+    let touch0 = touches(ef.faces[0])?;
+    let touch1 = if ef.is_free_sheet_edge {
+        None
     } else {
-        (0, ef.faces[0], false)
+        touches(ef.faces[1])?
     };
 
-    let kind = if on_inner_loop {
-        let mut is_recessed_hole = false;
-        if let Some(of) = body.face(obs_face) {
-            for lp in of.loops() {
-                for u in lp.uses() {
-                    stop.check().map_err(|_| InsertError::Stopped)?;
-                    budget.charge(1).map_err(InsertError::Exhausted)?;
-                    if u.edge().fins().any(|fin| fin.face == support_face)
-                        && let Some(pair) = body.edge_face_pair(u.edge().id())
-                    {
-                        let ordered = if pair[0] <= pair[1] {
-                            pair
-                        } else {
-                            [pair[1], pair[0]]
-                        };
-                        if edge_dihedral_and_convexity(body, u.edge().id(), ordered)
-                            .is_some_and(|(_, is_conv)| is_conv)
+    // If `keep_features::ahead` already classified `obs_face` (including a boss's top cap or a
+    // pocket's floor face!), keep that exact classification so a single boss/pocket never splits
+    // into a spurious `MultipleObstacles` (`Boss + Wall`).
+    if let Some(is_boss) = kept.and_then(|k| k.face_kind(obs_face)) {
+        let side = usize::from(touch1.is_some());
+        let kind = if is_boss {
+            ObstacleFact::Boss
+        } else {
+            ObstacleFact::VoidWholeInsideStrip
+        };
+        return Ok((side, kind));
+    }
+
+    if let Some(loop_idx) = touch0.or(touch1) {
+        let (side, support_face) = if touch0.is_some() {
+            (0, ef.faces[0])
+        } else {
+            (1, ef.faces[1])
+        };
+        let on_inner_loop = loop_idx > 0;
+        let kind = if on_inner_loop {
+            let mut is_recessed_hole = false;
+            if let Some(of) = body.face(obs_face) {
+                for lp in of.loops() {
+                    for u in lp.uses() {
+                        stop.check().map_err(|_| InsertError::Stopped)?;
+                        budget.charge(1).map_err(InsertError::Exhausted)?;
+                        if u.edge().fins().any(|fin| fin.face == support_face)
+                            && let Some(pair) = body.edge_face_pair(u.edge().id())
                         {
-                            is_recessed_hole = true;
-                            break;
+                            let ordered = if pair[0] <= pair[1] {
+                                pair
+                            } else {
+                                [pair[1], pair[0]]
+                            };
+                            if edge_dihedral_and_convexity(body, u.edge().id(), ordered)
+                                .is_some_and(|(_, is_conv)| is_conv)
+                            {
+                                is_recessed_hole = true;
+                                break;
+                            }
+                        }
+                    }
+                    if is_recessed_hole {
+                        break;
+                    }
+                }
+            }
+            if is_recessed_hole {
+                // Body 3: check whether the ENTIRE recessed inner loop lies strictly within the
+                // blend strip's footprint reach (`< reach - res_mm`) -> `VoidWholeInsideStrip`.
+                let reach = strip_footprint_reach_mm(body, asks, ef);
+                let mut max_loop_dist = 0.0_f64;
+                let mut measured = false;
+                if let Some(sf) = body.face(support_face)
+                    && let Some(inner_lp) = sf.loops().nth(loop_idx)
+                {
+                    for u in inner_lp.uses() {
+                        stop.check().map_err(|_| InsertError::Stopped)?;
+                        budget.charge(1).map_err(InsertError::Exhausted)?;
+                        let p_v = u.edge().start().point();
+                        if let Some((_, pe)) =
+                            closest_point_on_edge_curve(body, ef.edge, p_v, budget, stop)?
+                        {
+                            measured = true;
+                            let d = (p_v - pe).length();
+                            if d > max_loop_dist {
+                                max_loop_dist = d;
+                            }
+                        }
+                        if let Some(p_m) = u.edge().middle()
+                            && let Some((_, pe)) =
+                                closest_point_on_edge_curve(body, ef.edge, p_m, budget, stop)?
+                        {
+                            measured = true;
+                            let d = (p_m - pe).length();
+                            if d > max_loop_dist {
+                                max_loop_dist = d;
+                            }
                         }
                     }
                 }
-                if is_recessed_hole {
-                    break;
+                if measured && reach > 0.0 && max_loop_dist < reach - res_mm {
+                    ObstacleFact::VoidWholeInsideStrip
+                } else {
+                    ObstacleFact::VoidPartialInStrip
+                }
+            } else {
+                ObstacleFact::Boss
+            }
+        } else {
+            ObstacleFact::Wall
+        };
+        return Ok((side, kind));
+    }
+
+    // `obs_face` touches NEITHER support face directly.
+    // Body 3: test whether `obs_face` lies strictly on the material side of BOTH supports
+    // (`h_0 < -res_mm && h_1 < -res_mm` on `BendSense::ConvexCut`) -> `SubsurfaceHollowBrokenOpen`!
+    let mut best_pair: Option<(Point3, Point3, f64)> = None;
+    if let Some(of) = body.face(obs_face) {
+        for lp in of.loops() {
+            for u in lp.uses() {
+                stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                for sample_pt in [Some(u.edge().start().point()), u.edge().middle()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some((_, pe)) =
+                        closest_point_on_edge_curve(body, ef.edge, sample_pt, budget, stop)?
+                    {
+                        let diff = sample_pt - pe;
+                        let d2 = diff.dot(diff);
+                        if best_pair.is_none_or(|(_, _, cur)| d2 < cur) {
+                            best_pair = Some((sample_pt, pe, d2));
+                        }
+                    }
                 }
             }
         }
-        if is_recessed_hole {
-            ObstacleFact::VoidPartialInStrip
-        } else {
-            ObstacleFact::Boss
-        }
-    } else {
-        ObstacleFact::Wall
-    };
+    }
 
-    Ok((side, kind))
+    if let Some((p_obs, p_edge, _)) = best_pair
+        && !ef.is_free_sheet_edge
+        && let Some(n0) = face_outward_normal_near(body, ef.faces[0], p_edge)
+        && let Some(n1) = face_outward_normal_near(body, ef.faces[1], p_edge)
+    {
+        let h0 = (p_obs - p_edge).dot(n0);
+        let h1 = (p_obs - p_edge).dot(n1);
+        let side = usize::from(h1.abs() < h0.abs());
+        if ef.is_convex && h0 < -res_mm && h1 < -res_mm {
+            return Ok((side, ObstacleFact::SubsurfaceHollowBrokenOpen));
+        }
+        return Ok((side, ObstacleFact::Wall));
+    }
+
+    Ok((0, ObstacleFact::Wall))
 }
 
-/// Merge two obstacle facts on the same foot deterministically
-/// (`Wall` > `Boss` > `VoidWholeInsideStrip` > `VoidPartialInStrip` > `Clear`).
-const fn promote_obstacle(cur: ObstacleFact, next: ObstacleFact) -> ObstacleFact {
-    match (cur, next) {
-        (ObstacleFact::Wall, _) | (_, ObstacleFact::Wall) => ObstacleFact::Wall,
-        (ObstacleFact::Boss, _) | (_, ObstacleFact::Boss) => ObstacleFact::Boss,
-        (ObstacleFact::VoidWholeInsideStrip, _) | (_, ObstacleFact::VoidWholeInsideStrip) => {
-            ObstacleFact::VoidWholeInsideStrip
-        }
-        (ObstacleFact::VoidPartialInStrip, _) | (_, ObstacleFact::VoidPartialInStrip) => {
-            ObstacleFact::VoidPartialInStrip
-        }
-        (ObstacleFact::Clear, ObstacleFact::Clear) => ObstacleFact::Clear,
+/// Footprint reach on a support face for `ef` (in mm): `r / tan(dihedral / 2)` for a circular
+/// round, or `ask.size.scale().mm()` as a direct fallback.
+fn strip_footprint_reach_mm(body: &Brep, asks: &[BlendAsk], ef: &EdgeFacts) -> f64 {
+    let Some(ask) = asks.get(ef.ask_index) else {
+        return 0.0;
+    };
+    let r = ask.size.scale().mm();
+    if ef.is_free_sheet_edge {
+        return r;
     }
+    if let Some((dihedral, _)) = edge_dihedral_and_convexity(body, ef.edge, ef.faces) {
+        let half = 0.5 * dihedral;
+        let t = scx_num::fmath::tan(half);
+        if t.is_finite() && t > 1.0e-3 {
+            return r / t;
+        }
+    }
+    r
 }
 
 /// Classify a free strip end at `vertex`, returning `(EndFact, LegacyEndRule, rising_top)`.

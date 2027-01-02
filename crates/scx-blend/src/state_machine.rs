@@ -27,9 +27,11 @@ use scx_num::budget::Budget;
 use crate::normal_form::{Normalized, normalize_on_budget};
 use crate::reader::{PartFacts, ReaderError, read_facts_on_budget};
 use crate::rules::{
-    CornerPolicy, CornerRule, EndRule, FitRule, FootDecision, ObstacleRule, RuleSetPolicy,
-    StripFootRule, decide_corner, decide_end, decide_fit, decide_foot, resolve_end_style,
+    BendSense, CornerPolicy, CornerRule, EndRule, FitRule, FootDecision, ObstacleRule,
+    RuleSetPolicy, StripFootRule, StripPairRule, decide_corner, decide_end, decide_fit,
+    decide_foot, decide_strip_pair, resolve_end_style,
 };
+use crate::tier3::PlanVerdict;
 use crate::{BlendAsk, BlendOptions, Blended, CreaseError, InsertError, blend_with};
 
 /// Per-edge rule summary recorded in [`ExecutionPlan`].
@@ -45,6 +47,8 @@ pub struct EdgeRuleSummary {
     pub caller_edges: Vec<EdgeId>,
     /// Independent per-foot rule decisions for side 0 and side 1 (`S1`–`S8`).
     pub feet: [FootDecision; 2],
+    /// Symmetric pairing rule combining both feet (`side 0` and `side 1`; invariant to face-ID swap).
+    pub pair_rule: StripPairRule,
     /// Independent per-end rule decisions for start and end (`E1`–`E3`).
     pub ends: [EndRule; 2],
 }
@@ -176,7 +180,7 @@ pub enum MixedOverlapDispatch {
 
 /// Ordered isolated execution stage identified by [`plan_execution`].
 ///
-/// Canonical precedence order (`0..=10`):
+/// Canonical precedence order (`0..=11`):
 /// 0. [`Self::F3WholePartLimit`]
 /// 1. [`Self::F3UsedUpTop`]
 /// 2. [`Self::S8KeepFeature`]
@@ -188,6 +192,7 @@ pub enum MixedOverlapDispatch {
 /// 8. [`Self::S7TightCurvature`]
 /// 9. [`Self::E3CarryOn`]
 /// 10. [`Self::S1CoreDraft`]
+/// 11. [`Self::UndecidedNoPath`]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanStage {
     /// Order 0: Whole-part ball/capsule fill or polygon taken-whole limit (`F3`, on `main`).
@@ -210,14 +215,15 @@ pub enum PlanStage {
     /// Order 5: Smooth ($G^1$) multi-sliver absorption (`S2`; dedicated builder moves over in a
     /// follow-up PR — delegates to `blend_with` whole under Option (a)).
     S2RollSmooth,
-    /// Order 6: Sharp cliff hold-line / roll-past / wall stop (`S3`/`S4`/`S5`; moves over first
-    /// in the follow-up S3/S4 PR — delegates to `blend_with` whole under Option (a)).
+    /// Order 6: Sharp cliff hold-line / roll-past / wall stop / multi-border composite
+    /// (`S3`/`S4`/`S5`; moves over first in the follow-up S3/S4 PR — delegates to `blend_with`
+    /// whole under Option (a)).
     S3S4S5CliffHoldLine {
         /// Whether every picked edge has a confirmed cliff hold-line event.
         covers_all_edges: bool,
     },
-    /// Order 7: Non-local foreign wall/boss/void obstruction (`S8`; dedicated builder moves over
-    /// in a follow-up PR — delegates to `blend_with` whole under Option (a)).
+    /// Order 7: Non-local foreign wall/boss/void/subsurface-hollow obstruction (`S8`; dedicated
+    /// builder moves over in a follow-up PR — delegates to `blend_with` whole under Option (a)).
     S8ForeignWall {
         /// Whether every picked edge has a confirmed foreign obstruction event.
         covers_all_edges: bool,
@@ -230,10 +236,13 @@ pub enum PlanStage {
     /// Order 10: Core [`crate::blend_with`] engine (`S1Plain` / `S1OpenSheet` / `F3FullRoundExact`
     /// / `E1`–`E2` / `C1`–`C2` / `S3HoldOnEdgeExistingRoute`).
     S1CoreDraft,
+    /// Order 11: Spatial refinement left one or more feet/obstacles undecided (PR #4510 Pass-2
+    /// Body 4: never silently labeled `S1CoreDraft` / `S1Plain`).
+    UndecidedNoPath,
 }
 
 impl PlanStage {
-    /// Canonical integer precedence rank (`0..=10`), useful for verifying monotonicity.
+    /// Canonical integer precedence rank (`0..=11`), useful for verifying monotonicity.
     #[must_use]
     pub const fn order(&self) -> u8 {
         match self {
@@ -248,6 +257,7 @@ impl PlanStage {
             Self::S7TightCurvature => 8,
             Self::E3CarryOn => 9,
             Self::S1CoreDraft => 10,
+            Self::UndecidedNoPath => 11,
         }
     }
 
@@ -266,7 +276,7 @@ impl PlanStage {
 }
 
 /// Option-(a) up-front execution dispatch chosen purely from [`PartFacts`] and [`ExecutionPlan`]
-/// before any builder touches the body (review #1–#3, #5–#7).
+/// before any builder touches the body (review #1–#3, #5–#7, Pass-2 Body 4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanDispatch {
     /// Refused before building with [`ExecutionPlan::refusal`].
@@ -277,6 +287,9 @@ pub enum PlanDispatch {
     /// `AsBefore` `NoEquivalent`/`Unknown` end, or stage whose dedicated builder is not yet on
     /// `main`: run [`crate::blend_with`] whole without partitioning or skipping any check.
     CoreBlendWithWhole,
+    /// Spatial refinement left one or more feet/obstacles undecided: no rule path is claimed
+    /// (PR #4510 Pass-2 Body 4; executes via [`crate::blend_with`] whole without claiming `S1Plain`).
+    UndecidedNoPath,
 }
 
 /// Complete deterministic execution plan computed purely from [`PartFacts`] and [`BlendOptions`].
@@ -292,7 +305,7 @@ pub struct ExecutionPlan {
     pub corner_rules: Vec<CornerRule>,
     /// Pre-build refusal, if any (carrying exact kind and entity IDs).
     pub refusal: Option<RuleRefusal>,
-    /// All applicable stages in strict canonical precedence order (`0..=10`).
+    /// All applicable stages in strict canonical precedence order (`0..=11`).
     pub stages: Vec<PlanStage>,
     /// Option-(a) up-front dispatch decision executed by [`execute_plan`].
     pub dispatch: PlanDispatch,
@@ -329,21 +342,23 @@ pub fn plan_execution_with_policy(
     let mut has_legacy_end_route = false;
 
     for ef in &facts.edges {
+        let bend = BendSense::from_is_convex(ef.is_convex);
         let d0 = decide_foot(
+            bend,
             ef.feet[0],
             ef.obstacles[0],
             policy.overflow,
             policy.wall_foot,
         );
         let d1 = decide_foot(
+            bend,
             ef.feet[1],
             ef.obstacles[1],
             policy.overflow,
             policy.wall_foot,
         );
-        if (d0.foot == StripFootRule::S7Refuse || d1.foot == StripFootRule::S7Refuse)
-            && refusal.is_none()
-        {
+        let pair_rule = decide_strip_pair(bend, d0.foot, d1.foot);
+        if pair_rule == StripPairRule::RefuseUnbuildable && refusal.is_none() {
             refusal = Some(RuleRefusal::TightCurvatureUnbuildable {
                 edges: vec![ef.edge],
             });
@@ -388,6 +403,7 @@ pub fn plan_execution_with_policy(
             edge: ef.edge,
             caller_edges: ef.caller_edges.clone(),
             feet: [d0, d1],
+            pair_rule,
             ends: [e0, e1],
         });
     }
@@ -427,7 +443,7 @@ pub fn plan_execution_with_policy(
         corner_rules.push(cr);
     }
 
-    // 4. Assemble all applicable stages strictly in canonical precedence order (`0..=10`).
+    // 4. Assemble all applicable stages strictly in canonical precedence order (`0..=11`).
     let mut stages: Vec<PlanStage> = Vec::new();
     if refusal.is_some() {
         return ExecutionPlan {
@@ -463,7 +479,9 @@ pub fn plan_execution_with_policy(
         ed.feet.iter().any(|fd| {
             matches!(
                 fd.obstacle,
-                ObstacleRule::S8KeepFeature | ObstacleRule::S8KeepHoleWhole
+                ObstacleRule::S8KeepFeature
+                    | ObstacleRule::S8KeepHoleWhole
+                    | ObstacleRule::S8CompositeObstacles
             )
         })
     });
@@ -512,15 +530,22 @@ pub fn plan_execution_with_policy(
 
     // Order 5: `S2RollSmooth`.
     let has_s2_smooth = edge_decisions.iter().any(|ed| {
-        ed.feet
-            .iter()
-            .any(|fd| fd.foot == StripFootRule::S2RollSmooth)
+        ed.feet.iter().any(|fd| {
+            matches!(
+                fd.foot,
+                StripFootRule::S2RollSmooth
+                    | StripFootRule::S2RollSmoothThenHoldOnEdge
+                    | StripFootRule::S2RollSmoothThenRollPast
+                    | StripFootRule::S2RollSmoothThenEndOnWall
+                    | StripFootRule::S2RollSmoothThenCutUnderWall
+            )
+        })
     });
     if has_s2_smooth && !facts.refined.smooth_slivers.is_empty() {
         stages.push(PlanStage::S2RollSmooth);
     }
 
-    // Order 6: `S3`/`S4`/`S5` sharp cliff hold-lines / roll-past / wall stops.
+    // Order 6: `S3`/`S4`/`S5` sharp cliff hold-lines / roll-past / wall stops / composite.
     let has_s3_s4_s5 = edge_decisions.iter().any(|ed| {
         ed.feet.iter().any(|fd| {
             matches!(
@@ -531,6 +556,11 @@ pub fn plan_execution_with_policy(
                     | StripFootRule::S4RollPastWarned
                     | StripFootRule::S5EndOnWall
                     | StripFootRule::S5CutUnderWall
+                    | StripFootRule::MultiBorderComposite
+                    | StripFootRule::S2RollSmoothThenHoldOnEdge
+                    | StripFootRule::S2RollSmoothThenRollPast
+                    | StripFootRule::S2RollSmoothThenEndOnWall
+                    | StripFootRule::S2RollSmoothThenCutUnderWall
             )
         })
     });
@@ -540,7 +570,7 @@ pub fn plan_execution_with_policy(
         });
     }
 
-    // Order 7: `S8ForeignWall` (walls/bosses respect `WallFoot`; holes independent, `#9`).
+    // Order 7: `S8ForeignWall` (walls/bosses respect `WallFoot`; holes & hollows independent, `#9` & Body 3).
     let has_s8_foreign = edge_decisions.iter().any(|ed| {
         ed.feet.iter().any(|fd| {
             matches!(
@@ -550,6 +580,8 @@ pub fn plan_execution_with_policy(
                     | ObstacleRule::S8CutUnderForeignWall
                     | ObstacleRule::S8KeepHoleWhole
                     | ObstacleRule::S8TrimHoleMouth
+                    | ObstacleRule::S8BreakIntoHollow
+                    | ObstacleRule::S8CompositeObstacles
             )
         })
     });
@@ -585,22 +617,33 @@ pub fn plan_execution_with_policy(
         stages.push(PlanStage::E3CarryOn);
     }
 
-    // Order 10: `S1CoreDraft` (`blend_with`).
-    stages.push(PlanStage::S1CoreDraft);
+    // Body 4: check whether ANY edge has an undecided foot/obstacle or refined verdict is
+    // `Undecided` — NEVER fall back to claiming `S1CoreDraft` / `S1Plain` when undecided!
+    let has_undecided = edge_decisions.iter().any(|ed| {
+        ed.pair_rule == StripPairRule::NoPathUndecided
+            || ed
+                .feet
+                .iter()
+                .any(|fd| fd.obstacle == ObstacleRule::NoPathUndecided)
+    }) || (!facts.gear1_clear
+        && facts.refined.verdict == PlanVerdict::Undecided);
 
-    // 5. Option (a) dispatch decision (review #1–#3, #5–#7):
-    //    Take a specialized stage ONLY when:
-    //    - no explicit `Square`/`RunOn`/`end_at` or legacy `AsBefore` `NoEquivalent`/`Unknown` end
-    //      requires `blend_with`'s end route, AND
-    //    - **exactly one** specialized stage (besides `S1CoreDraft`) applies, AND
-    //    - that single stage has a live whole-body builder covering every picked edge on `main`.
-    //    Anything else (multi-stage requests, partial coverage, or stages whose dedicated builders
-    //    have not moved over to `main` yet) goes to `blend_with` whole!
+    if has_undecided {
+        // Order 11: `UndecidedNoPath` (replaces `S1CoreDraft` so undecided never claims `S1Plain`).
+        stages.push(PlanStage::UndecidedNoPath);
+    } else {
+        // Order 10: `S1CoreDraft` (`blend_with`).
+        stages.push(PlanStage::S1CoreDraft);
+    }
+
+    // 5. Option (a) dispatch decision (review #1–#3, #5–#7, Pass-2 Body 4).
     let specialized: Vec<&PlanStage> = stages
         .iter()
-        .filter(|s| !matches!(s, PlanStage::S1CoreDraft))
+        .filter(|s| !matches!(s, PlanStage::S1CoreDraft | PlanStage::UndecidedNoPath))
         .collect();
-    let dispatch = if facts.has_explicit_end_stops || has_legacy_end_route {
+    let dispatch = if has_undecided {
+        PlanDispatch::UndecidedNoPath
+    } else if facts.has_explicit_end_stops || has_legacy_end_route {
         PlanDispatch::CoreBlendWithWhole
     } else if let [only] = specialized.as_slice()
         && only.has_live_whole_body_builder()
@@ -722,7 +765,9 @@ pub(crate) fn execute_plan(
                 cause: CreaseError::NoRound,
             })
         }
-        PlanDispatch::CoreBlendWithWhole | PlanDispatch::SingleStage(_) => {
+        PlanDispatch::CoreBlendWithWhole
+        | PlanDispatch::SingleStage(_)
+        | PlanDispatch::UndecidedNoPath => {
             let made = crate::balance::nested_blend(budget, cx, |cx| {
                 blend_with(norm.body(), norm.asks(), norm.opts(), cx)
             })?;
@@ -756,7 +801,7 @@ mod tests {
     };
     use crate::tier3::{
         CliffHoldLineEvent, CollidingRibEvent, ForeignObstructionEvent, FullRoundTouchEvent,
-        LowStepPairEvent, SmoothSliverEvent, SwallowtailEvent,
+        LowStepPairEvent, RefinedPlan, SmoothSliverEvent, SwallowtailEvent,
     };
     use crate::{CornerAt, CornerChoice, EdgeOverflow, EndAt, EndStyle, Size, WallFoot};
 
@@ -771,7 +816,10 @@ mod tests {
             is_free_sheet_edge: false,
             is_convex: true,
             feet,
+            foot_stretches: [Vec::new(), Vec::new()],
             obstacles,
+            obstacle_stretches: [Vec::new(), Vec::new()],
+            undecided_reasons: Vec::new(),
             ends: [EndFact::EndTurnGt10Deg, EndFact::EndTurnGt10Deg],
             legacy_end_rules: [LegacyEndRule::IsSquare, LegacyEndRule::IsSquare],
             end_vertices: Some([
@@ -1216,7 +1264,7 @@ mod tests {
             .vertex(corner_v)
             .unwrap()
             .edges()
-            .map(|e| e.id())
+            .map(scx_brep::Edge::id)
             .collect();
         assert_eq!(cube_edges.len(), 3);
         let (facts_cube, _) = run_cx(|cx| {
@@ -1319,7 +1367,7 @@ mod tests {
             .vertex(apex_v)
             .unwrap()
             .edges()
-            .map(|e| e.id())
+            .map(scx_brep::Edge::id)
             .collect();
         assert_eq!(apex_edges.len(), 4);
 
@@ -1843,7 +1891,7 @@ mod tests {
             .vertex(corner_v)
             .unwrap()
             .edges()
-            .map(|e| e.id())
+            .map(scx_brep::Edge::id)
             .collect();
         assert_eq!(edges.len(), 3);
         let asks = vec![
@@ -2356,7 +2404,7 @@ mod tests {
             .unwrap()
             .body
         });
-        let all_cube_edges: Vec<EdgeId> = cube.edges().map(|e| e.id()).collect();
+        let all_cube_edges: Vec<EdgeId> = cube.edges().map(scx_brep::Edge::id).collect();
         let asks_ball = [BlendAsk {
             edges: all_cube_edges,
             size: Size::Radius(Length::from_mm(5.0)),
@@ -3242,5 +3290,618 @@ mod tests {
             sc_exec.charged() > 0,
             "balance::route must note spent work in cx.scratch even on refusal"
         );
+    }
+
+    #[test]
+    fn pass2_body1_build_order_invariance_cut_then_wall_vs_wall_then_cut_square_rotated_and_spline()
+    {
+        // PR #4510 Pass-2 Body 1: 100×40×30 block; behind front 4 mm (y >= 4):
+        //   - left half (x in [0, 50]) cut down to z = 10 (sharp outer drop-off)
+        //   - right half (x in [50, 100]) wall rising up to z = 50 (rising inward wall)
+        // Front top edge (y = 0, z = 30) rounded with r = 6.
+        // MUST produce the EXACT same named path (`MultiBorderAlongLength` -> `MultiBorderComposite`,
+        // identical `pair_rule`, `stages`, `dispatch`) in BOTH build orders (`cut-then-wall` vs
+        // `wall-then-cut`), square + rotated + spline copy!
+        let turned = Frame::from_axes(
+            Point3::new(3.0, 7.0, 11.0),
+            Vec3::new(0.8, 0.6, 0.0),
+            Vec3::new(0.48, -0.64, 0.6),
+        )
+        .unwrap();
+
+        let build_body = |frame: &Frame, cut_first: bool| -> Brep {
+            let to_world = |lx: f64, ly: f64, lz: f64| -> Point3 {
+                frame.origin()
+                    + frame.x().as_vec() * lx
+                    + frame.y().as_vec() * ly
+                    + frame.z().as_vec() * lz
+            };
+            let local_frame = |lx: f64, ly: f64, lz: f64| -> Frame {
+                Frame::from_axes(to_world(lx, ly, lz), frame.x().as_vec(), frame.z().as_vec())
+                    .unwrap()
+            };
+            run_cx(|cx| {
+                let base = block(
+                    frame,
+                    [
+                        Length::from_mm(100.0),
+                        Length::from_mm(40.0),
+                        Length::from_mm(30.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                let cutter = block(
+                    &local_frame(-1.0, 4.0, 10.0),
+                    [
+                        Length::from_mm(51.0),
+                        Length::from_mm(40.0),
+                        Length::from_mm(25.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                let wall = block(
+                    &local_frame(50.0, 4.0, 30.0),
+                    [
+                        Length::from_mm(50.0),
+                        Length::from_mm(36.0),
+                        Length::from_mm(20.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                if cut_first {
+                    let cut = boolean(&base, &cutter, BooleanOp::Subtract, cx)
+                        .unwrap()
+                        .body;
+                    boolean(&cut, &wall, BooleanOp::Union, cx).unwrap().body
+                } else {
+                    let walled = boolean(&base, &wall, BooleanOp::Union, cx).unwrap().body;
+                    boolean(&walled, &cutter, BooleanOp::Subtract, cx)
+                        .unwrap()
+                        .body
+                }
+            })
+        };
+
+        let check_frame = |label: &str, frame: &Frame, spline_copy: bool| {
+            let to_world = |lx: f64, ly: f64, lz: f64| -> Point3 {
+                frame.origin()
+                    + frame.x().as_vec() * lx
+                    + frame.y().as_vec() * ly
+                    + frame.z().as_vec() * lz
+            };
+            let target_mid = to_world(50.0, 0.0, 30.0);
+
+            let plan_for = |cut_first: bool| {
+                let raw = build_body(frame, cut_first);
+                let body = if spline_copy {
+                    scx_bodyq::nurbs_twin(&raw, &[]).unwrap().body
+                } else {
+                    raw
+                };
+                let edge = body
+                    .edges()
+                    .find(|e| e.middle().is_some_and(|m| (m - target_mid).length() < 0.5))
+                    .unwrap()
+                    .id();
+                run_cx(|cx| {
+                    plan_blend_rules(
+                        &body,
+                        &[BlendAsk {
+                            edges: vec![edge],
+                            size: Size::Radius(Length::from_mm(6.0)),
+                            section: Section::Circle,
+                        }],
+                        &BlendOptions::default(),
+                        &CpuSpatialOracle,
+                        cx,
+                    )
+                    .unwrap()
+                })
+            };
+
+            let (facts_cw, plan_cw) = plan_for(true);
+            let (_facts_wc, plan_wc) = plan_for(false);
+
+            assert_eq!(
+                plan_cw.edge_decisions[0].pair_rule, plan_wc.edge_decisions[0].pair_rule,
+                "{label} (spline={spline_copy}): pair_rule must be invariant to cut-then-wall vs wall-then-cut"
+            );
+            assert_eq!(
+                plan_cw.stages, plan_wc.stages,
+                "{label} (spline={spline_copy}): stages must be invariant to build order"
+            );
+            assert_eq!(
+                plan_cw.dispatch, plan_wc.dispatch,
+                "{label} (spline={spline_copy}): dispatch must be invariant to build order"
+            );
+            // Both orders must observe BOTH borders as `MultiBorderAlongLength` -> `MultiBorderComposite`
+            // (or identical `Undecided` if spline bounds cannot resolve, never flipping between S3 and S5!).
+            if !spline_copy {
+                assert!(
+                    facts_cw.edges[0]
+                        .feet
+                        .contains(&FootFact::MultiBorderAlongLength),
+                    "{label}: expected MultiBorderAlongLength on front top edge, got {:?}",
+                    facts_cw.edges[0].feet
+                );
+                assert_eq!(
+                    plan_cw.edge_decisions[0].pair_rule,
+                    StripPairRule::OneSideEvent(StripFootRule::MultiBorderComposite),
+                    "{label}: expected OneSideEvent(MultiBorderComposite)"
+                );
+            }
+        };
+
+        check_frame("square", &Frame::WORLD, false);
+        check_frame("turned", &turned, false);
+        check_frame("square_spline", &Frame::WORLD, true);
+    }
+
+    #[test]
+    fn pass2_body2_pick_order_invariance_post_near_front_edge_never_tags_back_edge() {
+        // PR #4510 Pass-2 Body 2: 60×40×10 plate + 4×5 post 3 mm behind front edge (y in [3, 7]),
+        // front top edge (y = 0) & back top edge (y = 40) both rounded with r = 4.
+        // In BOTH pick orders ([front, back] and [back, front]):
+        //   - front edge MUST carry `ObstacleFact::Boss` -> `S8KeepFeature`
+        //   - back edge (33 mm away!) MUST stay `ObstacleFact::Clear` (NEVER gets `Boss`!).
+        fn by_edge(facts: &PartFacts, eid: EdgeId) -> &EdgeFacts {
+            facts.edges.iter().find(|e| e.edge == eid).unwrap()
+        }
+
+        let body = run_cx(|cx| {
+            let plate = block(
+                &Frame::WORLD,
+                [
+                    Length::from_mm(60.0),
+                    Length::from_mm(40.0),
+                    Length::from_mm(10.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            let post_frame =
+                Frame::from_axes(Point3::new(28.0, 3.0, 10.0), Vec3::X, Vec3::Z).unwrap();
+            let post = block(
+                &post_frame,
+                [
+                    Length::from_mm(4.0),
+                    Length::from_mm(4.0),
+                    Length::from_mm(5.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body
+        });
+
+        let front_edge = body
+            .edges()
+            .find(|e| {
+                e.middle()
+                    .is_some_and(|m| m.y.abs() < 1.0e-3 && (m.z - 10.0).abs() < 1.0e-3)
+            })
+            .unwrap()
+            .id();
+        let back_edge = body
+            .edges()
+            .find(|e| {
+                e.middle()
+                    .is_some_and(|m| (m.y - 40.0).abs() < 1.0e-3 && (m.z - 10.0).abs() < 1.0e-3)
+            })
+            .unwrap()
+            .id();
+
+        let run_order = |edges: Vec<EdgeId>| {
+            run_cx(|cx| {
+                plan_blend_rules(
+                    &body,
+                    &[BlendAsk {
+                        edges,
+                        size: Size::Radius(Length::from_mm(4.0)),
+                        section: Section::Circle,
+                    }],
+                    &BlendOptions::default(),
+                    &CpuSpatialOracle,
+                    cx,
+                )
+                .unwrap()
+            })
+        };
+
+        let (f_fb, p_fb) = run_order(vec![front_edge, back_edge]);
+        let (f_bf, p_bf) = run_order(vec![back_edge, front_edge]);
+
+        let front_fb = by_edge(&f_fb, front_edge);
+        let back_fb = by_edge(&f_fb, back_edge);
+        let front_bf = by_edge(&f_bf, front_edge);
+        let back_bf = by_edge(&f_bf, back_edge);
+
+        assert!(
+            front_fb.obstacles.contains(&ObstacleFact::Boss),
+            "[front, back]: front edge must carry Boss, got {:?}",
+            front_fb.obstacles
+        );
+        assert_eq!(
+            back_fb.obstacles,
+            [ObstacleFact::Clear, ObstacleFact::Clear],
+            "[front, back]: back edge 33 mm away must stay Clear"
+        );
+        assert!(
+            front_bf.obstacles.contains(&ObstacleFact::Boss),
+            "[back, front]: front edge must still carry Boss, got {:?}",
+            front_bf.obstacles
+        );
+        assert_eq!(
+            back_bf.obstacles,
+            [ObstacleFact::Clear, ObstacleFact::Clear],
+            "[back, front]: back edge 33 mm away must NEVER get Boss!"
+        );
+        assert_eq!(front_fb.obstacles, front_bf.obstacles);
+        assert_eq!(p_fb.stages, p_bf.stages);
+        assert_eq!(p_fb.dispatch, p_bf.dispatch);
+    }
+
+    #[test]
+    fn pass2_body3_subsurface_hollow_and_pocket_wholly_inside_strip_square_and_rotated() {
+        // PR #4510 Pass-2 Body 3 (square + rotated):
+        //   (3a) Blind shaft from bottom ending 1 mm under top beneath an r = 6 convex round:
+        //        must classify as `ObstacleFact::SubsurfaceHollowBrokenOpen` -> `S8BreakIntoHollow`
+        //        (NOT `Wall`!).
+        //   (3b) 4×2 recessed pocket wholly inside the r = 6 strip on the top face:
+        //        must classify as `ObstacleFact::VoidWholeInsideStrip` -> `S8KeepHoleWhole`
+        //        (NEVER `Boss`!).
+        let turned = Frame::from_axes(
+            Point3::new(3.0, 7.0, 11.0),
+            Vec3::new(0.8, 0.6, 0.0),
+            Vec3::new(0.48, -0.64, 0.6),
+        )
+        .unwrap();
+
+        for (label, frame) in [("square", Frame::WORLD), ("turned", turned)] {
+            let to_world = |lx: f64, ly: f64, lz: f64| -> Point3 {
+                frame.origin()
+                    + frame.x().as_vec() * lx
+                    + frame.y().as_vec() * ly
+                    + frame.z().as_vec() * lz
+            };
+            let local_frame = |lx: f64, ly: f64, lz: f64| -> Frame {
+                Frame::from_axes(to_world(lx, ly, lz), frame.x().as_vec(), frame.z().as_vec())
+                    .unwrap()
+            };
+
+            // (3a) Blind shaft ending 1 mm under top (z = 19 on a 20-tall block) at y in [1.5, 4.5].
+            let hollow_body = run_cx(|cx| {
+                let plate = block(
+                    &frame,
+                    [
+                        Length::from_mm(60.0),
+                        Length::from_mm(40.0),
+                        Length::from_mm(20.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                let shaft = cylinder(
+                    &local_frame(30.0, 3.0, -1.0),
+                    Length::from_mm(1.5),
+                    Length::from_mm(20.0),
+                    cx,
+                )
+                .unwrap()
+                .body;
+                boolean(&plate, &shaft, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            });
+            let front_mid_h = to_world(30.0, 0.0, 20.0);
+            let front_edge_h = hollow_body
+                .edges()
+                .find(|e| e.middle().is_some_and(|m| (m - front_mid_h).length() < 0.2))
+                .unwrap()
+                .id();
+            let (facts_h, plan_h) = run_cx(|cx| {
+                plan_blend_rules(
+                    &hollow_body,
+                    &[BlendAsk {
+                        edges: vec![front_edge_h],
+                        size: Size::Radius(Length::from_mm(6.0)),
+                        section: Section::Circle,
+                    }],
+                    &BlendOptions::default(),
+                    &CpuSpatialOracle,
+                    cx,
+                )
+                .unwrap()
+            });
+            assert!(
+                facts_h.edges[0]
+                    .obstacles
+                    .contains(&ObstacleFact::SubsurfaceHollowBrokenOpen),
+                "{label} (3a): blind shaft 1 mm under top must classify as SubsurfaceHollowBrokenOpen, got {:?}",
+                facts_h.edges[0].obstacles
+            );
+            assert!(
+                plan_h.edge_decisions[0]
+                    .feet
+                    .iter()
+                    .any(|fd| fd.obstacle == ObstacleRule::S8BreakIntoHollow),
+                "{label} (3a): expected S8BreakIntoHollow rule, got {:?}",
+                plan_h.edge_decisions[0].feet
+            );
+
+            // (3b) 4×2 recessed pocket wholly inside the r = 6 strip on the top face (y in [1.5, 3.5], depth 2).
+            let pocket_body = run_cx(|cx| {
+                let plate = block(
+                    &frame,
+                    [
+                        Length::from_mm(60.0),
+                        Length::from_mm(40.0),
+                        Length::from_mm(20.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                let pocket = block(
+                    &local_frame(28.0, 1.5, 18.0),
+                    [
+                        Length::from_mm(4.0),
+                        Length::from_mm(2.0),
+                        Length::from_mm(3.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                boolean(&plate, &pocket, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            });
+            let front_edge_p = pocket_body
+                .edges()
+                .find(|e| e.middle().is_some_and(|m| (m - front_mid_h).length() < 0.2))
+                .unwrap()
+                .id();
+            let (facts_p, plan_p) = run_cx(|cx| {
+                plan_blend_rules(
+                    &pocket_body,
+                    &[BlendAsk {
+                        edges: vec![front_edge_p],
+                        size: Size::Radius(Length::from_mm(6.0)),
+                        section: Section::Circle,
+                    }],
+                    &BlendOptions::default(),
+                    &CpuSpatialOracle,
+                    cx,
+                )
+                .unwrap()
+            });
+            assert!(
+                facts_p.edges[0]
+                    .obstacles
+                    .contains(&ObstacleFact::VoidWholeInsideStrip),
+                "{label} (3b): 4×2 pocket wholly inside r=6 strip must classify as VoidWholeInsideStrip (NEVER Boss!), got {:?}",
+                facts_p.edges[0].obstacles
+            );
+            assert!(
+                !facts_p.edges[0].obstacles.contains(&ObstacleFact::Boss),
+                "{label} (3b): recessed pocket must NEVER classify as Boss!"
+            );
+            assert!(
+                plan_p.edge_decisions[0]
+                    .feet
+                    .iter()
+                    .any(|fd| fd.obstacle == ObstacleRule::S8KeepHoleWhole),
+                "{label} (3b): expected S8KeepHoleWhole rule, got {:?}",
+                plan_p.edge_decisions[0].feet
+            );
+        }
+    }
+
+    #[test]
+    fn pass2_body4_undecided_never_claims_s1_plain_zero_body_and_rounded_corner_plate() {
+        // 1. Zero-body invariant: ANY `FootFact::Undecided`, `ObstacleFact::Undecided`, or
+        //    `PlanVerdict::Undecided` MUST surface `PlanStage::UndecidedNoPath` and
+        //    `PlanDispatch::UndecidedNoPath` — NEVER `S1Plain` or `S1CoreDraft`!
+        let facts_foot_u = PartFacts {
+            edges: vec![mk_edge(
+                1,
+                [FootFact::Undecided, FootFact::OnOwnFace],
+                [ObstacleFact::Clear, ObstacleFact::Clear],
+            )],
+            fits: vec![NetworkFitFact {
+                fact: FitFact::BandsApart,
+                edges: vec![EdgeId::from_raw(1)],
+                face: None,
+            }],
+            gear1_clear: false,
+            refined: RefinedPlan {
+                verdict: PlanVerdict::Undecided,
+                ..RefinedPlan::default()
+            },
+            ..PartFacts::default()
+        };
+        let plan_fu = plan_execution(&facts_foot_u, &BlendOptions::default());
+        assert_eq!(plan_fu.dispatch, PlanDispatch::UndecidedNoPath);
+        assert_eq!(plan_fu.stages, vec![PlanStage::UndecidedNoPath]);
+        assert_eq!(
+            plan_fu.edge_decisions[0].pair_rule,
+            StripPairRule::NoPathUndecided
+        );
+
+        let facts_obs_u = PartFacts {
+            edges: vec![mk_edge(
+                2,
+                [FootFact::OnOwnFace, FootFact::OnOwnFace],
+                [ObstacleFact::Undecided, ObstacleFact::Clear],
+            )],
+            fits: vec![NetworkFitFact {
+                fact: FitFact::BandsApart,
+                edges: vec![EdgeId::from_raw(2)],
+                face: None,
+            }],
+            gear1_clear: false,
+            refined: RefinedPlan {
+                verdict: PlanVerdict::Undecided,
+                ..RefinedPlan::default()
+            },
+            ..PartFacts::default()
+        };
+        let plan_ou = plan_execution(&facts_obs_u, &BlendOptions::default());
+        assert_eq!(plan_ou.dispatch, PlanDispatch::UndecidedNoPath);
+        assert_eq!(plan_ou.stages, vec![PlanStage::UndecidedNoPath]);
+        assert_eq!(
+            plan_ou.edge_decisions[0].feet[0].obstacle,
+            ObstacleRule::NoPathUndecided
+        );
+
+        // 2. 3D Body 4: R = 10 rounded-corner plate (60×40×10) with r = 3 on one straight top edge,
+        //    tested in square & rotated frames: whenever `refined.verdict == PlanVerdict::Undecided`,
+        //    MUST NEVER claim `S1Plain` / `S1CoreDraft` (must report `UndecidedNoPath`); and if
+        //    decided, both square & rotated frames must agree on the named path!
+        let turned = Frame::from_axes(
+            Point3::new(3.0, 7.0, 11.0),
+            Vec3::new(0.8, 0.6, 0.0),
+            Vec3::new(0.48, -0.64, 0.6),
+        )
+        .unwrap();
+        let mut frame_results = Vec::new();
+        for (label, frame) in [("square", Frame::WORLD), ("turned", turned)] {
+            let to_world = |lx: f64, ly: f64, lz: f64| -> Point3 {
+                frame.origin()
+                    + frame.x().as_vec() * lx
+                    + frame.y().as_vec() * ly
+                    + frame.z().as_vec() * lz
+            };
+            let plate = run_cx(|cx| {
+                let b = block(
+                    &frame,
+                    [
+                        Length::from_mm(60.0),
+                        Length::from_mm(40.0),
+                        Length::from_mm(10.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                // Round all 4 vertical corner edges with R = 10.
+                let verts: Vec<EdgeId> = b
+                    .edges()
+                    .filter(|e| {
+                        let p0 = e.start().point();
+                        let p1 = e.end().point();
+                        let d = (p1 - p0)
+                            .normalized()
+                            .map_or(Vec3::Z, scx_num::vector3d::UnitVec3::as_vec);
+                        d.dot(frame.z().as_vec()).abs() > 0.99
+                    })
+                    .map(scx_brep::Edge::id)
+                    .collect();
+                assert_eq!(verts.len(), 4);
+                blend_with(
+                    &b,
+                    &[BlendAsk {
+                        edges: verts,
+                        size: Size::Radius(Length::from_mm(10.0)),
+                        section: Section::Circle,
+                    }],
+                    &BlendOptions::default(),
+                    cx,
+                )
+                .unwrap()
+                .done
+                .body
+            });
+            let straight_mid = to_world(30.0, 0.0, 10.0);
+            let straight_edge = plate
+                .edges()
+                .find(|e| {
+                    e.middle()
+                        .is_some_and(|m| (m - straight_mid).length() < 0.2)
+                })
+                .unwrap()
+                .id();
+            let (facts, plan) = run_cx(|cx| {
+                plan_blend_rules(
+                    &plate,
+                    &[BlendAsk {
+                        edges: vec![straight_edge],
+                        size: Size::Radius(Length::from_mm(3.0)),
+                        section: Section::Circle,
+                    }],
+                    &BlendOptions::default(),
+                    &CpuSpatialOracle,
+                    cx,
+                )
+                .unwrap()
+            });
+            if !facts.gear1_clear && facts.refined.verdict == PlanVerdict::Undecided {
+                assert_eq!(
+                    plan.dispatch,
+                    PlanDispatch::UndecidedNoPath,
+                    "{label}: Undecided verdict must dispatch as UndecidedNoPath, never CoreBlendWithWhole"
+                );
+                assert!(
+                    !plan.stages.contains(&PlanStage::S1CoreDraft),
+                    "{label}: Undecided verdict must NEVER claim S1CoreDraft"
+                );
+                assert!(
+                    !facts.edges[0].undecided_reasons.is_empty(),
+                    "{label}: Undecided verdict must record exact undecided_reasons"
+                );
+            }
+            frame_results.push((plan.edge_decisions[0].pair_rule, plan.stages, plan.dispatch));
+        }
+        assert_eq!(
+            frame_results[0], frame_results[1],
+            "Body 4 rounded-corner plate must classify identically in square vs. turned frames"
+        );
+    }
+
+    #[test]
+    fn pass2_multiple_obstacles_under_one_foot_are_preserved_not_dropped() {
+        // Zero-body check: `ObstacleFact::MultipleObstacles` maps to `S8CompositeObstacles`
+        // under both `WallFoot::Stop` and `WallFoot::CutUnder` and both `BendSense` variants.
+        let facts = PartFacts {
+            edges: vec![mk_edge(
+                1,
+                [FootFact::OnOwnFace, FootFact::OnOwnFace],
+                [ObstacleFact::MultipleObstacles, ObstacleFact::Clear],
+            )],
+            fits: vec![NetworkFitFact {
+                fact: FitFact::BandsApart,
+                edges: vec![EdgeId::from_raw(1)],
+                face: None,
+            }],
+            refined: RefinedPlan {
+                verdict: PlanVerdict::EventsFound,
+                foreign_obstructions: vec![ForeignObstructionEvent {
+                    blend_edge: EdgeId::from_raw(1),
+                    obstacle_face: FaceId::from_raw(99),
+                    clearance: 1.0,
+                }],
+                ..RefinedPlan::default()
+            },
+            all_edges_have_foreign: true,
+            ..PartFacts::default()
+        };
+        let plan = plan_execution(&facts, &BlendOptions::default());
+        assert_eq!(
+            plan.edge_decisions[0].feet[0].obstacle,
+            ObstacleRule::S8CompositeObstacles
+        );
+        assert!(plan.stages.contains(&PlanStage::S8ForeignWall {
+            covers_all_edges: true
+        }));
     }
 }

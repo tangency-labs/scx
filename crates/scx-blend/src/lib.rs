@@ -394,16 +394,20 @@ pub use query::{
     SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains,
     wedge_faces_along,
 };
-pub use reader::{CornerNodeFact, EdgeFacts, NetworkFitFact, PartFacts, ReaderError};
+pub use reader::{
+    CornerNodeFact, EdgeFacts, EdgeUndecidedCause, FootStretchFact, NetworkFitFact, PartFacts,
+    ReaderError,
+};
 pub use region_writer::RegionError;
 pub use rim_cone::{EndChamfered, RimConeError, ThreadEnd, chamfer_end_by_cone};
 pub use rim_corner::RimCorner;
 pub use room::{Breaker, BreaksThrough};
 pub use rules::{
-    CornerFact, CornerPolicy, CornerRule, EndFact, EndRule, FitFact, FitRule, FootDecision,
-    FootFact, LegacyEndRule, MixedOverlapPolicy, ObstacleFact, ObstacleRule, OverflowPolicy,
-    ResolvedEndStyle, RuleSetPolicy, StripFootRule, UnreadFact as RuleUnreadFact, WallFootPolicy,
-    decide_corner, decide_end, decide_fit, decide_foot, resolve_end_style,
+    BendSense, CornerFact, CornerPolicy, CornerRule, EndFact, EndRule, FitFact, FitRule,
+    FootDecision, FootFact, LegacyEndRule, MixedOverlapPolicy, ObstacleFact, ObstacleRule,
+    OverflowPolicy, ResolvedEndStyle, RuleSetPolicy, StripFootRule, StripPairRule,
+    UnreadFact as RuleUnreadFact, WallFootPolicy, decide_corner, decide_end, decide_fit,
+    decide_foot, decide_strip_pair, resolve_end_style,
 };
 pub use setback::{
     CurvedFace, HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof,
