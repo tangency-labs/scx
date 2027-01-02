@@ -16,6 +16,7 @@ circles about one axis with those radii at those heights.
 | 2026-12-31 | Where do stations go when a rail winds around a pipe at a mitre? | Take equal shares of the chord and the mitre slope for a new loft. | [`LoftRules::mitre_chords`](#a-winding-rail-at-a-mitre) |
 | 2026-12-31 | How is a free loft through three or more curved sections spaced, and how do its ends leave? | As in solidcore, both, for a new loft. A saved one keeps the way it was made. | [`LoftRules::curve_spacing`, `LoftRules::cubic_ends`](#spacing-and-ends) |
 | 2027-01-01 | And one whose ends leave at an angle, with a strength, square or drafted? | The same spacing, for a new loft. A saved one, by 0.11.0 too, keeps the way it was made. | [`LoftRules::curve_spacing_at_ends`](#ends-with-a-condition) |
+| 2027-01-01 | What does an end's angle, or its strength, start from? | From the loft you see without it, in a new loft. A saved one keeps the way it was made. | [`LoftRules::leave_from_free`](#what-an-angle-starts-from) |
 | 2026-12-31 | Does it change a loft how a section is drawn: where a circle is cut, or whether a side is one line or two? | No, in a new loft: it is made through the curves drawn whole. Where a whole circle starts can still count, [off one axis](#spacing-and-ends). A saved one keeps the way it was made. | [`LoftRules::whole_curves`](#sections-drawn-in-parts) |
 | 2026-12-31 | Two rails or more run on the walls that the loft has without them, but far round it or at their own pace. What do they do to it? | Nothing, in a new loft. A saved one keeps the way it was made. | [`LoftRules::own_walls`](#rails-on-the-lofts-own-walls) |
 | 2026-12-28 | One rail beside sections that lean to each other: where does the middle run? | It bends along with the sections, in every loft, with no option. | [One rail in a bend](#one-rail-in-a-bend) |
@@ -184,6 +185,30 @@ A saved loft keeps the way it was made. Circles 20, 10, 20 at 0, 5, 40, the midd
 square of order 2, were 28,286.149 in 0.11.0 and are so again by its stored rules; new, the wall crosses itself
 and is refused.
 
+**Square and drafted ends of order 1.** Where such a wall, spaced by its curves, runs through itself or back through
+an end section, no solid has it, and it is made again as a wall between free ends is: cubics from section to section at
+the planes' heights, the ends held as asked. Solidcore refuses these. The new wall is taken only where it is proved to
+rise from the first section to the last, as one between free ends always does; otherwise the loft is refused for what
+the first wall was. A held end that goes more than some three to four times as far as the gap to the next section runs
+past that section and back, and a body that overshoots so isn't what was asked for. In mm³, by hand:
+
+| Circles | Ends | Made again |
+|---|---|---|
+| 20, 6, 18 at 0, 144, 160 | first one square | 93,110.904 |
+| 10, 14, 20 at 0, 36, 40 | both square | 18,443.602 |
+| 20, 12, 20 at 0, 10, 40 | first one square, weight 2.5 | 32,009.181 |
+| 20, 6, 18 at 0, 1, 10 | first one square | refused, `BackThroughEnd` |
+| 20, 6, 18 at 0, 4, 40 | first one square | refused, `BackThroughEnd` (made again it would run back by 0.15) |
+
+Whether a wall runs through itself is read from the answer of the proofs that look for it, those that refused the loft
+before. So the volume jumps where a wall is first found to. A square end of order 2 or 3 is not made again. An end at
+an angle or with a strength [turns the free wall](#what-an-angle-starts-from), made again or not.
+
+Walls alone (`loft_uncapped`) have no end faces, so a wall that comes back through an end circle's plane may cross
+nothing, and keeps its own shape, as it was built before. For circles 20, 12, 20 at 0, 10, 40 with the first end square,
+weight 2.5, the walls alone dip 0.33 below the first circle and have 5,263.407 mm²; the solid's wall has 4,520.505 mm².
+Where the walls themselves cross, both are made again and are the same.
+
 Circles 20, 10, 20 at 0, 5, 40, in mm³. By hand, apart from any kernel, the new column is the same to every digit shown:
 
 | First end | By control points | By the curves |
@@ -197,6 +222,41 @@ held at the control points, has 5,513.317887 and 5,513.323552, and solidcore sav
 **Known when it was decided**, and no reason to ask again by itself: some lofts that were built are refused now.
 Circles 12, 10, 3 at 0, 0.3, 30 with 10 degrees at the first end gave 496.728 drawn whole and 313.731 in thirds, and
 by the curves the wall runs through its own axis. Fewer that were refused are built now.
+
+### What an angle starts from
+
+**The question.** An angle turns the direction in which the loft leaves its end section, a strength scales how fast. But
+the free loft isn't always the plain skin: where that would dip behind an end section its end leaves toward the
+neighbour instead, and a wall that still runs through itself is made again by the planes' heights. Do the angle and
+the strength start from the loft you see without them, or from the skin before any of that?
+
+**2027-01-01, in force.** From the loft you see, in a new loft, whichever way that one was made:
+`LoftRules::leave_from_free`. Solidcore starts from the skin nobody sees, and so do lofts saved without the rule. There
+the arrow shown at the end and the body disagree, and an angle of almost 0 jumps to another loft. Circles 20, 36, 37 at
+0, 5, 10, in mm³, the new column by hand too:
+
+| First end | From the plain skin | From the loft you see |
+|---|---|---|
+| free | 36,242.382 | 36,242.382 |
+| 10 degrees | refused | 36,889.395 |
+| -10 degrees | 40,495.152, dips 0.98 below the first circle | 35,608.952 |
+| strength 1.2 | 39,916.159 | 36,167.010 |
+
+- A loft saved before the rule existed keeps its original reference for angle and strength. It is made again by
+  `as_saved()` with each stored rule asked for by itself. A missing `leave_from_free` stays off, even where
+  `curve_spacing_at_ends` is on. A new loft starts with the free wall as built and stores that choice.
+- No angle and a strength of 1 at both ends are the free loft itself.
+- A free wall made again by the heights is turned in the pieces beside the end sections, and the others stay as they are.
+  It is taken only where it is proved to rise from the first section to the last still, as with square ends. Circles 10,
+  14, 20 at 0, 152, 160 have 97,026.619 with 10 degrees at the first end, and were refused before.
+- A loft that is refused with free ends is refused for the same reason with an angle.
+- What can't be had is refused by name: an angle that turns the wall down behind its section
+  (circles 5, 20, 8 at 0, 0.5, 10 with 10 degrees), or one after which a wall made again isn't proved to rise from
+  section to section still. By hand, with -10 degrees at the first of circles 20, 36, 37 at 0, 0.5, 10 that wall goes up
+  to 0.77, 0.27 past the second circle, and comes down to 0.47 before it rises again. It overhangs there and doesn't
+  cross itself, so the refusal (`LeaveFolds`) says that the rise isn't proved, not that the loft would run through itself.
+- Where moving a section makes the free loft jump, one with an angle jumps with it.
+- Surface lofts don't change: their free wall is never made again.
 
 ## Sections drawn in parts
 

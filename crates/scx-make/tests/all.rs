@@ -100,6 +100,7 @@ mod loft_hinge_bulge;
 mod loft_holes;
 mod loft_hull;
 mod loft_leave;
+mod loft_leave_from_free;
 mod loft_matched_sections;
 mod loft_mesh_volume;
 mod loft_mirror_joins;

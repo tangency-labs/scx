@@ -21,6 +21,9 @@
 //!   control points are not enough under uneven weights: how far the slices are from level is
 //!   bounded ([`thickness`]). A neck of one
 //!   point keeps its sign.
+//! - **Rises.** Where every control point of a piece across the sections is above all those of the row
+//!   before it, positive weights or none, each line across rises all the way ([`rises`]). That says
+//!   nothing of a slice's own shape.
 //! - **Apart.** Where one coordinate is a height that every slice has whole, and it rises from the
 //!   first slice to the last, no two share a point, and one whose points turn one way, once, about a
 //!   point inside it does not cross itself ([`apart`]). Then the wall is embedded. The height is read
@@ -42,14 +45,16 @@ use scx_num::interval::Ivl;
 use scx_num::predicates::orient2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::bezier::{bezier_spans, split};
+use scx_nurbs::bezier::{bezier_spans, bezier_spans_paid, split};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{About, Net, NurbsSurface, ParamAxis};
 
+use super::LoftError;
 use super::crossing::{cross, dot, length, less, line, parts};
 use super::grid::mean;
 use super::lies_back::CapPlane;
 use super::slab::around;
+use super::stack::{A_POINT, Meter};
 use super::touches::{Meets, meets, turns};
 
 /// How many parts of each span across the sections the slices are looked at in.
@@ -491,6 +496,111 @@ pub(super) fn apart(s: &NurbsSurface<3>, n: Vec3) -> bool {
     embedded(s, n).unwrap_or(false)
 }
 
+/// Whether every line of `s` across its sections is proved to rise along `n` all the way, each slice
+/// wholly in order. Level sections or not, weights of one profile or not: at one place along the
+/// sections the height across them is that of a rational Bezier piece. Its weights are mixes of the
+/// lines' positive ones and its `j`th height is a mean of theirs, so where every line's `j + 1`th is above
+/// every line's `j`th, the heights rise and so does the piece. Pieces not in order so are halved.
+/// `false` is no proof that one falls: a height that stands still at one place is not proved to rise.
+///
+/// Its pieces are halved in `(w h, w)`, where a sum rounds by a part of itself only above the least
+/// normal number. So weights that are not [`wide_enough`] prove nothing.
+///
+/// # Errors
+///
+/// What `meter` answers, before the work it is asked for.
+pub(super) fn rises(
+    s: &NurbsSurface<3>,
+    n: Vec3,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LoftError> {
+    let points = s.points().points();
+    meter.step(A_POINT * points.len())?;
+    let way = n.to_array();
+    let height = |p: [f64; 3]| -> f64 { p.iter().zip(way).map(|(x, n)| x * n).sum() };
+    let reach = points.iter().flatten().fold(0.0_f64, |r, x| r.max(x.abs()));
+    let weights = s.weights().map_or(&[1.0][..], Net::points);
+    meter.step(weights.len())?;
+    if !wide_enough(weights, reach) {
+        return Ok(false);
+    }
+    let Some(lines) = lines(s) else {
+        return Ok(false);
+    };
+    // Each line's spans, `[w h, w]` at a control point.
+    let mut nets: Vec<Vec<Vec<[f64; 2]>>> = Vec::with_capacity(lines.len());
+    for line in &lines {
+        let Some(spans) = bezier_spans_paid(line, &mut |n| meter.step(n))? else {
+            return Ok(false);
+        };
+        let of = |span: Vec<([f64; 3], f64)>| span.into_iter().map(|(p, w)| [height(p), w]);
+        nets.push(spans.into_iter().map(|span| of(span).collect()).collect());
+    }
+    let spans = nets.first().map_or(0, Vec::len);
+    for k in 0..spans {
+        let part: Option<Vec<_>> = nets.iter().map(|c| c.get(k).cloned()).collect();
+        let Some(part) = part else {
+            return Ok(false);
+        };
+        if !in_order(&part, ROUNDING * reach, HALVED, meter)? {
+            return Ok(false);
+        }
+    }
+    Ok(spans > 0)
+}
+
+/// Whether means of `weights`, and of their products with coordinates up to `reach`, round by less than
+/// [`rises`] leaves room for: nothing overflows, and the least weight times that room is a normal number,
+/// so what underflow loses in a step, half the least subnormal number at most, is less than a part in
+/// 2^53 of it. A mean of weights is no less than the least of them, so this holds for every half too.
+fn wide_enough(weights: &[f64], reach: f64) -> bool {
+    let of = |(a, b): (f64, f64), &w: &f64| (a.min(w), b.max(w));
+    let (least, most) = weights.iter().fold((f64::INFINITY, 0.0), of);
+    let room = (ROUNDING * reach).min(1.0);
+    // (a height is a sum of three products)
+    least * room >= f64::MIN_POSITIVE && most * reach.max(1.0) <= f64::MAX / 8.0
+}
+
+/// [`rises`] for one piece of each line, `[w h, w]` at a control point, more than `slack` a step.
+fn in_order(
+    part: &[Vec<[f64; 2]>],
+    slack: f64,
+    halvings: usize,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LoftError> {
+    let across = part.first().map_or(0, Vec::len);
+    meter.step(A_POINT * across * part.len())?;
+    // The least and the greatest height of every line's `j`th control point.
+    let mut rows = vec![[f64::INFINITY, f64::NEG_INFINITY]; across];
+    for line in part {
+        for (row, [h, w]) in rows.iter_mut().zip(line) {
+            let h = h / w;
+            // (`min` and `max` would pass over a NaN)
+            if !h.is_finite() {
+                return Ok(false);
+            }
+            *row = [row[0].min(h), row[1].max(h)];
+        }
+    }
+    let mut steps = rows.iter().zip(rows.iter().skip(1));
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return Ok(false);
+    };
+    if steps.all(|(a, b)| b[0] - a[1] > slack) {
+        return Ok(true);
+    }
+    // Halved, a piece keeps its first row and its last: these are in order, or no part will be.
+    let left = halvings.checked_sub(1);
+    let Some(left) = left.filter(|_| last[0] - first[1] > slack) else {
+        return Ok(false);
+    };
+    let halves: Option<Vec<_>> = part.iter().map(|c| split(c, 0.5).ok()).collect();
+    let Some((a, b)) = halves.map(|h| h.into_iter().unzip::<_, _, Vec<_>, Vec<_>>()) else {
+        return Ok(false);
+    };
+    Ok(in_order(&a, slack, left, meter)? && in_order(&b, slack, left, meter)?)
+}
+
 /// A polynomial across the sections, by its Bernstein coefficients.
 type Across = Vec<[f64; 3]>;
 
@@ -729,6 +839,7 @@ impl Part {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
+    use scx_num::budget::{Budget, Stop};
     use scx_nurbs::KnotVector;
 
     use super::*;
@@ -1018,6 +1129,107 @@ mod tests {
             Some(Net::new(5, 3, weights).unwrap()),
         )
         .unwrap()
+    }
+
+    /// One cubic of height 0 to 1 over the square, starting at `a` and ending at `b` times its mean
+    /// rate. With `b` 1 it rises for `a` under 4, stands still once at 4 and comes back above.
+    fn cubic(a: f64, b: f64, weight: impl Fn(usize, usize) -> f64) -> NurbsSurface<3> {
+        let heights = [0.0, a / 3.0, 1.0 - b / 3.0, 1.0];
+        let closed = SQUARE.iter().chain(SQUARE.first());
+        let points = closed
+            .flat_map(|&[x, y]| heights.map(|h| [x, y, 5.0 + h]))
+            .collect();
+        let weights = (0..5)
+            .flat_map(|i| [0, 1, 2, 3].map(|j| weight(i, j)))
+            .collect();
+        NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
+            KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap(),
+            Net::new(5, 4, points).unwrap(),
+            Some(Net::new(5, 4, weights).unwrap()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_wall_rises_where_its_height_never_stands_still() {
+        let (mut budget, clear) = (Budget::unlimited(), Stop::new());
+        let mut up =
+            |s: &NurbsSurface<3>, n| rises(s, n, &mut Meter::new(&mut budget, &clear)).unwrap();
+        for (a, b, expected) in [
+            (1.0, 1.0, true),
+            (3.4882, 1.0, true),
+            (3.9, 1.0, true),
+            (1.0, 3.9, true),
+            (4.0, 1.0, false),
+            (1.0, 4.0, false),
+            (4.1, 1.0, false),
+            (12.0, 1.0, false),
+            (-0.1, 1.0, false),
+        ] {
+            let wall = cubic(a, b, |_, _| 1.0);
+            assert_eq!(up(&wall, UP), expected, "{a} {b}");
+            assert!(!up(&wall, UP * -1.0), "{a} {b}");
+        }
+        // one line of other weights than the rest
+        let heavy = |i: usize, j: usize| if (i, j) == (2, 1) { 2.0 } else { 1.0 };
+        assert!(up(&cubic(1.0, 1.0, heavy), UP));
+        assert!(!up(
+            &cubic(3.9, 1.0, |_, j| if j == 1 { 2.0 } else { 1.0 }),
+            UP
+        ));
+    }
+
+    /// Weights of 7 and 8 times the least number there is: every line falls by 0.002 between 0.64 and
+    /// 0.65, and halves that round by a seventh of a weight hid it.
+    #[test]
+    fn weights_too_small_to_halve_prove_no_rise() {
+        let (mut budget, clear) = (Budget::unlimited(), Stop::new());
+        let mut up =
+            |s: &NurbsSurface<3>| rises(s, UP, &mut Meter::new(&mut budget, &clear)).unwrap();
+        for unit in [f64::from_bits(1), 1e-300, 1e-100, 1.0, 1e100] {
+            let weight = |_: usize, j: usize| if j < 2 { 7.0 * unit } else { 8.0 * unit };
+            assert!(!up(&cubic(4.5, 1.0, weight)), "{unit:e}");
+            // one that does rise is proved wherever its halves are right
+            assert_eq!(up(&cubic(3.5, 1.0, weight)), unit > 1e-200, "{unit:e}");
+        }
+    }
+
+    #[test]
+    fn weights_are_wide_enough_down_to_a_normal_product_with_the_rounding() {
+        let least = f64::MIN_POSITIVE / (ROUNDING * 10.0);
+        assert!(wide_enough(&[1.0, least * 1.001], 10.0));
+        assert!(!wide_enough(&[1.0, least * 0.999], 10.0));
+        // far out the weight itself must be normal
+        assert!(wide_enough(&[f64::MIN_POSITIVE], 1e20));
+        assert!(!wide_enough(&[f64::MIN_POSITIVE / 2.0], 1e20));
+        assert!(!wide_enough(&[1.0, f64::MAX / 10.0], 10.0));
+        assert!(!wide_enough(&[1.0], 0.0));
+        assert!(!wide_enough(&[1.0], f64::INFINITY));
+    }
+
+    #[test]
+    fn the_proof_that_a_wall_rises_is_paid_for() {
+        let wall = cubic(3.9, 1.0, |_, _| 1.0);
+        let paid = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let mut meter = Meter::new(&mut budget, stop);
+            let got = rises(&wall, UP, &mut meter).and_then(|r| meter.settle().map(|()| r));
+            (got, budget.used())
+        };
+        let (got, whole) = paid(u64::MAX, &Stop::new());
+        assert!(matches!(got, Ok(true)), "{got:?}");
+        assert!(matches!(paid(whole, &Stop::new()).0, Ok(true)));
+        for limit in 0..whole {
+            let (short, _) = paid(limit, &Stop::new());
+            assert!(matches!(short, Err(LoftError::Exhausted(_))), "{limit}");
+        }
+        let set = Stop::new();
+        set.set();
+        assert!(matches!(
+            paid(u64::MAX, &set),
+            (Err(LoftError::Stopped(_)), 0)
+        ));
     }
 
     /// A slice within the zone of a line but wider across it than the zone is no pinch.

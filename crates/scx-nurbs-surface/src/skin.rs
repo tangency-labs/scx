@@ -1180,14 +1180,41 @@ fn invert(
     Some(inv)
 }
 
+/// `surface` as the skin through `sections` at `params`, however it was made: with the bound of how
+/// far it is from them there, and no promise of how small that is.
+///
+/// The two are compared control point by control point. So the surface must be written along `u` on the
+/// sections' own knots, and only weights alike give a small bound: a surface or sections without weights
+/// count as of weight one, and weights with another common factor give a large bound, or none.
+///
+/// # Errors
+///
+/// [`SkinError::Defect`] where the surface's knots along `u` are not the sections' (the degree and every
+/// knot), or there are not as many parameters as sections; [`SkinError::Through`] and
+/// [`SkinError::WeightsLost`] when the bound cannot be formed.
+pub fn measured<const D: usize>(
+    surface: NurbsSurface<D>,
+    sections: &CompatibleCurves<D>,
+    params: &[f64],
+) -> Result<Skinned<D>> {
+    if params.len() != sections.count() {
+        return Err(defect("a skin is measured at one parameter per section"));
+    }
+    let through = through(&surface, sections, params)?;
+    Ok(Skinned { surface, through })
+}
+
 /// A certified bound of `|S(u, v_k) - C_k(u)|` over the rows `C_k` of `rows` at `v` (module
-/// docs): FT1's interpolation bound per control column, divided through the weights for a
-/// rational surface.
+/// docs): FT1's interpolation bound per control column, divided through the weights where either has
+/// any. Columns bound the surface only on the basis of the rows, so another one is a defect.
 fn through<const D: usize>(
     s: &NurbsSurface<D>,
     rows: &CompatibleCurves<D>,
     v: &[f64],
 ) -> Result<f64> {
+    if s.knot_vector(ParamAxis::U) != rows.knot_vector() {
+        return Err(defect("a skin is not on the knots of its sections"));
+    }
     let kv = s.knot_vector(ParamAxis::V);
     let n = rows.knot_vector().point_count();
     let bound = SkinError::Through;
@@ -1202,8 +1229,29 @@ fn through<const D: usize>(
         }
         Ok(most)
     };
+    // The bound below from its parts. Each part is divided by itself, since a product of two small
+    // numbers can vanish where its quotient by a third doesn't; a quotient that vanishes still is less
+    // than the least number, added back.
+    let of = |d_a: f64, d_w: f64, lo: f64| -> Result<f64> {
+        let overflows = SkinError::Through(DeviationError::BoundOverflows);
+        let mut reach = 0.0_f64;
+        for p in rows.points() {
+            reach = reach.max(deviation::norm_up(p).ok_or(overflows)?);
+        }
+        let out = (d_a / lo + reach * (d_w / lo)) * (1.0 + gamma(6)) + 4.0 * f64::from_bits(1);
+        if out.is_finite() {
+            Ok(out)
+        } else {
+            Err(overflows)
+        }
+    };
     let (Some(swp), Some(sw)) = (s.weighted_points(), s.weights()) else {
-        return columns(s.points(), rows.points());
+        let (Some(wp), Some(w)) = (rows.weighted_points(), rows.weights()) else {
+            return columns(s.points(), rows.points());
+        };
+        // The bound below with W' = 1 everywhere.
+        let d_w = w.iter().fold(0.0_f64, |m, x| m.max((1.0 - x).abs())) * (1.0 + gamma(1));
+        return of(columns(s.points(), wp)?, d_w, 1.0);
     };
     let unit: Vec<f64>;
     let (wp, w) = if let (Some(wp), Some(w)) = (rows.weighted_points(), rows.weights()) {
@@ -1224,21 +1272,10 @@ fn through<const D: usize>(
             .map_err(curve_err)?;
         d_w = d_w.max(deviation::interpolation_bound(&c, v, &column(&w1, n, i)).map_err(bound)?);
     }
-    let reach = rows
-        .points()
-        .iter()
-        .map(|p| p.iter().map(|x| x * x).sum::<f64>().sqrt())
-        .fold(0.0_f64, f64::max)
-        * (1.0 + gamma(D + 2));
     let least = w.iter().copied().fold(f64::INFINITY, f64::min);
     let lo = least * (1.0 - gamma(1)) - d_w;
     if lo.is_nan() || lo <= 0.0 {
         return Err(SkinError::WeightsLost);
     }
-    let out = (d_a + reach * d_w) / lo * (1.0 + gamma(4));
-    if out.is_finite() {
-        Ok(out)
-    } else {
-        Err(SkinError::Through(DeviationError::BoundOverflows))
-    }
+    of(d_a, d_w, lo)
 }

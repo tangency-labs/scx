@@ -101,7 +101,7 @@ use super::leave::sound;
 use super::rules::LoftRules;
 use super::scale::{Scale, scale};
 use super::slices::{Fault, apart, faulty, sinks};
-use super::stack::{A_POINT, Doubt, Meter, Reading, Stack, fault, remade};
+use super::stack::{A_POINT, Doubt, HeldEnd, Meter, Reading, Stack, fault, remade, remade_held};
 
 /// The angle (radians) below which two sections' planes are parallel: the pin's `EFF_ZERO_DEG`,
 /// `1e-4` degrees.
@@ -225,6 +225,26 @@ pub(super) fn skinned(
         return Err(LoftError::Refused(LoftRefusal::BackThroughEnd { end }));
     }
     Ok((chosen.at, doubt))
+}
+
+/// The wall through `wires` on `planes` made of cubics at the planes' heights, its ends as `held` says
+/// for the heights ([`remade_held`]). `None` where there is no such wall to take.
+pub(super) fn by_heights(
+    wires: &CompatibleCurves<3>,
+    planes: &[SectionPlane],
+    held: impl FnOnce(&[f64]) -> Result<[HeldEnd; 2], LoftError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<At>, LoftError> {
+    let Some(slab) = Slab::of(planes) else {
+        return Ok(None);
+    };
+    let meter = &mut Meter::new(budget, stop);
+    meter.step(wires.points().len())?;
+    let held = held(&slab.heights)?;
+    let made = remade_held(wires, &slab.stack(), &held, meter)?;
+    meter.settle()?;
+    Ok(made.map(|(skin, owed)| (slab.heights.clone(), skin, owed)))
 }
 
 /// The skin [`skinned`] takes before it asks whether the wall runs through itself.

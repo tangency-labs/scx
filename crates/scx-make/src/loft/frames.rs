@@ -20,6 +20,8 @@
 //! pin's search ([`nearest_on_curve`]) and must lie on it within [`ON_END`] (relative to its
 //! size); the frame is the skin's exact first partials there.
 
+use core::ops::Range;
+
 use scx_brep::op::Cx;
 use scx_num::vector3d::{Point3, UnitVec3};
 use scx_nurbs::{Approach, CompatibleCurves};
@@ -102,7 +104,8 @@ pub fn loft_end_frames(
         within: 0.0,
         piecewise: false,
         uncapped: false,
-        again: false,
+        // the wall the leaves turn, made again where the loft's is
+        again: how.rules.leave_from_free && how.folds.iter().all(Range::is_empty),
         rules: how.rules,
     };
     let mut budget = cx.budget();
