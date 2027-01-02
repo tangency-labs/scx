@@ -74,8 +74,9 @@ pub enum EndStyle {
     /// part's plane: what the blend takes makes a jump there, on purpose. [`EndStyle::AsBefore`] does the same.
     ///
     /// Where the foot of a wall comes round to a sharp edge, a blade's tip, with both sides picked, each
-    /// side of the wall goes straight on past the tip for the two bands to meet on, here and under
-    /// [`EndStyle::RunOn`]. Under [`EndStyle::AsBefore`] each goes on by its own curve, and a corner
+    /// side that is a spline surface goes straight on past the tip for the two bands to meet on, here and under
+    /// [`EndStyle::RunOn`]. A plane, a cylinder or the like, a net that is one too, goes on as itself, and a
+    /// swept wall by its sweep. Under [`EndStyle::AsBefore`] each goes on by its own curve, and a corner
     /// that does not close so is refused ([`InsertError::TipAsBefore`]). At a notch, where the bands go on
     /// into material, every style keeps the wall's own curve.
     Square,

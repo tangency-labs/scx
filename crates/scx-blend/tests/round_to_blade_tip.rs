@@ -14,7 +14,7 @@
 //! edges within 1e-5, which the bounds below leave room for.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, BlendOptions, EndStyle, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EndStyle, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape};
@@ -23,7 +23,7 @@ use scx_make::{Span, cylinder, extrude_joined};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -115,21 +115,31 @@ fn measure(body: &Brep) -> f64 {
 
 /// The volume a round of `r` adds at the foot under `ends`.
 fn added(hub: f64, outline: &[Cubic], r: f64, ends: EndStyle) -> Result<f64, InsertError> {
-    let doc = Document::default();
     let body = body(hub, outline);
     let edges = foot(&body, hub);
+    blended(&body, edges, (Size::Radius(mm(r)), Section::Circle), ends)
+}
+
+/// The volume a blend of `edges`, the two of a foot, adds to `body` under `ends`.
+fn blended(
+    body: &Brep,
+    edges: Vec<EdgeId>,
+    (size, section): (Size, Section),
+    ends: EndStyle,
+) -> Result<f64, InsertError> {
+    let doc = Document::default();
     assert_eq!(edges.len(), 2);
     let asks = [BlendAsk {
         edges,
-        size: Size::Radius(mm(r)),
-        section: Section::Circle,
+        size,
+        section,
     }];
     let opts = BlendOptions {
         ends,
         ..BlendOptions::default()
     };
-    let made = blend_with(&body, &asks, &opts, &mut PlainCx::new().cx(&doc))?;
-    Ok(measure(&made.done.body) - measure(&body))
+    let made = blend_with(body, &asks, &opts, &mut PlainCx::new().cx(&doc))?;
+    Ok(measure(&made.done.body) - measure(body))
 }
 
 /// Each radius of `want` under `ends` adds its volume within `near`.
@@ -202,5 +212,79 @@ fn the_style_before_refuses_and_names_the_two_that_close_the_tip() {
         assert_eq!(e.name(), "blend_tip_as_before");
         let told = e.to_string();
         assert!(told.contains("Square") && told.contains("RunOn"), "{told}");
+    }
+    // whichever edge of the foot is picked first
+    let body = body(20.0, &outline);
+    let mut edges = foot(&body, 20.0);
+    edges.reverse();
+    let round = (Size::Radius(mm(3.5)), Section::Circle);
+    let e = blended(&body, edges, round, EndStyle::AsBefore).unwrap_err();
+    assert!(matches!(e, InsertError::TipAsBefore { .. }), "{e:?}");
+}
+
+/// Chamfers at the strongly bent tip: under the styles asked by name the walls go on straight, whichever
+/// edge is picked first, and the style before keeps the body it had.
+#[test]
+fn chamfers_meet_at_a_tip_on_straight_walls() {
+    let body = body(15.0, &bent());
+    for (ends, want) in [
+        (EndStyle::Square, [17.569_89, 74.095_87]),
+        (EndStyle::RunOn, [17.569_89, 74.095_87]),
+        (EndStyle::AsBefore, [17.486_05, 73.166_57]),
+    ] {
+        for (d, want) in [1.0, 2.0].into_iter().zip(want) {
+            for turned in [false, true] {
+                let mut edges = foot(&body, 15.0);
+                if turned {
+                    edges.reverse();
+                }
+                let chamfer = (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+                let got = blended(&body, edges, chamfer, ends).unwrap();
+                assert!((got - want).abs() < 3e-5, "{ends:?} {d}: {got} for {want}");
+            }
+        }
+    }
+}
+
+/// A blade between two arcs, 16 long and 8 wide: its walls are cylinders and go on round themselves past
+/// the tips under every style, and so do their copies on exact nets.
+#[test]
+fn a_blade_of_cylinders_and_its_copy_are_rounded_alike_under_every_style() {
+    let hub = 20.0;
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let ends = [Point2::new(0.0, 8.0), Point2::new(0.0, -8.0)];
+    let arc = |from: usize, x: f64| Segment::Arc {
+        centre: Point2::new(x, 0.0),
+        start: ends[from],
+        end: ends[1 - from],
+        sense: Sense::Forward,
+    };
+    let region = Region::new(
+        vec![arc(0, 6.0), arc(1, -6.0)],
+        Vec::new(),
+        doc.resolution(),
+    );
+    let origin = Point3::new(0.0, 0.0, 0.0);
+    let across = Frame::new(origin, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    let long = Span::new(mm(0.0), mm(50.0));
+    let (region, across) = (region.unwrap(), across.unwrap());
+    let blade = extrude_joined(&region, &[], &across, long, &mut cx.cx(&doc));
+    let low = Point3::new(0.0, 0.0, -40.0);
+    let up = Frame::new(low, Vec3::new(0.0, 0.0, 1.0), Vec3::new(-1.0, 0.0, 0.0));
+    let rod = cylinder(&up.unwrap(), mm(hub), mm(80.0), &mut cx.cx(&doc));
+    let (rod, blade) = (rod.unwrap().body, blade.unwrap().body);
+    let own = boolean(&rod, &blade, BooleanOp::Union, &mut cx.cx(&doc));
+    let own = own.unwrap().body;
+    let copy = scx_bodyq::nurbs_twin(&own, &[]).unwrap().body;
+    for ends in [EndStyle::AsBefore, EndStyle::Square, EndStyle::RunOn] {
+        let [a, b] = [&own, &copy].map(|body| {
+            let round = (Size::Radius(mm(2.0)), Section::Circle);
+            blended(body, foot(body, hub), round, ends).unwrap()
+        });
+        assert!(
+            (a - 23.753_72).abs() < 3e-5 && (a - b).abs() < 3e-5,
+            "{ends:?}: {a} {b}"
+        );
     }
 }

@@ -1946,8 +1946,8 @@ pub enum InsertError {
     },
     /// The corner at a tip, a blade's sharp edge on its foot, does not close under the rule before for
     /// the blend's ends ([`crate::EndStyle::AsBefore`]), which carries each wall on by its own curve
-    /// there. [`crate::EndStyle::Square`] and [`crate::EndStyle::RunOn`] carry it straight on, and close
-    /// more of them (issue 3695).
+    /// there. [`crate::EndStyle::Square`] and [`crate::EndStyle::RunOn`] carry a spline wall straight on, and
+    /// close more of them (issue 3695). Said only where one of the tip's walls is a net.
     TipAsBefore {
         /// The corner's vertex.
         vertex: VertexId,
@@ -3164,7 +3164,7 @@ impl fmt::Display for InsertError {
             Self::TipAsBefore { cause, .. } => write!(
                 f,
                 "the corner at the tip does not close under the ends' style AsBefore; Square and \
-                 RunOn carry the walls straight on past it: {cause}"
+                 RunOn carry a spline wall straight on past it: {cause}"
             ),
             Self::Mitre { cause, .. } => {
                 write!(
@@ -3841,9 +3841,10 @@ pub fn blend_with(
 }
 
 /// The refusal `e` of a blend begun at `since`, told as [`InsertError::TipAsBefore`] where it is a
-/// corner's that does not close, the corner a tip ([`crate::trace::at_tip`]) and no style of the ends
-/// asked: a style asked by name carries the walls on another way there. As it is where that is not
-/// read, on what the blend left of the budget too.
+/// corner's that does not close, the corner a tip ([`crate::trace::at_tip`]) with a spline wall, and no style
+/// of the ends asked: a style asked by name carries such a wall on another way there. Each edge picked at the corner
+/// is read, whichever comes first. The reading is on what the blend left of the budget; spent or stopped
+/// there, it says so.
 fn told_at_tip(
     body: &Brep,
     asks: &[BlendAsk],
@@ -3858,24 +3859,40 @@ fn told_at_tip(
     if opts.ends.stops() || !opts.end_at.is_empty() {
         return e;
     }
+    let picks: usize = asks.iter().map(|a| a.edges.len()).sum();
     let picked = |x: EdgeId| asks.iter().any(|a| a.edges.contains(&x));
-    let Some(own) = body
-        .vertex(vertex)
-        .and_then(|v| v.edges().map(scx_brep::Edge::id).find(|&x| picked(x)))
-    else {
-        return e;
-    };
-    let other = |x: EdgeId| x != own && picked(x);
     let read = reading(since, cx, |b, cx| {
-        crate::trace::at_tip(body, (own, vertex), other, b, cx.stop)
-            .map_err(|cause| InsertError::Plan(PlanError::Read { edge: own, cause }))
+        for own in (body.vertex(vertex).into_iter()).flat_map(|v| v.edges().map(scx_brep::Edge::id))
+        {
+            cx.stop.check()?;
+            b.charge(1 + picks as u64)?;
+            if !picked(own) {
+                continue;
+            }
+            let other = |x: EdgeId| x != own && picked(x);
+            match crate::trace::at_tip(body, (own, vertex), (&other, picks), b, cx.stop) {
+                // every other wall goes on as itself under each style
+                Ok(Some(walls)) => {
+                    let net = |f| {
+                        let face = body.face(f).map(scx_brep::Face::surface);
+                        matches!(face, Some(Surface::Nurbs(_)))
+                    };
+                    return Ok(walls.into_iter().any(net));
+                }
+                Err(crate::TraceError::Exhausted(x)) => return Err(x.into()),
+                Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+                Ok(None) | Err(_) => {}
+            }
+        }
+        Ok(false)
     });
     match read {
         Ok(true) => InsertError::TipAsBefore {
             vertex,
             cause: Box::new(e),
         },
-        _ => e,
+        Ok(false) => e,
+        Err(halt) => halt,
     }
 }
 
@@ -41367,8 +41384,9 @@ impl Insert<'_> {
     ) -> Result<Vec<FaceId>, InsertError> {
         // each face, the box of its plain cuts, that with the gaps' cuts, and where the gaps lie
         let mut asked: Vec<(FaceId, Option<Extent2d>, Extent2d, Vec<Extent2d>)> = Vec::new();
-        // each face's ways on: whether each of its cuts lies on it run on along its tangents
-        let mut ways: Vec<(FaceId, bool, bool)> = Vec::new();
+        // each face's ways on: whether a cut is at a gap of it, and whether it lies on the face run on
+        // along its tangents
+        let mut ways: BTreeSet<(FaceId, bool, bool)> = BTreeSet::new();
         let plan = self.plan;
         let ends = all.iter().enumerate().flat_map(|(chain, faces)| {
             let trace = plan.chains().get(chain).and_then(|c| c.trace());
@@ -41405,7 +41423,7 @@ impl Insert<'_> {
                     Extent2d::from_bounds(b.x.lo, b.y.lo, b.x.hi, b.y.hi)
                 });
                 let straight = cut.grown.is_some_and(|g| g.straight);
-                ways.push((face, gap.is_some(), straight));
+                ways.insert((face, gap.is_some(), straight));
                 // one along its tangents is taken over the box the cut was made on
                 let used = used.filter(|_| !straight);
                 let b = used.map_or(Some(b), |used| as_far_as_used(own, b, used));
@@ -41433,18 +41451,12 @@ impl Insert<'_> {
             if !self.past.contains(&face) {
                 self.past.push(face);
             }
-            let any = |gap: Option<bool>, straight: bool| {
-                (ways.iter())
-                    .any(|w| w.0 == face && gap.is_none_or(|g| w.1 == g) && w.2 == straight)
-            };
+            let has = |gap, straight| ways.contains(&(face, gap, straight));
             // a side asked on both ways keeps its own surface, each gap a face of its own on the
             // way its round was traced on
-            let mixed = any(None, true) && any(None, false);
-            let straight = if mixed {
-                any(Some(false), true)
-            } else {
-                any(None, true)
-            };
+            let along = has(false, true) || has(true, true);
+            let mixed = along && (has(false, false) || has(true, false));
+            let straight = if mixed { has(false, true) } else { along };
             let to = if !gaps.is_empty()
                 && (mixed || !self.runs_on(face, (whole, straight), &gaps, budget)?)
             {
@@ -41668,11 +41680,14 @@ impl Insert<'_> {
             let Some((_, own, to)) = self.grown.iter().find(|g| g.0 == face) else {
                 continue;
             };
+            let unbounded = InsertError::Unbounded { edge: id, face };
+            if made.parts(own, self.straight.contains(&face), used) {
+                return Err(unbounded);
+            }
             let mut more = made.owed(own, *to, None);
             if more == 0.0 {
                 continue;
             }
-            let unbounded = InsertError::Unbounded { edge: id, face };
             let approx = self.res.approx().mm();
             let holds = |more: f64| {
                 let had = self.draft.edge(id).and_then(scx_brep::Edge::accuracy);

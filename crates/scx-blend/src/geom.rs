@@ -750,6 +750,17 @@ impl Grown {
         }
     }
 
+    /// Whether a cut made so, in the box `used`, has no bound on a face whose `own` surface went on
+    /// `straight`, along its tangents, or by its own end pieces: the cut was made on the other way, and past
+    /// the face's old sides the two part. On the old face they are one (#4193).
+    pub(crate) fn parts(&self, own: &Surface, straight: bool, used: Extent2d) -> bool {
+        let Surface::Nurbs(n) = own else {
+            return false;
+        };
+        let old = n.domain();
+        self.straight != straight && old.union(used) != old
+    }
+
     /// How far the net a face takes over `to` is, at most, from the exact continuation of `own`, its
     /// own; infinite where that has no bound.
     pub(crate) fn from_own(own: &Surface, to: Extent2d) -> f64 {
@@ -19088,6 +19099,31 @@ mod tests {
     /// own by rounding on the old domain too, where [`scx_surface::extend`] keeps its points. What a cut
     /// owes over its own part holds that rounding, and lets go only of what the net is off by
     /// farther out across the rulings.
+    /// A cut made on a wall run on by its own end pieces has no bound on a face that went on along its
+    /// tangents, nor the other way round, where it runs past the old face; within it, it has (#4193).
+    #[test]
+    fn a_cut_made_on_the_other_run_on_is_held_on_the_old_face_alone() {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [0.0, 1.0, 2.0].map(|x: f64| [[x, x * x, 0.0], [x, x * x, 3.0]]);
+        let net = scx_nurbs_surface::Net::new(3, 2, points.concat()).unwrap();
+        let own = scx_nurbs_surface::NurbsSurface::new(knots, line, net, None).unwrap();
+        let own = Surface::Nurbs(std::sync::Arc::new(own));
+        let at = |x0, y0, x1, y1| Extent2d::from_bounds(x0, y0, x1, y1).unwrap();
+        for straight in [false, true] {
+            let cut = Grown {
+                over: at(0.0, 0.0, 1.5, 1.0),
+                on_own: false,
+                run_on: false,
+                straight,
+            };
+            let (past, inside) = (at(0.9, 0.2, 1.2, 0.4), at(0.9, 0.2, 1.0, 0.4));
+            assert!(cut.parts(&own, !straight, past));
+            assert!(!cut.parts(&own, !straight, inside));
+            assert!(!cut.parts(&own, straight, past));
+        }
+    }
+
     #[test]
     fn a_net_run_on_along_its_rulings_owes_their_rounding_everywhere() {
         let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();

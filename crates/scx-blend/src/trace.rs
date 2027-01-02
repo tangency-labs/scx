@@ -8375,7 +8375,8 @@ fn run<R: Reach>(
             let v = end_vertex(body, e, x.at);
             if let Some((v, own)) = v.and_then(|v| Some((v, e.at_vertex(body, v)?))) {
                 let other = |x: EdgeId| !e.covers(x) && rims.is_asked(x);
-                x.tip = at_tip(body, (own, v), other, budget, stop)?;
+                let each = rims.asked_edges().len();
+                x.tip = at_tip(body, (own, v), (&other, each), budget, stop)?.is_some();
             }
         }
     }
@@ -11397,29 +11398,34 @@ fn end_vertex(body: &Brep, e: &LinkEdge<'_>, p: Point3) -> Option<VertexId> {
         .min_by(|a, b| gap(*a).total_cmp(&gap(*b)))
 }
 
-/// Whether the corner of `own` and another blended edge (`other`) at `v` is a tip, read from the body's own sides
+/// The two walls that meet where the corner of `own` and another blended edge (`other`) at `v` is a tip, read from the body's own sides
 /// there: both edges are concave, a foot, and the two walls that stand on the face they share meet
 /// in a convex edge, a blade's sharp edge, by more than the tangency blends run on under
-/// ([`crate::chain::TANGENCY_TOL`]). Elsewhere, a notch among them, `false`; so too where a
-/// side does not read.
+/// ([`crate::chain::TANGENCY_TOL`]). Elsewhere, a notch among them, `None`; so too where a
+/// side does not read. Every look at an edge of the corner is paid for before it, one at `other` with
+/// the `each` edges it searches.
 ///
 /// # Errors
 ///
-/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from a reading.
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`], from a reading or a look.
 pub(crate) fn at_tip(
     body: &Brep,
     (own, v): (EdgeId, VertexId),
-    other: impl Fn(EdgeId) -> bool,
+    (other, each): (&dyn Fn(EdgeId) -> bool, usize),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, TraceError> {
-    let mut is = |x: EdgeId, want: Convexity, smooth: f64| match scx_bodyq::convex_at_metered(
-        body, x, v, smooth, budget, stop,
-    ) {
-        Ok(got) => Ok(got == want),
-        Err(BodyqError::Exhausted { limit }) => Err(TraceError::Exhausted(Exhausted { limit })),
-        Err(BodyqError::Cancelled) => Err(TraceError::Stopped),
-        Err(_) => Ok(false),
+) -> Result<Option<[FaceId; 2]>, TraceError> {
+    let look = |units: usize, budget: &mut Budget| {
+        stop.check()?;
+        Ok::<_, TraceError>(budget.charge(units as u64)?)
+    };
+    let is = |x: EdgeId, want: Convexity, smooth: f64, budget: &mut Budget| {
+        match scx_bodyq::convex_at_metered(body, x, v, smooth, budget, stop) {
+            Ok(got) => Ok(got == want),
+            Err(BodyqError::Exhausted { limit }) => Err(TraceError::Exhausted(Exhausted { limit })),
+            Err(BodyqError::Cancelled) => Err(TraceError::Stopped),
+            Err(_) => Ok(false),
+        }
     };
     let faces = |x: EdgeId| {
         let mut fins = body.edge(x)?.fins().map(|f| f.face);
@@ -11429,12 +11435,16 @@ pub(crate) fn at_tip(
         }
     };
     let (Some(at), Some([a, b])) = (body.vertex(v), faces(own)) else {
-        return Ok(false);
+        return Ok(None);
     };
-    if !is(own, Convexity::Concave, crate::corner::FLUSH)? {
-        return Ok(false);
+    if !is(own, Convexity::Concave, crate::corner::FLUSH, budget)? {
+        return Ok(None);
     }
-    for next in at.edges().map(scx_brep::Edge::id).filter(|&x| other(x)) {
+    for next in at.edges().map(scx_brep::Edge::id) {
+        look(1 + each, budget)?;
+        if !other(next) {
+            continue;
+        }
         let Some([c, d]) = faces(next) else {
             continue;
         };
@@ -11445,18 +11455,21 @@ pub(crate) fn at_tip(
             (true, true) => [[a, a], [b, b]],
             (false, false) => continue,
         };
-        if !is(next, Convexity::Concave, crate::corner::FLUSH)? {
+        if !is(next, Convexity::Concave, crate::corner::FLUSH, budget)? {
             continue;
         }
         for x in at.edges().map(scx_brep::Edge::id) {
+            look(1, budget)?;
             let between =
-                faces(x).is_some_and(|[f, g]| walls.contains(&[f, g]) || walls.contains(&[g, f]));
-            if between && is(x, Convexity::Convex, crate::chain::TANGENCY_TOL)? {
-                return Ok(true);
+                faces(x).filter(|&[f, g]| walls.contains(&[f, g]) || walls.contains(&[g, f]));
+            if let Some(met) = between
+                && is(x, Convexity::Convex, crate::chain::TANGENCY_TOL, budget)?
+            {
+                return Ok(Some(met));
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// The side of `face`'s parameters that edge `e` runs along: the iso line `(axis, value)`
@@ -21390,6 +21403,9 @@ fn foot_near(
         Err(_) => Ok(None),
     }
 }
+
+#[cfg(test)]
+mod tip_tests;
 
 #[cfg(test)]
 mod tests {
