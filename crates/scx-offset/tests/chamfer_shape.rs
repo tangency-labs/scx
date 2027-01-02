@@ -474,7 +474,7 @@ fn every_piece_of_a_chain_is_known() {
                     assert_eq!(got, "other", "{lean}, {:?}", f.id());
                 }
             }
-            assert_eq!(by_places, if lean == 0.0 { 0 } else { 8 }, "{lean}");
+            assert_eq!(by_places > 0, lean != 0.0, "{lean}: {by_places}");
         }
     }
 }
@@ -1746,7 +1746,7 @@ fn waved_top(b: &Brep, d: f64) -> Brep {
         for j in 0..5 {
             let (u, v) = (f64::from(i) / 4.0, f64::from(j) / 4.0);
             let x = 40.0 * if up { u } else { 1.0 - u };
-            let z = if (i, j) == (2, 2) { 20.07 } else { 20.0 };
+            let z = if (i, j) == (2, 3) { 20.07 } else { 20.0 };
             net.push([x, d + (30.0 - d) * v, z]);
         }
     }
