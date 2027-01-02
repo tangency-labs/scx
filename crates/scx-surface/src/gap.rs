@@ -897,7 +897,7 @@ impl<M: Copy> Open<M> {
         let most = used.saturating_sub(self.spent).max(REFINE);
         let share = most.saturating_sub(self.spent);
         let short = budget.remaining() < share;
-        let mut own = Budget::new(share.min(budget.remaining()));
+        let mut own = budget.part(share.min(budget.remaining()));
         let got = field.refined(p.a.0, p.a.1, &mut own, stop);
         // The unit that did not fit was not done: it is charged only where `budget` refused it.
         let took = own.used().min(own.limit());
@@ -911,7 +911,11 @@ impl<M: Copy> Open<M> {
                 budget.charge(over).map_err(Short::Exhausted)?;
                 Ok(None)
             }
-            Err(Short::Exhausted(_)) => Ok(None),
+            Err(Short::Exhausted(_)) => {
+                // the payer's end is the caller's too, and not this share's own
+                budget.charge(0).map_err(Short::Exhausted)?;
+                Ok(None)
+            }
             Err(why) => Err(why),
         }
     }
@@ -1235,9 +1239,7 @@ impl<F: Field> Search<F> {
                 if open.first == f64::NEG_INFINITY {
                     let past = aim.unbounded_meets_past().is_some_and(|a| largest > a);
                     let end = began.saturating_add(Open::<F::Mark>::end(used, past));
-                    let mut own = Budget::new(end.min(budget.limit()));
-                    own.record(budget.used());
-                    *budget = own;
+                    *budget = budget.ending_at(end);
                 }
                 if let Some(b) = open
                     .read(field, &p, used, budget, stop)
@@ -2520,7 +2522,7 @@ pub fn curve_surface_gap_then(
         );
     };
     // By `far` alone on a share of the budget: a search that ends within it is the answer.
-    let mut own = Budget::new(share);
+    let mut own = budget.part(share);
     let got = staged(
         field(kind),
         &cuts,
@@ -2529,7 +2531,7 @@ pub fn curve_surface_gap_then(
         &mut own,
         stop,
     );
-    budget.record(own.used().min(share));
+    budget.record(own.charged().min(share));
     let Err(GapError::Undecided {
         reached: by_far,
         why: Short::Exhausted(_),
@@ -4394,7 +4396,7 @@ fn analytic_gap(
     // The splines are compared and gathered once for the pass and the search after it.
     let own = chart::OnOwnChart::of(surface, pcurve, curve, (lo, hi), || stop.check())
         .map_err(stopped)?;
-    if budget.remaining() >= spans
+    if budget.pays(spans)
         && let Some(g) = own
             .as_ref()
             .and_then(|own| own.bound((lo, hi), aim.reach(), stop))

@@ -872,7 +872,7 @@ pub(super) fn placed_cylinder(
     // Allow one unit per control for the comparison, plus one per
     // span for the original chart proof. A failed scan still pays.
     let controls = u64::try_from(from.points().len()).ok()?;
-    if controls.checked_add(spans)? > budget.remaining() {
+    if !budget.pays(controls.checked_add(spans)?) {
         return None;
     }
     budget.charge(controls).ok()?;

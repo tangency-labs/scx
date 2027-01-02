@@ -100,7 +100,7 @@ pub(super) fn gap(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Bracket> {
-    if stop.check().is_err() || budget.remaining() < POINTS {
+    if stop.check().is_err() || !budget.pays(POINTS) {
         return None;
     }
     let round = Round::read(surface, pcurve, curve, (lo, hi))?;
@@ -134,7 +134,7 @@ pub fn image_of_feet_gap(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<f64> {
-    if stop.check().is_err() || budget.remaining() < POINTS {
+    if stop.check().is_err() || !budget.pays(POINTS) {
         return None;
     }
     let (lo, hi) = (over.min(), over.max());
