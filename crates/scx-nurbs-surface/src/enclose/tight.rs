@@ -140,9 +140,11 @@ impl<const D: usize> NurbsSurface<D> {
                 bases,
                 hm,
                 true,
-            );
-            hm.to_vec()
-        });
+                None,
+            )
+            .ok()?;
+            Some(hm.to_vec())
+        })?;
         let rational = self.weights().is_some();
         let forms: Vec<Bounded> = (0..if rational { lanes } else { D })
             .map(|e| power_to_bernstein(&hm, lanes, e, (p, q), (hu, hv)))

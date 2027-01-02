@@ -1397,9 +1397,9 @@ fn patch_normal_less_travel(
     uv: [Ivl; 2],
     depth: u32,
 ) -> Option<Vec3<Ivl>> {
-    let e = n.expansion::<1>(span, uv, About::Middle).ok()?;
-    match e.partials_over(uv) {
-        Ok(j) => {
+    let over = n.expansion_over::<1>(span, uv, About::Middle);
+    match over.and_then(|e| Ok((e.partials_over(uv)?, e))) {
+        Ok((j, e)) => {
             let su = met(&e, &j, ParamAxis::U, uv)?;
             let sv = met(&e, &j, ParamAxis::V, uv)?;
             finite_vec(Vec3::from(su).cross(Vec3::from(sv)))
@@ -1660,7 +1660,7 @@ fn patch_along(
     let [u, v] = uv;
     let (mu, mv) = (u.mid(), v.mid());
     match whole_and_middle(n, span, uv) {
-        (Ok(j), Ok(m)) => {
+        Ok((j, m)) => {
             let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                 return None;
             };
@@ -1676,10 +1676,7 @@ fn patch_along(
                 dv,
             })
         }
-        (Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })), _)
-        | (_, Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })))
-            if depth > 0 =>
-        {
+        Err(e) if depth > 0 && is_unproved(&e) => {
             let halves = halves(n, span, [u, v]);
             let a = patch_along(n, d, span, halves[0], depth - 1)?;
             let b = patch_along(n, d, span, halves[1], depth - 1)?;
@@ -2027,10 +2024,10 @@ fn patch_across(
     depth: u32,
     less: bool,
 ) -> Option<[Ivl; 3]> {
-    let e = n.expansion::<1>(span, uv, About::Middle).ok()?;
-    match e.partials_over(uv) {
-        Ok(j) if less => met(&e, &j, across, uv),
-        Ok(j) => partial_of(&j, across),
+    let over = n.expansion_over::<1>(span, uv, About::Middle);
+    match over.and_then(|e| Ok((e.partials_over(uv)?, e))) {
+        Ok((j, e)) if less => met(&e, &j, across, uv),
+        Ok((j, _)) => partial_of(&j, across),
         Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }))
             if depth > 0 =>
         {
@@ -2118,7 +2115,7 @@ fn patch_form(
     let [u, v] = uv;
     let (mu, mv) = (u.mid(), v.mid());
     match whole_and_middle(n, span, uv) {
-        (Ok(j), Ok(m)) => {
+        Ok((j, m)) => {
             let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                 return None;
             };
@@ -2132,10 +2129,7 @@ fn patch_form(
             });
             Some(())
         }
-        (Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })), _)
-        | (_, Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })))
-            if depth > 0 =>
-        {
+        Err(e) if depth > 0 && is_unproved(&e) => {
             let halves = halves(n, span, [u, v]);
             patch_form(n, span, halves[0], depth - 1, out)?;
             patch_form(n, span, halves[1], depth - 1, out)
@@ -2151,43 +2145,48 @@ fn patch_form(
 /// `(0, 0)` with no Taylor term, over the same weight and point subtracted). Both sum the
 /// net along `u` first unless `uv` is one point wide along `v` alone; there, and where the
 /// expansion is refused (a range not finite, a span not a piece), each is asked as before,
-/// so the bits and errors are theirs.
+/// so the bits are theirs. The error is a weight not proved positive where either has that one,
+/// for a caller halves such a box, else the first of theirs.
 ///
 /// **Cost.** One expansion and two Taylor sums, against two expansions: the middle's
-/// basis derivatives and net sum are not taken again.
-#[allow(
-    clippy::type_complexity,
-    reason = "the two enclosures' own results, as the callers match them"
-)]
+/// basis derivatives and net sum are not taken again. Where the weight is not proved positive
+/// over `uv`, its own sums at most ([`NurbsSurface::expansion_over`]).
 fn whole_and_middle(
     n: &NurbsSurface<3>,
     span: [usize; 2],
     uv: [Ivl; 2],
-) -> (
-    Result<SurfaceJet<[Ivl; 3], 1>, NurbsSurfaceError>,
-    Result<[Ivl; 3], NurbsSurfaceError>,
-) {
+) -> Result<(SurfaceJet<[Ivl; 3], 1>, [Ivl; 3]), NurbsSurfaceError> {
     let [u, v] = uv;
     let middle = [Ivl::from(u.mid()), Ivl::from(v.mid())];
     // One point wide along `v` alone, the expansion sums `v`'s direction first and the
     // middle's own `u`'s: their points' roundings differ.
     let v_first = u.lo != u.hi && v.lo == v.hi;
-    let expansion = if v_first {
+    let found = if v_first {
         None
     } else {
-        n.expansion::<1>(span, uv, About::Middle).ok()
+        n.expansion_over::<1>(span, uv, About::Middle)
+            .and_then(|e| Ok((e.partials_over(uv)?, e)))
+            .map_or_else(
+                |e| is_unproved(&e).then_some(Err(e)),
+                |(whole, e)| Some(e.partials_over(middle).map(|m| (whole, m.point()))),
+            )
     };
-    match expansion {
-        Some(e) => (
-            e.partials_over(uv),
-            e.partials_over(middle).map(|j| j.point()),
-        ),
-        None => (
-            n.partials_over_piece::<1>(span, uv, About::Middle),
-            n.partials_over_piece::<0>(span, middle, About::Middle)
-                .map(|j| j.point()),
-        ),
-    }
+    found.unwrap_or_else(|| {
+        let whole = n.partials_over_piece::<1>(span, uv, About::Middle);
+        let at = n.partials_over_piece::<0>(span, middle, About::Middle);
+        match (whole, at) {
+            (Err(e), _) | (_, Err(e)) if is_unproved(&e) => Err(e),
+            (whole, at) => Ok((whole?, at?.point())),
+        }
+    })
+}
+
+/// Whether `e` is the error of a box whose weight is not proved positive.
+const fn is_unproved(e: &NurbsSurfaceError) -> bool {
+    matches!(
+        e,
+        NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })
+    )
 }
 
 /// The distance from `m` to the far end of `t`, rounded up: `|x - m| <= this` over `t`.
@@ -5128,7 +5127,7 @@ mod tests {
                     .span(uv[1].lo.clamp(-1.0, 2.0), Approach::Above)
                     .unwrap_or(2);
                 for span in [[su, sv], [3, 2], [0, 2]] {
-                    let (whole, mid) = whole_and_middle(&n, span, uv);
+                    let both = whole_and_middle(&n, span, uv);
                     let middle = [Ivl::from(uv[0].mid()), Ivl::from(uv[1].mid())];
                     let one = n.partials_over_piece::<1>(span, uv, About::Middle);
                     let two = n.partials_over_piece::<0>(span, middle, About::Middle);
@@ -5138,18 +5137,23 @@ mod tests {
                             .flat_map(|&(a, b)| j.get(a, b).unwrap_or([Ivl::whole(); 3]))
                             .collect()
                     };
+                    let apart = match (&one, &two) {
+                        (Ok(j), Ok(m)) => Ok([flat(j), m.point().to_vec()].concat()),
+                        (Err(e), Err(m)) if !is_unproved(e) && is_unproved(m) => Err(*m),
+                        (Err(e), _) | (_, Err(e)) => Err(*e),
+                    };
                     assert_eq!(
-                        bits(&whole.as_ref().map(flat).map_err(Clone::clone)),
-                        bits(&one.as_ref().map(flat).map_err(Clone::clone)),
-                        "{uv:?} {span:?}"
-                    );
-                    assert_eq!(
-                        bits(&mid.map(|p| p.to_vec())),
-                        bits(&two.map(|j| j.point().to_vec())),
+                        bits(
+                            &both
+                                .as_ref()
+                                .map(|(j, m)| [flat(j), m.to_vec()].concat())
+                                .map_err(Clone::clone)
+                        ),
+                        bits(&apart),
                         "{uv:?} {span:?}"
                     );
                     checked += 1;
-                    refused += usize::from(whole.is_err());
+                    refused += usize::from(both.is_err());
                 }
             }
         }

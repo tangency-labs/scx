@@ -31,6 +31,7 @@ use super::{
     Blend, FeetNear, Fullness, SavedFullness, Section, SectionError, SmoothOrder, Station,
 };
 
+mod absorbed;
 mod area;
 mod cells;
 mod feet;

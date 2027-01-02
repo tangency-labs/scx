@@ -587,6 +587,13 @@ impl Sub for Ivl {
     }
 }
 
+/// Whether products of `x` and another such number, and what widens them, are normal numbers.
+#[inline]
+fn ordinary(x: f64) -> bool {
+    const ORDINARY: core::ops::Range<u64> = pow2(-480).to_bits()..pow2(480).to_bits();
+    ORDINARY.contains(&x.abs().to_bits())
+}
+
 impl Mul for Ivl {
     type Output = Self;
     #[inline]
@@ -597,10 +604,6 @@ impl Mul for Ivl {
         // four_products. There are no NaNs or infinities to handle.
         // perf: outside the range (an end at 0, or about 1e-300 from it) the test costs some 16
         // instructions a product: a quarter of them or fewer on nets, against some 40 saved in the rest.
-        // A constant: written in the closure, an incremental build can call pow2 for both
-        // cutoffs on each end.
-        const ORDINARY: core::ops::Range<u64> = pow2(-480).to_bits()..pow2(480).to_bits();
-        let ordinary = |x: f64| ORDINARY.contains(&x.abs().to_bits());
         if ordinary(self.lo) & ordinary(self.hi) & ordinary(b.lo) & ordinary(b.hi) {
             let (p, q) = (self.lo * b.lo, self.lo * b.hi);
             let (r, s) = (self.hi * b.lo, self.hi * b.hi);
@@ -631,6 +634,72 @@ impl Ivl {
     #[inline]
     pub fn times_point(self, c: f64) -> Self {
         point_times(self, c)
+    }
+
+    /// `sums[i] + n * terms[i]` into each `sums[i]`, bit for bit: one row of a sum over a net,
+    /// its coordinates by one basis function.
+    ///
+    /// The steps are those of the two operations on ordinary numbers, in the same order, each
+    /// taken for all lanes before the next, so that a compiler can take two lanes in one
+    /// instruction; the tests the lanes share are made once. Where a number of any lane is not
+    /// ordinary every lane takes the operations themselves.
+    #[inline]
+    pub fn add_products<const L: usize>(sums: &mut [Self; L], n: Self, terms: &[Self; L]) {
+        let all = terms
+            .iter()
+            .fold(ordinary(n.lo) & ordinary(n.hi), |all, t| {
+                all & ordinary(t.lo) & ordinary(t.hi)
+            });
+        let ends = |t: &Self| {
+            let (p, q) = (n.lo * t.lo, n.lo * t.hi);
+            let (r, s) = (n.hi * t.lo, n.hi * t.hi);
+            (cmin(cmin(p, q), cmin(r, s)), cmax(cmax(p, q), cmax(r, s)))
+        };
+        if !(all && Self::add_widened(sums, &terms.each_ref().map(ends))) {
+            for (sum, &t) in sums.iter_mut().zip(terms) {
+                *sum = *sum + n * t;
+            }
+        }
+    }
+
+    /// [`Ivl::add_products`] with exact numbers for the terms: `sums[i] + n.times_point(terms[i])`.
+    #[inline]
+    pub fn add_times_points<const L: usize>(sums: &mut [Self; L], n: Self, terms: &[f64; L]) {
+        let all = (terms.iter()).fold(ordinary(n.lo) & ordinary(n.hi), |all, &t| all & ordinary(t));
+        let ends = |t: f64| {
+            let (p, q) = (n.lo * t, n.hi * t);
+            (cmin(p, q), cmax(p, q))
+        };
+        if !(all && Self::add_widened(sums, &terms.map(ends))) {
+            for (sum, &t) in sums.iter_mut().zip(terms) {
+                *sum = *sum + n.times_point(t);
+            }
+        }
+    }
+
+    /// Adds to each of `sums` the product whose least and greatest end products are `ends`, all
+    /// of them normal, both rounded outward; `false`, and nothing added, where a sum's end is tiny,
+    /// zero, infinite or NaN.
+    #[inline]
+    fn add_widened<const L: usize>(sums: &mut [Self; L], ends: &[(f64, f64); L]) -> bool {
+        let mut to = *sums;
+        let mut direct = true;
+        for (to, &(lo, hi)) in to.iter_mut().zip(ends) {
+            let lo = to.lo + (lo - direct_widening(lo.abs()));
+            let hi = to.hi + (hi + direct_widening(hi.abs()));
+            // An infinite end, of a sum that held one, is [`Ivl::checked`]'s to put right. (A NaN
+            // end fails each comparison.)
+            let plain = |x: f64| (x.abs() >= WIDEN_TINY) & (x.abs() <= f64::MAX);
+            direct &= plain(lo) & plain(hi);
+            *to = Self::new(
+                lo - direct_widening(lo.abs()),
+                hi + direct_widening(hi.abs()),
+            );
+        }
+        if direct {
+            *sums = to;
+        }
+        direct
     }
 
     /// The product by the factors' signs where both are finite and in order, else by the four
@@ -884,6 +953,126 @@ mod tests {
         assert!(norm3_upper([min, 0.0, 0.0]) >= min);
         assert_eq!(norm3_upper([0.0; 3]), 0.0);
         assert_eq!(norm3_upper([f64::NAN, 1.0, 1.0]), f64::INFINITY);
+    }
+
+    /// A row of sums has the bits of its lanes' own operations: on ordinary numbers of every sign
+    /// and order, and with zeros, tiny, huge and infinite numbers and NaN in a sum, a factor or a
+    /// term, in any lane.
+    #[test]
+    fn a_row_of_products_added_has_the_bits_of_each() {
+        let ends = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.3,
+            -7.5e3,
+            1.0e-16,
+            1.0e-300,
+            -1.0e-292,
+            1.0e-160,
+            1.0e160,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        let bits = |x: Ivl| [x.lo.to_bits(), x.hi.to_bits()];
+        let mut rng = scx_base::hash::Rng::new(1855);
+        let mut pick = |odd: bool| {
+            let at = rng.next_u64() as usize;
+            if odd {
+                ends[at % ends.len()]
+            } else {
+                // an ordinary number, one in four a neighbour of another
+                [0.75, -0.75, 1.5, -3.0e-4][at % 4] * (1.0 + rng.next_f64())
+            }
+        };
+        for round in 0..40_000_u32 {
+            // which of the seven intervals hold odd numbers: none in half of the rounds
+            let odd = if round % 2 == 0 { 0 } else { round / 2 % 128 };
+            let mut next = |k: u32| {
+                let (a, b) = (pick(odd >> k & 1 == 1), pick(odd >> k & 1 == 1));
+                // mostly in order, or a point
+                match round / 2 % 5 {
+                    0 => Ivl::new(a, b),
+                    1 => Ivl::from(a),
+                    _ => Ivl::new(a.min(b), a.max(b)),
+                }
+            };
+            let sums = [next(0), next(1), next(2)];
+            let (n, terms) = (next(3), [next(4), next(5), next(6)]);
+            let mut row = sums;
+            Ivl::add_products(&mut row, n, &terms);
+            let mut points = sums;
+            Ivl::add_times_points(&mut points, n, &terms.map(|t| t.lo));
+            for i in 0..3 {
+                let (sum, t) = (sums[i], terms[i]);
+                assert_eq!(bits(row[i]), bits(sum + n * t), "{sum:?} + {n:?} * {t:?}");
+                assert_eq!(bits(row[i]), bits(sum + t * n), "{sum:?} + {t:?} * {n:?}");
+                let one = sum + n.times_point(t.lo);
+                assert_eq!(bits(points[i]), bits(one), "{sum:?} + {n:?} * {}", t.lo);
+            }
+        }
+    }
+
+    /// A sum that is infinite of either sign, or next to it, gets what the operations give it,
+    /// alone in its row or in any lane beside finite ones, in both forms.
+    #[test]
+    fn a_row_with_an_infinite_sum_has_the_bits_of_each() {
+        fn check<const L: usize>(sums: [Ivl; L], n: Ivl, terms: [Ivl; L]) {
+            let bits = |x: Ivl| [x.lo.to_bits(), x.hi.to_bits()];
+            let (mut row, mut points) = (sums, sums);
+            Ivl::add_products(&mut row, n, &terms);
+            Ivl::add_times_points(&mut points, n, &terms.map(|t| t.lo));
+            for i in 0..L {
+                let (sum, t) = (sums[i], terms[i]);
+                let (each, one) = (sum + n * t, sum + n.times_point(t.lo));
+                assert_eq!(
+                    bits(row[i]),
+                    bits(each),
+                    "{sum:?} + {n:?} * {t:?}, lane {i}"
+                );
+                assert_eq!(
+                    bits(points[i]),
+                    bits(one),
+                    "{sum:?} + {n:?} * {}, lane {i}",
+                    t.lo
+                );
+                assert!(!row[i].lo.is_nan() && !row[i].hi.is_nan(), "{:?}", row[i]);
+                assert!(
+                    !points[i].lo.is_nan() && !points[i].hi.is_nan(),
+                    "{:?}",
+                    points[i]
+                );
+            }
+        }
+        let (inf, max) = (f64::INFINITY, f64::MAX);
+        let one = Ivl::from(1.0);
+        let wide = [
+            Ivl::from(inf),
+            Ivl::from(-inf),
+            Ivl::whole(),
+            Ivl::new(1.0, inf),
+            Ivl::new(-inf, 1.0),
+            Ivl::from(max),
+            Ivl::from(-max),
+        ];
+        for sum in wide {
+            for n in [
+                one,
+                -one,
+                Ivl::new(1.049e-16, 1.493e-16),
+                Ivl::new(-0.5, 2.0),
+            ] {
+                check([sum], n, [one]);
+                for lane in 0..3 {
+                    let mut sums = [Ivl::from(0.5), Ivl::new(-3.0, -2.0), Ivl::new(7.0, 8.0)];
+                    sums[lane] = sum;
+                    check(sums, n, [one, Ivl::new(1.5, 1.75), Ivl::new(-2.0, 3.0)]);
+                }
+                check([sum; 3], n, [one; 3]);
+            }
+        }
     }
 
     // Include both signs and both neighbours of each cutoff. Exercise

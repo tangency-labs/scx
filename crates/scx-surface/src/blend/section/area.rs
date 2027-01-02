@@ -59,6 +59,7 @@ use scx_num::eft::two_sum;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 
+use super::absorbed::Absorbed;
 use super::tay::{Tay, area_integrand, area_parts, target_over};
 
 /// The rule's error allowed, relative to the target, spread over `[0, 1]` by width.
@@ -316,7 +317,6 @@ pub(crate) fn derivatives<const K: usize>(n: usize, w0: Ivl, tol: f64) -> Option
             (Some(&x), Some(&g)) => (rule_interval(x, NODE_SLACK), rule_interval(g, WEIGHT_SLACK)),
             _ => (Ivl::whole(), Ivl::whole()),
         });
-    let w_series = Tay::<Ivl, K>::of_terms(w0, Ivl::from(1.0));
     let mut low: [Sum; K] = core::array::from_fn(|_| Sum::new());
     let mut high: [Sum; K] = core::array::from_fn(|_| Sum::new());
     let mut panels = 0_usize;
@@ -347,16 +347,15 @@ pub(crate) fn derivatives<const K: usize>(n: usize, w0: Ivl, tol: f64) -> Option
         for (x, g) in rule {
             let hx = h * x;
             for (t, u) in [(m - hx, rest + hx), (m + hx, rest - hx)] {
-                let (num, den) = area_parts(
-                    n,
-                    Tay::<Ivl, K>::constant(t),
-                    Tay::<Ivl, K>::constant(u),
-                    w_series,
-                    <Tay<Ivl, K> as Ring>::lift,
-                );
-                let f = num / (den * den);
-                for (k, (lo, hi)) in low.iter_mut().zip(high.iter_mut()).enumerate() {
-                    let term = g * h * f.at(k);
+                let quick: [Option<Ivl>; K] =
+                    in_series(n, [t, u, w0], Absorbed::Value).map(Absorbed::known);
+                let f: [Ivl; K] = if quick.iter().all(Option::is_some) {
+                    quick.map(Option::unwrap_or_default)
+                } else {
+                    in_series(n, [t, u, w0], |x| x)
+                };
+                for ((lo, hi), f) in low.iter_mut().zip(high.iter_mut()).zip(f) {
+                    let term = g * h * f;
                     if !term.is_finite() {
                         return None;
                     }
@@ -375,6 +374,23 @@ pub(crate) fn derivatives<const K: usize>(n: usize, w0: Ivl, tol: f64) -> Option
         out.set(k, v);
     }
     Some(out)
+}
+
+/// The integrand at `t`, `u = 1 - t` and `w0 + w` as a series in `w`, in the ring `S` that `of`
+/// takes an interval into.
+fn in_series<S: Ring, const K: usize>(
+    n: usize,
+    [t, u, w0]: [Ivl; 3],
+    of: impl Fn(Ivl) -> S,
+) -> [S; K] {
+    let (num, den) = area_parts(
+        n,
+        Tay::<S, K>::constant(of(t)),
+        Tay::constant(of(u)),
+        Tay::of_terms(of(w0), S::lift(1.0)),
+        <Tay<S, K> as Ring>::lift,
+    );
+    (num / (den * den)).c
 }
 
 /// [`rule_error`] for the series coefficients of [`derivatives`]: the integrand's bound on
