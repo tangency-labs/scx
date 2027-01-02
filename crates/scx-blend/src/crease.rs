@@ -5472,11 +5472,31 @@ fn taken(
     if matches!(overflow, Overflow::End { .. }) {
         // an end wall parted by lines in its plane is one wall (#4597)
         let mut walls: BTreeSet<FaceId> = walls_of.iter().flatten().map(|w| w.face).collect();
+        // (nets past the first line, which nothing before had to read)
+        let mut more = Flats::default();
         for r in &rounds {
             for v in r.ends {
-                let flat = |f| flats.facing(body, f).is_some();
-                let pay = |n| crate::flat::pay(n, budget, cx.stop);
-                walls.extend(rest_of_wall(body, (v, r.faces), flat, pay)?);
+                let rest = loop {
+                    let mut unread = None;
+                    let flat = |f| {
+                        if flats.tried(f) || more.tried(f) {
+                            return flats.facing(body, f).is_some()
+                                || more.facing(body, f).is_some();
+                        }
+                        let read = more.facing_read(body, f, cx.promotes());
+                        unread = read.as_ref().err().copied().or(unread);
+                        read.is_ok_and(|n| n.is_some())
+                    };
+                    let pay = |n| crate::flat::pay(n, budget, cx.stop);
+                    let rest = rest_of_wall(body, (v, r.faces), flat, pay)?;
+                    // (each turn reads a face more)
+                    let Some(f) = unread else { break rest };
+                    more.plane(body, f, r.chain, budget, cx)?;
+                    if !more.tried(f) {
+                        break rest;
+                    }
+                };
+                walls.extend(rest);
             }
         }
         if let Some(face) = opened(body, &at, (&rounds, &ledges_of), walls, &changes, &made) {

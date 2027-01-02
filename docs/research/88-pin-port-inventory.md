@@ -182730,3 +182730,13 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 **Cause.** A contact line is followed past the end of its edge over a limited reach. Under so flat a wall it runs out before it comes to the wall, and the plan calls the end `EndKind::RunsOut` instead of `OnEndFace`. `crease::stopped_under_rise`, which stops a blend on the lower part's plane, was asked at `OnEndFace` only, so `narrow_end`'s square cap at the bend took the end. The run-on is joined to the blend that stops, and found none of its plane there.
 
 **Cure.** `stopped_under_rise` is asked at both kinds. It reads the part and the section, not how far the line was followed. The run-on and the rule before need no change of their own: with the stop right, the piece fits.
+
+## PF13918 and PF13970 as built (2027-01-02): an end wall that turns back, and one cut by lines (#4681, #4597)
+
+**Seen.** A blend higher than the lower part of its end wall was capped square to the edge where that part ends. That is right only where the body goes on past it. Under a wall that leans out less above the bend it took too little without a word, and so it did at a line that parts a flat wall in two faces.
+
+**Now.** Where the wall turns back from the lower part's plane `E`, that plane ends the blend (`narrow_end`, rule 3). The faces that go on in one plane along the support are walked as one wall (`straight_on`), in the cap, in the search for bends and in the check of what a cut may open. Spline faces in that walk are read as planes first.
+
+**Two bends.** The cap may also lie flush on the face `F` above the bend, which is the same end where the wall stays behind `F`. Where the wall comes out past `F`'s plane again within the section (75 degrees, 87 from 1.5 on, 40 from 2 on), that cap cut the blend on the middle part's plane. `comes_out` asks for that, and the blend then ends on `E`'s plane.
+
+**Kept.** Where the wall past `F` runs along the blended edge, `F` is the front of a narrower end and caps the blend flush, as PF8133 recorded it. A wall of 45, 90 and then 0 degrees is read so; with 10 for the 0 it is a wall that bends, and is refused where the blend passes the last bend (`PastSideEdge`).

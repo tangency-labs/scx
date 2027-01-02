@@ -70,6 +70,22 @@ struct Block {
     net: bool,
 }
 
+/// The heights at which `wall` passes through its lowest part's plane, where it stands off it in between.
+fn through_the_lowest(wall: &Wall) -> Vec<f64> {
+    let per = |degrees: f64| {
+        let (s, c) = fmath::sin_cos(degrees.to_radians());
+        c / s
+    };
+    let off = |z: f64| out(wall, z) - out(&wall[..1], z);
+    let tops = wall.iter().skip(1).map(|p| p.0).chain([f64::INFINITY]);
+    (wall.iter().zip(tops))
+        .filter_map(|(&(from, degrees), to)| {
+            let z = from - off(from) / (per(degrees) - per(wall[0].1));
+            (off(from).abs() > 1e-9 && z > from && z < to).then_some(z)
+        })
+        .collect()
+}
+
 impl Block {
     fn of(walls: [Wall; 2]) -> Self {
         Self {
@@ -155,11 +171,13 @@ impl Block {
                 r * (1.0 - s) * long(r * (1.0 - c)) * r * s
             }
         };
-        let mut bends: Vec<f64> = (self.walls.iter().flatten())
-            .filter(|p| p.0 < high)
-            .map(|p| match kind {
-                Kind::Chamfer(..) => p.0,
-                Kind::Round(r) => fmath::acos(1.0 - p.0 / r),
+        let kinks = self.walls.iter().flat_map(through_the_lowest);
+        let mut bends: Vec<f64> = (self.walls.iter().flatten().map(|p| p.0))
+            .chain(kinks)
+            .filter(|z| *z < high)
+            .map(|z| match kind {
+                Kind::Chamfer(..) => z,
+                Kind::Round(r) => fmath::acos(1.0 - z / r),
             })
             .chain([last])
             .collect();
@@ -379,15 +397,27 @@ fn lines_in_a_wall_s_planes_change_no_blend_in_any_style() {
 fn lines_change_nothing_under_a_nearly_level_wall() {
     let wall = bent(80.0, 10.0);
     let whole = Block::both(&wall);
-    for lines in [&[0.7][..], &[0.4, 0.9]] {
+    for (d, right) in [(4.0, 160.381_198_708), (6.0, 467.604_795_843)] {
+        let by_hand = whole.takes(Kind::Chamfer(d, d), EndStyle::AsBefore);
+        assert!((by_hand - right).abs() < 1e-8, "{d}: {by_hand}");
+    }
+    for lines in [&[0.7][..], &[1.2], &[0.4, 0.9]] {
         let parted = Block::both(&with_lines(&wall, lines));
         for kind in [
             Kind::Chamfer(2.5, 2.5),
             Kind::Chamfer(4.0, 4.0),
+            Kind::Chamfer(6.0, 6.0),
             Kind::Round(4.0),
         ] {
             same_as_whole(&whole, &parted, kind);
         }
+        // every face a spline surface
+        let [whole, parted] = [&whole, &parted].map(|b| Block {
+            net: true,
+            ..b.clone()
+        });
+        same_as_whole(&whole, &parted, Kind::Chamfer(4.0, 4.0));
+        same_as_whole(&whole, &parted, Kind::Round(4.0));
     }
 }
 
@@ -451,6 +481,74 @@ fn a_wall_that_turns_back_and_then_out_ends_a_stopped_chamfer_on_its_lowest_plan
     assert!((took - 138.262_966).abs() < 1e-6 && clean, "{took}");
 }
 
+/// The same where the middle part is so steep that a blend can lie flush on it, and was cut on its plane: taken too
+/// little, in every style, or refused. The blend ends on the lowest plane, by hand, or on the whole wall where it is
+/// asked to run on.
+#[test]
+fn a_steep_part_between_two_bends_does_not_end_a_blend() {
+    let wall = |top: f64| vec![(0.0, 75.0), (1.5, 87.0), (2.0, top)];
+    let four = Kind::Chamfer(4.0, 4.0);
+    let plain = Block::both(&wall(40.0));
+    for (ends, right) in [
+        (EndStyle::Square, 133.574_841_753),
+        (EndStyle::RunOn, 135.631_893_414),
+    ] {
+        let by_hand = plain.takes(four, ends);
+        assert!((by_hand - right).abs() < 1e-8, "{ends:?}: {by_hand}");
+    }
+    for top in [40.0, 45.0] {
+        let whole = Block::both(&wall(top));
+        let parted = Block::both(&with_lines(&wall(top), &[0.7]));
+        for block in [&whole, &parted] {
+            ends_low_or_runs_on(block, &[(-HALF, four)]);
+            ends_low_or_runs_on(block, &[(-HALF, Kind::Round(4.0))]);
+        }
+        for d in [3.9, 4.1] {
+            ends_low_or_runs_on(&whole, &one(d));
+        }
+        for (yaw, net) in [(20.0, false), (0.0, true)] {
+            let block = Block {
+                yaw,
+                net,
+                ..whole.clone()
+            };
+            ends_low_or_runs_on(&block, &[(-HALF, four)]);
+        }
+    }
+    // the middle part square to the edge, in no style the end of the blend
+    for net in [false, true] {
+        let block = Block {
+            net,
+            ..Block::both(&vec![(0.0, 75.0), (1.5, 90.0), (2.0, 40.0)])
+        };
+        ends_low_or_runs_on(&block, &[(-HALF, four)]);
+    }
+    // both lower edges, in either order
+    let both = [(-HALF, four), (HALF, Kind::Round(4.0))];
+    ends_low_or_runs_on(&plain, &both);
+    ends_low_or_runs_on(&plain, &[both[1], both[0]]);
+}
+
+/// Under a wall that turns back and then comes out past its lowest plane: `Square` and no style asked end the blend on
+/// that plane, `RunOn` on the wall, by hand and clean, by both kinds of proof.
+fn ends_low_or_runs_on(block: &Block, blends: &[(f64, Kind)]) {
+    let body = block.body();
+    for (ends, like) in [
+        (EndStyle::Square, EndStyle::Square),
+        (EndStyle::AsBefore, EndStyle::Square),
+        (EndStyle::RunOn, EndStyle::RunOn),
+    ] {
+        let want: f64 = blends.iter().map(|b| block.takes(b.1, like)).sum();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("{block:?} {blends:?} {ends:?} {proofs:?}");
+            let (took, _, clean) =
+                taken(block, &body, blends, ends, proofs).unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert!((took - want).abs() < 1e-6, "{case}: {took} for {want}");
+            assert!(clean, "{case}");
+        }
+    }
+}
+
 /// Turned, and with the end walls at a slant to the blended side; spline copies of every face.
 #[test]
 fn a_block_turned_or_slanted_or_of_splines_ends_alike() {
@@ -501,10 +599,14 @@ fn two_sizes_and_both_lower_edges_end_alike() {
 fn a_short_grant_and_a_stop_come_out_as_themselves() {
     let doc = Document::default();
     let lines: Vec<f64> = (1..12).map(|k| 0.12 * f64::from(k)).collect();
+    let two_bends = vec![(0.0, 75.0), (1.5, 87.0), (2.0, 40.0)];
     for (wall, d) in [
         (bent(45.0, 72.0), 4.0),
         (parted(1.47), 1.5),
         (with_lines(&bent(45.0, 72.0), &lines), 4.0),
+        // out past the steep middle part, in one face and in five
+        (two_bends.clone(), 4.0),
+        (with_lines(&two_bends, &[1.6, 1.7, 1.8, 1.9]), 4.0),
     ] {
         let block = Block::both(&wall);
         let body = block.body();

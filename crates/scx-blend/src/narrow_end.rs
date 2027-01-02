@@ -28,7 +28,9 @@
 //! - The body goes on past `E` at `v'`: `F` leaves `E`'s plane there on its outer side, along `F`'s
 //!   edge on `G`. Where `F` turns back instead, as an end wall that leans out less above a bend
 //!   (#4681), the body is on the inner side of `E`'s plane there, and a cap at `v'` square to `t` would
-//!   leave a stub of the edge's corner.
+//!   leave a stub of the edge's corner (rule 3). One flush on `F` is the same end, unless the wall comes out past
+//!   `F`'s plane within the section ([`comes_out`]): that wall bends twice, and ends on `E`'s plane too. A step
+//!   along the edge past `F` is a still narrower end instead, whose front `F` is.
 //! - (1) The cap lies flush on `F` where `F` crosses the run-out. Its plane through
 //!   `v'` must stay past `v`'s section plane over the whole section, so it never cuts the
 //!   chain's own run before its end: across the section's widest span `s` the plane leans
@@ -218,8 +220,13 @@ pub(crate) fn run_out(
         let on_face = (plane.is_some() && c > 0.0 && d * c >= s * (1.0 - c * c).max(0.0).sqrt())
             .then_some((*f, nf));
         // (3) the body turns back past the wall: what of it is there lies on the inner side of `end`'s plane,
-        // which cuts the blend
-        if on_face.is_none() && out.is_some_and(|n| !goes_on(body, n, *f, g, far)) {
+        // which cuts the blend. So it is where `F` would cap it, but the wall comes out past `F` within the section
+        if out.is_some_and(|n| !goes_on(body, n, *f, g, far))
+            && (on_face.is_none() || {
+                let pay = |n| crate::flat::pay(n, budget, stop);
+                comes_out(body, (*f, g), (v, far), (t, nf, square(leg)), tol, pay)?
+            })
+        {
             return Ok(None);
         }
         // (2) otherwise the plane through v' square to the run-out
@@ -250,6 +257,74 @@ pub(crate) fn runs_past(body: &Brep, edge: EdgeId, v: VertexId, end: FaceId, tol
                 .vertex(if a == v { b } else { a })
                 .is_some_and(|w| (vx.point() - w.point()).dot(d) > tol)
     })
+}
+
+/// Whether an end wall comes out past the plane of its face `f` (outward normal `nf`), farther along the support
+/// `side` than `far`, where `f` begins, and within the section's width `across` on it. `false` where it comes out
+/// along the blended edge, `t`: a narrower end stands there, and `f` is its front. Each edge is read by its ends.
+/// `v` is the blended edge's end, and `pay` is asked before each edge is read.
+///
+/// # Errors
+///
+/// `pay`'s.
+// perf: #4681: three edges at the end of each face beside the section, for a cap on a wall that turns back
+fn comes_out<E>(
+    body: &Brep,
+    (f, side): (FaceId, FaceId),
+    (v, far): (VertexId, VertexId),
+    (t, nf, across): (Vec3, Vec3, Vec3),
+    tol: f64,
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<bool, E> {
+    let place = |w: VertexId| body.vertex(w).map(scx_brep::Vertex::point);
+    let (Some(pv), Some(foot)) = (place(v), place(far)) else {
+        return Ok(false);
+    };
+    // where `f` ends on the support
+    let mut end = None;
+    for e in body.vertex(far).iter().flat_map(|x| x.edges()) {
+        pay(1)?;
+        let on = |x: FaceId| e.fins().any(|u| u.face == x);
+        if on(f) && on(side) {
+            let [a, b] = e.ends();
+            end = Some(if a == far { b } else { a });
+        }
+    }
+    let Some(mut at) = end else {
+        return Ok(false);
+    };
+    let mut wall = f;
+    // (the side's loop comes back to `v`)
+    while at != v && at != far {
+        let Some(p) = place(at) else {
+            return Ok(false);
+        };
+        // how far over the section, whose whole width is 1
+        let over = |q: Point3| (q - pv).dot(across) / across.dot(across);
+        let left = 1.0 - over(p);
+        if left.is_nan() || left * across.length() <= tol {
+            return Ok(false);
+        }
+        let Some(on) = straight_on(body, (wall, side), at, &mut pay)? else {
+            return Ok(false);
+        };
+        let Some(q) = place(on.end) else {
+            return Ok(false);
+        };
+        // the edge as far as the section goes
+        let (run, wide) = (q - p, over(q) - over(p));
+        let run = if wide > left {
+            run * (left / wide)
+        } else {
+            run
+        };
+        if (p + run - foot).dot(nf) > tol {
+            let along = run.cross(t).length() <= crate::crease::SMOOTH * run.length();
+            return Ok(!along);
+        }
+        (wall, at) = (on.face, on.end);
+    }
+    Ok(false)
 }
 
 /// The face past a wall's along a support ([`straight_on`]).
@@ -321,7 +396,7 @@ pub(crate) fn straight_on<E>(
 pub(crate) fn rest_of_wall<E>(
     body: &Brep,
     (v, sides): (VertexId, [FaceId; 2]),
-    flat: impl Fn(FaceId) -> bool,
+    mut flat: impl FnMut(FaceId) -> bool,
     mut pay: impl FnMut(u64) -> Result<(), E>,
 ) -> Result<Vec<FaceId>, E> {
     let mut rest = Vec::new();

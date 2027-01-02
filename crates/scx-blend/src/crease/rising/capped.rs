@@ -24,6 +24,20 @@ use scx_num::budget::Budget;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
+/// Whether a wall that runs along a face from `v` to `far`, and from there to `end`, leans out further past `far`,
+/// along the edge's direction `out`. Read by the three corners; where they don't tell, it is taken to.
+fn leans_out(body: &Brep, [v, far, end]: [VertexId; 3], out: Vec3) -> bool {
+    let place = |w: VertexId| body.vertex(w).map(scx_brep::Vertex::point);
+    let (Some(a), Some(b), Some(c)) = (place(v), place(far), place(end)) else {
+        return true;
+    };
+    let (Some(below), Some(above)) = (unit(b - a), unit(c - b)) else {
+        return true;
+    };
+    // square to the lower part, on its outer side
+    unit(out - below * out.dot(below)).is_none_or(|m| above.dot(m) > 0.0)
+}
+
 /// A bend of an end wall on a face beside the edge, and the edge's direction out past its end, a unit.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bend {
@@ -43,6 +57,9 @@ fn corner(body: &Brep, v: VertexId) -> Option<Vec<(EdgeId, Vec<FaceId>)>> {
 /// Where the face `edge` ends on at `v` goes on past `v` along a face beside the edge, as a wall that leans out
 /// does, and comes to an end before a face that may stand across the edge. None at every other end, nor at an edge that a
 /// blend fills.
+///
+/// A wall that turns back past its lower part has no cap there ([`crate::narrow_end`], rule 3), and none is told: a
+/// part of it that stands square to the edge is no cap of the blend's.
 ///
 /// A flat wall ends where the last of its faces in one plane does (#4597): one [`Bend`] there for each of them. A
 /// net is not read as a plane here, so there is one at the end of each net in line as well, which is no cap's.
@@ -92,16 +109,21 @@ pub(crate) fn bends<E>(
             let surface = |f: FaceId| body.face(f).map(Face::surface);
             let flat = |f: FaceId| matches!(surface(f), Some(Surface::Plane(_)));
             let net = |f: FaceId| matches!(surface(f), Some(Surface::Nurbs(_)));
-            let on = if flat(last) || net(last) {
+            let next = if flat(last) || net(last) {
                 crate::narrow_end::straight_on(body, (last, side), far, &mut pay)?
-                    .filter(|o| o.straight && o.end != v && (flat(o.face) || net(o.face)))
             } else {
                 None
             };
+            let turns_back =
+                next.is_some_and(|o| !o.straight && !leans_out(body, [v, far, o.end], out));
+            let on = next.filter(|o| o.straight && o.end != v && (flat(o.face) || net(o.face)));
             let one_plane = on.is_some_and(|o| flat(last) && flat(o.face));
             let across =
                 |f: &FaceId| crate::runout::outward(body, *f).is_none_or(|n| n.dot(out) > ALONG);
-            if !one_plane && let (Some(to), Some(there)) = (body.vertex(far), corner(body, far)) {
+            if !one_plane
+                && !turns_back
+                && let (Some(to), Some(there)) = (body.vertex(far), corner(body, far))
+            {
                 let mut beyond =
                     (there.iter().flat_map(|(_, f)| f)).filter(|f| **f != last && **f != side);
                 if beyond.any(across) {
