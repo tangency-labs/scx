@@ -1451,39 +1451,83 @@ mod tests {
         }
     }
 
-    /// Two rows of unlike end weights with a heavy point beside a knot close to their end, which the
-    /// product and the raised degree have to round: a wall is on both rows, or is not made.
+    /// Two rows of unlike end weights, one with a heavy point and a knot close to an end, which the
+    /// product and the raised degree have to round: each has its wall, on both rows.
     #[test]
-    fn a_wall_that_lost_its_rows_is_not_made() {
-        let (mut made, mut none) = (0, 0);
+    fn walls_beside_a_heavy_point_and_a_close_knot_are_on_their_rows() {
         for e in [1e-3, 1e-6, 1e-9, 1e-11, 1e-13, 1e-15] {
-            for heavy in [1.0, 1e3, 1e6, 1e9, 1e12, 1e15] {
-                let row = |degree: usize, z: f64, weights: Option<Vec<f64>>| {
-                    let mut knots = vec![0.0; degree + 1];
-                    knots.push(1.0 - e);
-                    knots.extend(vec![1.0; degree + 1]);
-                    let knots = KnotVector::new(degree, knots).unwrap();
-                    let points = (0..degree + 2).map(|i| [10.0 * i as f64, (i % 2) as f64, z]);
-                    NurbsCurve::new(knots, points.collect(), weights).unwrap()
-                };
-                let low = row(2, 0.0, Some(vec![1.0, heavy, 1.0, 2.0]));
-                for high in [row(2, 5.0, None), row(3, 5.0, None)] {
-                    for (low, high) in [(&low, &high), (&high, &low)] {
-                        for travel in [Sense::Forward, Sense::Reversed] {
-                            let Some(wall) = wall_of(low, high, travel) else {
-                                none += 1;
-                                continue;
-                            };
-                            made += 1;
-                            let off = off_lines(&wall, [low, high], travel);
-                            assert!(off < 1.1e-6, "{e:e} {heavy:e} {travel:?}: {off:e}");
+            for heavy in [1.0, 1e4, 1e8, 1e12, 1e15] {
+                for (at, near_end) in [0, 1, 2, 3].map(|i| [(i, true), (i, false)]).as_flattened() {
+                    let row = |degree: usize, z: f64, weights: Option<Vec<f64>>| {
+                        let mut knots = vec![0.0; degree + 1];
+                        knots.push(if *near_end { 1.0 - e } else { e });
+                        knots.extend(vec![1.0; degree + 1]);
+                        let knots = KnotVector::new(degree, knots).unwrap();
+                        let points = (0..degree + 2).map(|i| [10.0 * i as f64, (i % 2) as f64, z]);
+                        NurbsCurve::new(knots, points.collect(), weights).unwrap()
+                    };
+                    let mut weights = vec![1.0, 1.0, 1.0, 2.0];
+                    weights[*at] *= heavy;
+                    let low = row(2, 0.0, Some(weights));
+                    for high in [row(2, 5.0, None), row(3, 5.0, None)] {
+                        for (low, high) in [(&low, &high), (&high, &low)] {
+                            for travel in [Sense::Forward, Sense::Reversed] {
+                                let wall = wall_of(low, high, travel).unwrap();
+                                let off = off_lines(&wall, [low, high], travel);
+                                assert!(off < 1e-12, "{e:e} {heavy:e} {at} {near_end}: {off:e}");
+                            }
                         }
                     }
                 }
             }
         }
-        println!("{made} walls, {none} refused");
-        assert!(made > 0 && none > 0, "{made} {none}");
+    }
+
+    /// The rows are compared with the rims as given: a wall `within` 1e-6 of them is made, and none
+    /// where nothing but the same numbers will do, since the cut rounds. The comparison is paid, and a
+    /// stop ends it.
+    #[test]
+    fn a_wall_is_held_to_the_rims_given() {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.5, 1.5, 1.5]).unwrap();
+        let points = |z: f64| vec![[1.0, 0.0, z], [1.0, 2.0, z], [10.123456, 2.4, z]];
+        let rim = |z: f64| {
+            let c = NurbsCurve::new(knots.clone(), points(z), Some(vec![1.0, 3.0, 2.0]));
+            Curve::Nurbs(Arc::new(c.unwrap()))
+        };
+        let (low, high) = (rim(0.0), rim(1.8));
+        let id = EdgeId::from_raw;
+        let edges = WallEdges {
+            low: id(0),
+            high: id(1),
+            start: id(2),
+            end: id(3),
+        };
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let made = |within: f64, grant: u64, stop: &Stop| {
+            let rims = [Ruled::Rim(&low), Ruled::Rim(&high)];
+            let mut budget = Budget::new(grant);
+            let made = ruled(
+                rims,
+                over,
+                Sense::Forward,
+                &edges,
+                within,
+                &mut budget,
+                stop,
+            );
+            made.map(|m| (m.is_some(), budget.used()))
+        };
+        let clear = Stop::new();
+        let (stands, price) = made(1e-6, u64::MAX, &clear).unwrap();
+        assert!(stands && price > 2, "{price}");
+        assert!(!made(0.0, u64::MAX, &clear).unwrap().0);
+        assert!(made(1e-6, price, &clear).unwrap().0);
+        let short = made(1e-6, price - 1, &clear);
+        assert!(matches!(short, Err(OffsetError::Exhausted)));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = made(1e-6, u64::MAX, &stop);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)));
     }
 
     /// Rows of degree 2 and 3 whose weights run evenly in powers from 1 to unlike ends: a wall on

@@ -183099,7 +183099,10 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - a product that would pass degree 31;
 - two rows that don't weigh the same at their ends, to 8 roundings, as they are stored in the wall.
 
-The points between the ends are kept to the rounding of the product, which no record bounds: the record of a fitted image is that of its fit.
+**The rows are compared with what was given.** The cut, the product, a raised degree and inserted knots each round, and a heavy control point can make much of that. A line weighted 1, 2^52, 1 with a knot 2^-52 past the rim's end lost the heavy point's share when cut, and the wall was 2.86 mm off with nothing said.
+- The cut of a rim takes both factors from the knots (`trimmed_direct`).
+- Each row of the finished wall is compared with the curve it was made from, a spline rim as given and before its cut, at every parameter (`scx_nurbs::deviation::distance_by_weight`, a bound with its roundings). More than the body's resolution (1e-6 mm) apart, or no bound: refused as `Sheet(Wall)`. A conic's row is compared with its form or fit.
+- The bound itself is not recorded: the record of a fitted image is that of its fit.
 
 **Pin.** Its ruled wall (`create_edge_edge_blend`, `create_ruled_surface`) has no test of the weights, and it builds such sheets: at ad0b97bd24 a saddle with corners 4 up and down, by 1, has 118.38355 to 118.38358 for the weights none, 1:2, 4:1 and 1:2:3:6 (118.38358 by hand), and a flat quarter ring between a circle of 8 and a chord, by 2, has 91.530963 to 91.530967 for three sets of weights (91.530965).
 

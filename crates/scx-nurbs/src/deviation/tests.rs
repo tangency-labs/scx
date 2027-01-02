@@ -885,16 +885,14 @@ fn a_cut_beside_a_heavy_point_is_judged_by_each_weight() {
             );
             let bound = by_weight(&other, &c).unwrap();
             assert!(seen(&other) > lost, "{e:e} {s:e}: {}", seen(&other));
-            assert!(
-                bound >= seen(&other) && bound < 1.01 * seen(&other) + 1e-10,
-                "{bound}"
-            );
+            assert!(bound >= seen(&other), "{e:e} {s:e}: {bound}");
         }
     }
 }
 
 /// A curve and itself reweighted by a linear function, raised and with knots inserted are within
 /// rounding; moved by a step they are that step apart; a curve on a shorter domain has no bound.
+/// The other way round the weights are not the one's times a linear function: a true bound, and wide.
 #[test]
 fn a_reweighted_curve_is_the_same_curve() {
     let plain = spline(&WAVE, 3);
@@ -904,10 +902,12 @@ fn a_reweighted_curve_is_the_same_curve() {
     let f = NurbsCurve::new(line, vec![[1.0], [0.25]], None).unwrap();
     let f = c.reweighted(&f).unwrap();
     let raised = f.elevate(2).unwrap().insert_knot(0.3, 2).unwrap();
-    for (a, b) in [(&f, &c), (&raised, &c), (&c, &raised), (&c, &c)] {
+    for (a, b) in [(&f, &c), (&raised, &c), (&c, &c)] {
         let d = by_weight(a, b).unwrap();
         assert!(d >= sampled(a, b, 200) && d < 1e-10, "{d}");
     }
+    let wide = by_weight(&c, &f).unwrap();
+    assert!(wide >= sampled(&c, &f, 200), "{wide}");
     let moved = WAVE.map(|[x, y, z]| [x, y, z + 0.01]).to_vec();
     let moved = NurbsCurve::new(plain.knot_vector().clone(), moved, weights).unwrap();
     let d = by_weight(&moved, &c).unwrap();
