@@ -59,7 +59,8 @@ fn shift_near_one(x: f64) -> i64 {
 /// How far a curve or a surface made of the stored products `weighted[i]` of `points[i]` and its
 /// weight lies at most, over its domain, from the polynomial one with the control points `points`
 /// at the same parameters, where every weight is one number. `None` where the weights differ or
-/// there are none.
+/// there are none, where the one is not above 0 and finite, which no curve has, and where there are
+/// not as many products as points: what has no partner would be left out of the distance.
 ///
 /// The common weight `w` cancels algebraically, but the products are rounded: a point is the
 /// average, by the basis, of `weighted[i] / w`, so it lies within the largest distance of one of
@@ -76,7 +77,8 @@ pub fn one_weight_gap<const D: usize>(
     weights: &[f64],
 ) -> Option<f64> {
     let &first = weights.first()?;
-    if weights.iter().any(|&w| w != first) {
+    let sound = first > 0.0 && first.is_finite() && weighted.len() == points.len();
+    if !sound || weights.iter().any(|&w| w != first) {
         return None;
     }
     // Near the ends of a double's range a reciprocal underflows or overflows: products and weight
@@ -157,6 +159,18 @@ mod tests {
         );
         assert_eq!(one_weight_gap(&many_bits, &many_bits, &[1.0, 2.0]), None);
         assert_eq!(one_weight_gap(&many_bits, &many_bits, &[]), None);
+        // a product or a point too few, where those that have a partner are exact
+        let [one, two] = [&few_bits[..1], &few_bits[..]];
+        for (points, weighted) in [(two, one), (one, two), (two, &[]), (&[], two)] {
+            assert_eq!(one_weight_gap(points, weighted, &[1.0, 1.0]), None);
+        }
+        // a weight no curve has, at the point 0 too, where every product is 0 as well
+        for w in [0.0, -0.0, -1.0, f64::INFINITY, f64::NAN] {
+            for p in [[0.0, 0.0], [0.1, 5.0]] {
+                let q = p.map(|x| x * w);
+                assert_eq!(one_weight_gap(&[p], &[q], &[w]), None, "{w} {p:?}");
+            }
+        }
     }
 
     /// One shape at sizes from the least double to near the greatest comes out as one set of
