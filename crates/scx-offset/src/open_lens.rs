@@ -140,18 +140,22 @@ fn by_topology(body: &Brep, e: EdgeId, open: &BTreeSet<FaceId>) -> Option<(FaceI
 
 /// The moved surfaces of `faces` of `body`, each by `thickness` away from its material, in
 /// that order, with their maps from the source's uv; `None` where an offset is refused.
+///
+/// # Errors
+///
+/// As [`answered`].
 fn moved(
     body: &Brep,
     faces: [FaceId; 2],
     thickness: Length,
-    cx: &Cx<'_>,
-) -> Option<[SurfaceOffset; 2]> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[SurfaceOffset; 2]>, OffsetError> {
     let asks = faces.map(|f| (f, thickness));
     let aim = body.resolution().zone().mm();
-    let mut budget = Budget::unlimited();
     // Detection only: a moved surface that is refused (a collapse) is no lens here, and the
     // offset itself names that refusal.
-    let made = offsets_by(body, &asks, cx.stop, |face, along| {
+    let made = offsets_by(body, &asks, stop, |face, along| {
         // A NURBS or procedural column's offset is made over its face's box (the pin's
         // offset of `N2`), and read through its certified net ([`Column::of`]); every
         // other kind's offset is O(1) and reads no box (a cone's would read its `v` range,
@@ -164,13 +168,36 @@ fn moved(
             along,
             || if spline { face.uv_box() } else { None },
             aim,
-            &mut budget,
-            cx.stop,
+            budget,
+            stop,
         )
-    })
-    .ok()?;
+    });
+    let Some(made) = answered(made, budget, stop)? else {
+        return Ok(None);
+    };
     let at = |i: usize| made.get(i).map(|m| m.3.clone());
-    Some([at(0)?, at(1)?])
+    Ok(at(0).zip(at(1)).map(|(round, column)| [round, column]))
+}
+
+/// What a step of the look for a lens made, `None` where it refused: that is no lens here. The
+/// caller's stop and its spent budget are no refusal. They are asked of `stop` and `budget`
+/// themselves, as a step says `Exhausted` of a limit of its own too, and of a net not proved within
+/// the zone.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+fn answered<T, E>(
+    made: Result<T, E>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<T>, OffsetError> {
+    if let Ok(made) = made {
+        return Ok(Some(made));
+    }
+    stop.check().map_err(|_| OffsetError::Stopped)?;
+    budget.charge(0).map_err(|_| OffsetError::Exhausted)?;
+    Ok(None)
 }
 
 /// The radius of column `s` (a cylinder or a cone whose axis is along `out`) at the heights
@@ -258,14 +285,15 @@ fn tangent_edges(
     Some(([ea, eb], la.origin(), dir))
 }
 
-/// `E` of `body` as an open lens whose offsets part (module docs), decided in closed form.
-fn parting(
+/// `E` of `body` as an open lens by its faces and edges alone, before anything is moved, and the
+/// step's wall there: the plane through the tangent line along the open face's normal, from the open
+/// plane down to the round's offset, `|thickness|` below it.
+fn candidate(
     body: &Brep,
     e: EdgeId,
     open: &BTreeSet<FaceId>,
     thickness: Length,
-    cx: &Cx<'_>,
-) -> Option<Lens> {
+) -> Option<(Lens, Wall)> {
     let (o, [n1, n2]) = by_topology(body, e, open)?;
     let tol = body.resolution().zone().mm();
     let (on, out) = outward_plane(body.face(o)?)?;
@@ -276,45 +304,69 @@ fn parting(
             && matches!(body.face(r).map(scx_brep::Face::surface), Some(Surface::Cylinder(c))
                 if tangent_to(c, on, out, tol))
     })?;
-    let ([la, lb], at, dir) = tangent_edges(body, o, round, ends, tol)?;
-    let [moved_round, moved_col] = moved(body, [round, column], thickness, cx)?;
-    // The step's wall: the plane through the tangent line along the open face's normal, from
-    // the open plane down to the round's offset, `|thickness|` below it.
-    let w = *out.cross(dir).normalized()?;
-    let t = thickness.mm().abs();
-    // A cylinder or cone along the open face's normal is decided in closed form: the moved
-    // column misses the wall where its radius at both heights stays short of the axis's
-    // distance from the wall (a cone's radius runs linearly between them; a cylinder's is
-    // one). Any other column is decided as the pin decides every one, by whether its offset
-    // meets the round's ([`misses_step`]).
-    let parts = if let Some((radii, d)) =
-        column_radii(&moved_col.surface, (on, out), [0.0, -t], (at, w), tol)
-    {
-        radii.iter().all(|r| d.abs() > r + tol)
-    } else {
-        let wall = Wall {
-            at,
-            dir,
-            normal: w,
-            out,
-            depth: t,
-            edges: [la, lb],
-        };
-        misses_step(body, [round, column], [&moved_round, &moved_col], &wall, cx)?
-    };
-    parts.then_some(Lens {
+    let (edges, at, dir) = tangent_edges(body, o, round, ends, tol)?;
+    let lens = Lens {
         edge: e,
         open: o,
         round,
         column,
         ends,
-    })
+    };
+    let wall = Wall {
+        on,
+        at,
+        dir,
+        normal: *out.cross(dir).normalized()?,
+        out,
+        depth: thickness.mm().abs(),
+        edges,
+    };
+    Some((lens, wall))
+}
+
+/// `E` of `body` as an open lens whose offsets part (module docs).
+///
+/// # Errors
+///
+/// As [`answered`].
+fn parting(
+    body: &Brep,
+    e: EdgeId,
+    open: &BTreeSet<FaceId>,
+    thickness: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Lens>, OffsetError> {
+    let Some((lens, wall)) = candidate(body, e, open, thickness) else {
+        return Ok(None);
+    };
+    let faces = [lens.round, lens.column];
+    let Some([moved_round, moved_col]) = moved(body, faces, thickness, budget, stop)? else {
+        return Ok(None);
+    };
+    let tol = body.resolution().zone().mm();
+    let (top, side) = ((wall.on, wall.out), (wall.at, wall.normal));
+    let heights = [0.0, -wall.depth];
+    // A cylinder or cone along the open face's normal is decided in closed form: the moved
+    // column misses the wall where its radius at both heights stays short of the axis's
+    // distance from the wall (a cone's radius runs linearly between them; a cylinder's is
+    // one). Any other column is decided as the pin decides every one, by whether its offset
+    // meets the round's ([`misses_step`]).
+    let parts = if let Some((radii, d)) = column_radii(&moved_col.surface, top, heights, side, tol)
+    {
+        radii.iter().all(|r| d.abs() > r + tol)
+    } else {
+        let moved = [&moved_round, &moved_col];
+        misses_step(body, faces, moved, &wall, budget, stop)?.unwrap_or(false)
+    };
+    Ok(parts.then_some(lens))
 }
 
 /// The step's wall of a lens: the plane through the tangent line (through `at` along unit
-/// `dir`) normal to `normal`, from the open plane (outward normal `out`) down `depth`, along
-/// the two tangent edges `edges`.
+/// `dir`) normal to `normal`, from the open plane (through `on`, outward normal `out`) down
+/// `depth`, along the two tangent edges `edges`.
 struct Wall {
+    on: Point3,
     at: Point3,
     dir: Vec3,
     normal: Vec3,
@@ -373,20 +425,31 @@ fn moved_box(body: &Brep, f: FaceId, moved: &SurfaceOffset) -> Option<Extent2d> 
 /// before) where a box cannot be read, or where the intersector cannot answer a pair or
 /// answers it only through its own fallback (`Traced::owed`): the lens is decided from a
 /// direct answer or not at all.
+///
+/// # Errors
+///
+/// As [`answered`].
 fn misses_step(
     body: &Brep,
     [round, column]: [FaceId; 2],
     [moved_round, moved_col]: [&SurfaceOffset; 2],
     wall: &Wall,
-    cx: &Cx<'_>,
-) -> Option<bool> {
-    let col_box = moved_box(body, column, moved_col)?;
-    let round_box = moved_box(body, round, moved_round)?;
-    let (plane, strip) = wall.strip(body)?;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, OffsetError> {
+    let (Some(col_box), Some(round_box), Some((plane, strip))) = (
+        moved_box(body, column, moved_col),
+        moved_box(body, round, moved_round),
+        wall.strip(body),
+    ) else {
+        return Ok(None);
+    };
     let res = body.resolution();
-    let (col, col_acc) = Column::of(&moved_col.surface, res.zone().mm(), cx)?;
+    let read = Column::of(&moved_col.surface, res.zone().mm(), budget, stop)?;
+    let Some((col, col_acc)) = read else {
+        return Ok(None);
+    };
     for (s, e) in [(&moved_round.surface, round_box), (&plane, strip)] {
-        let mut budget = Budget::unlimited();
         // Detection only, no second try: a pair the intersector refuses is no lens, and the
         // face-by-face offset names its own refusal as before.
         let answer = scx_ssi::intersect(
@@ -397,23 +460,25 @@ fn misses_step(
             [col_acc, Accuracy::ZERO],
             res,
             res.zone(),
-            &mut budget,
-            cx.stop,
-        )
-        .ok()?;
+            budget,
+            stop,
+        );
+        let Some(answer) = answered(answer, budget, stop)? else {
+            return Ok(None);
+        };
         let meets = match answer {
             Answer::Closed(Intersection::Empty) => false,
             Answer::Closed(_) => true,
             Answer::Traced(t) if t.debts().next().is_none() => {
                 !(t.branches.is_empty() && t.touches.is_empty() && t.coincident.is_empty())
             }
-            Answer::Traced(_) => return None,
+            Answer::Traced(_) => return Ok(None),
         };
         if meets {
-            return Some(false);
+            return Ok(Some(false));
         }
     }
-    Some(true)
+    Ok(Some(true))
 }
 
 /// How a moved column is read by the intersector: as it is, or, for a procedural offset (a
@@ -428,15 +493,24 @@ enum Column {
 impl Column {
     /// `moved`'s reading within `aim`, with its accuracy; `None` (no lens) where a
     /// procedural offset has no certified net within `aim`.
-    fn of(moved: &Surface, aim: f64, cx: &Cx<'_>) -> Option<(Self, Accuracy)> {
-        let mut budget = Budget::unlimited();
-        match certified_offset_net(moved, aim, &mut budget, cx.stop).ok()? {
-            Some(net) => Some((
-                Self::Net(net.net),
-                Accuracy::new(Length::from_mm(net.bound))?,
-            )),
-            None => Some((Self::Itself, Accuracy::ZERO)),
-        }
+    ///
+    /// # Errors
+    ///
+    /// As [`answered`].
+    fn of(
+        moved: &Surface,
+        aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Self, Accuracy)>, OffsetError> {
+        let net = certified_offset_net(moved, aim, budget, stop);
+        Ok(match answered(net, budget, stop)? {
+            Some(Some(net)) => {
+                Accuracy::new(Length::from_mm(net.bound)).map(|bound| (Self::Net(net.net), bound))
+            }
+            Some(None) => Some((Self::Itself, Accuracy::ZERO)),
+            None => None,
+        })
     }
 
     fn surface<'a>(&'a self, moved: &'a Surface) -> &'a Surface {
@@ -456,10 +530,20 @@ fn tangent_to(c: &Cylinder, on: Point3, n: Vec3, tol: f64) -> bool {
 }
 
 /// The open lenses of an inward shell of `body` open at `open` with walls `thickness`.
-fn lenses(body: &Brep, open: &BTreeSet<FaceId>, thickness: Length, cx: &Cx<'_>) -> Vec<Lens> {
+///
+/// # Errors
+///
+/// As [`answered`].
+fn lenses(
+    body: &Brep,
+    open: &BTreeSet<FaceId>,
+    thickness: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Lens>, OffsetError> {
     let mut found: Vec<Lens> = Vec::new();
     for edge in body.edges() {
-        if let Some(l) = parting(body, edge.id(), open, thickness, cx) {
+        if let Some(l) = parting(body, edge.id(), open, thickness, budget, stop)? {
             // A face in two lenses is not built: each rewiring reads the other's edges.
             let shares = found.iter().any(|f| {
                 [f.open, f.round, f.column]
@@ -467,12 +551,12 @@ fn lenses(body: &Brep, open: &BTreeSet<FaceId>, thickness: Length, cx: &Cx<'_>) 
                     .any(|x| [l.round, l.column].contains(x))
             });
             if shares {
-                return Vec::new();
+                return Ok(Vec::new());
             }
             found.push(l);
         }
     }
-    found
+    Ok(found)
 }
 
 /// The closed NURBS curve `n` begun at `from` and run once round by the same parameter, its
@@ -516,7 +600,8 @@ fn turn_from(t: f64, from: f64, turn: f64) -> f64 {
 /// shape is not one this rewires (the face-by-face offset refuses it so too);
 /// [`OffsetDefect::Pcurve`] or [`OffsetDefect::Finish`] where the rewired faces' pcurves or
 /// the body cannot be written; [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] in the
-/// merge of a lens's ends or the fit of a pcurve, both charged to `budget`, the caller's own.
+/// look for a lens, the merge of its ends or the fit of a pcurve, all charged to `budget`, the
+/// caller's own.
 pub(crate) fn rewired(
     body: &Brep,
     open: &BTreeSet<FaceId>,
@@ -527,7 +612,7 @@ pub(crate) fn rewired(
     if thickness.mm() >= 0.0 || open.is_empty() {
         return Ok(None);
     }
-    let found = lenses(body, open, thickness, cx);
+    let found = lenses(body, open, thickness, budget, cx.stop)?;
     if found.is_empty() {
         return Ok(None);
     }
@@ -879,6 +964,7 @@ fn rewire(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::OffsetNetError;
     use scx_surface::Cone;
 
     /// A cone column's radius runs linearly with the height along the open face's normal,
@@ -927,21 +1013,12 @@ mod tests {
         assert!(column_radii(&c, open, [0.0, -1.0], wall, tol).is_none());
     }
 
-    /// The merge of a lens's ends is on the caller's balance: a unit, and one for each run of another
-    /// point brought, left there where it ends well, a unit short, or at a stop.
-    #[test]
-    fn a_lens_is_paid_from_the_callers_balance() {
-        use scx_boolean::{BooleanOp, boolean};
-        use scx_brep::op::PlainCx;
-        const SPENT: u64 = 700;
-        let doc = scx_brep::Document::default();
-        let mut own = PlainCx::new();
-        let mut cx = own.cx(&doc);
+    /// A box, its top edge at y = 7.15 rounded 3.3, and `boss` across the round's edge on the top; and
+    /// the top, the face to open.
+    fn with_boss(boss: &Brep, cx: &mut Cx<'_>) -> (Brep, BTreeSet<FaceId>) {
         let mm = Length::from_mm;
-        // a box, its top edge at y = 7.15 rounded 3.3, and a boss across the round's edge on the top
-        let at = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
-        let size = [23.9, 14.3, 11.0].map(mm);
-        let block = scx_make::block(&at(11.2, -7.15, 0.0), size, &mut cx).unwrap();
+        let at = Frame::new(Point3::new(11.2, -7.15, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&at, [23.9, 14.3, 11.0].map(mm), cx).unwrap();
         let on = |p: Point3| (p.z - 11.0).abs() < 1e-9 && (p.y - 7.15).abs() < 1e-9;
         let rim = |e: &scx_brep::Edge<'_>| on(e.start().point()) && on(e.end().point());
         let ask = scx_blend::BlendAsk {
@@ -949,17 +1026,33 @@ mod tests {
             size: scx_blend::Size::Radius(mm(3.3)),
             section: scx_surface::blend::Section::Circle,
         };
-        let round = scx_blend::blend(&block.body, &[ask], &mut cx).unwrap();
-        let boss = scx_make::cylinder(&at(16.5, 0.0, 10.5), mm(4.3), mm(9.3), &mut cx).unwrap();
-        let body = boolean(&round.done.body, &boss.body, BooleanOp::Union, &mut cx).unwrap();
-        let body = body.body;
+        let round = scx_blend::blend(&block.body, &[ask], cx).unwrap();
+        let op = scx_boolean::BooleanOp::Union;
+        let body = (scx_boolean::boolean(&round.done.body, boss, op, cx).unwrap()).body;
         let flat = |f: &scx_brep::Face<'_>| {
             matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() > 0.5
                 && (p.frame().origin().z - 11.0).abs() < 1e-9)
         };
         let open = BTreeSet::from([body.faces().find(flat).unwrap().id()]);
+        (body, open)
+    }
+
+    /// The merge of a lens's ends is on the caller's balance: a unit, and one for each run of another
+    /// point brought, left there where it ends well, a unit short, or at a stop.
+    #[test]
+    fn a_lens_is_paid_from_the_callers_balance() {
+        use scx_brep::op::PlainCx;
+        const SPENT: u64 = 700;
+        let doc = scx_brep::Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let mm = Length::from_mm;
+        let at = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let boss = scx_make::cylinder(&at(16.5, 0.0, 10.5), mm(4.3), mm(9.3), &mut cx).unwrap();
+        let (body, open) = with_boss(&boss.body, &mut cx);
         let wall = mm(-1.1);
-        let [lens] = lenses(&body, &open, wall, &cx)[..] else {
+        let [lens] = lenses(&body, &open, wall, &mut Budget::unlimited(), cx.stop).unwrap()[..]
+        else {
             unreachable!("one lens")
         };
 
@@ -991,5 +1084,87 @@ mod tests {
             let (ended, took) = made(u64::MAX, &set);
             assert!(!matches!(ended, Ok(true)) && took == 0, "{ended:?}");
         }
+    }
+
+    /// A column that no closed form decides is asked of the intersector, and a net of its certified
+    /// offset first: that is on the caller's balance too. Whatever grant is short ends it as a spent
+    /// budget and a set stop as a stop, never as a body with no lens.
+    #[test]
+    fn the_look_at_a_column_is_paid_from_the_callers_balance() {
+        use scx_brep::op::{PlainCx, Proofs};
+        let doc = scx_brep::Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let mm = Length::from_mm;
+        // a rod leaning 5 degrees, its foot in the box
+        let lean = 5.0_f64.to_radians();
+        let way = Vec3::new(scx_num::fmath::sin(lean), 0.0, scx_num::fmath::cos(lean));
+        let foot = Point3::new(16.5, 0.0, 10.5);
+        let leaned = Frame::new(foot - way * 3.0, way, -Vec3::Y).unwrap();
+        let rod = scx_make::cylinder(&leaned, mm(4.3), mm(15.0), &mut cx).unwrap();
+        let (leaning, top) = with_boss(&rod.body, &mut cx);
+        // an upright one, its wall the cylinder's net
+        let upright = Frame::new(foot, Vec3::Z, Vec3::new(0.8, 0.6, 0.0)).unwrap();
+        let rod = scx_make::cylinder(&upright, mm(4.3), mm(9.3), &mut cx).unwrap();
+        let (round, top_round) = with_boss(&rod.body, &mut cx);
+        let wall = (round.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 4.0))
+            .unwrap();
+        let id = wall.id();
+        let net = wall.surface().to_nurbs(&wall.uv_box().unwrap()).unwrap();
+        let net = std::sync::Arc::new(net).with_smooth_periods();
+        let mut d = round.edit();
+        d.face_mut(id).unwrap().surface = Surface::Nurbs(net);
+        let (free, set) = (Stop::new(), Stop::new());
+        let all = &mut Budget::unlimited();
+        d.write_pcurves_fitting(id, &doc, Proofs::Prove, all, &free)
+            .unwrap();
+        let as_net = d.finish(&doc).unwrap().0;
+        set.set();
+        for (what, body, open) in [("leaning", &leaning, top), ("a net", &as_net, top_round)] {
+            let mut made = |grant: u64, stop: &Stop| {
+                let mut left = Budget::new(grant);
+                let cx = own.cx_stopping(&doc, stop);
+                let got = rewired(body, &open, mm(-1.1), &mut left, &cx);
+                (got.map(|b| b.is_some()), left.used())
+            };
+            let (got, cost) = made(u64::MAX, &free);
+            assert_eq!(got, Ok(true), "{what}");
+            assert_eq!(made(cost, &free).0, Ok(true), "{what}");
+            let tenths = (0..10).map(|k| cost * k / 10);
+            for grant in tenths.chain([1, 2, cost - 1]) {
+                let short = made(grant, &free).0;
+                assert_eq!(
+                    short,
+                    Err(OffsetError::Exhausted),
+                    "{what}: {grant} of {cost}"
+                );
+            }
+            assert_eq!(made(u64::MAX, &set).0, Err(OffsetError::Stopped), "{what}");
+        }
+    }
+
+    /// A step that gives up within its own limits says `Exhausted` too: that is a refusal, no lens, as
+    /// long as the caller's budget is not at its end and its stop not set.
+    #[test]
+    fn a_steps_own_limit_is_no_end_of_the_callers() {
+        let fell_short = || {
+            let e = OffsetNetError::NotCertified {
+                proof: scx_surface::OffsetProof::Certified,
+                bound: 1.0,
+            };
+            assert_eq!(e.kind(), scx_base::error::ErrorKind::Exhausted);
+            Err::<(), _>(e)
+        };
+        let (free, set) = (Stop::new(), Stop::new());
+        set.set();
+        let mut left = Budget::new(5);
+        left.charge(5).unwrap();
+        assert_eq!(answered(fell_short(), &mut left, &free), Ok(None));
+        let stopped = answered(fell_short(), &mut left, &set);
+        assert_eq!(stopped, Err(OffsetError::Stopped));
+        assert!(left.charge(1).is_err());
+        let spent = answered(fell_short(), &mut left, &free);
+        assert_eq!(spent, Err(OffsetError::Exhausted));
     }
 }
