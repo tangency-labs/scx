@@ -2,6 +2,7 @@
 //! Truth tests of [`nurbs_health`]: each flagged net is built so the flaw is a fact of the
 //! surface, checked here from the surface itself, and each healthy one is shown free of it.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1084,7 +1085,6 @@ fn sides_parting_slowly_from_a_shared_corner_do_not_overlap_but_coinciding_ones_
 fn sides_meeting_at_both_ends_and_parting_between_do_not_overlap_but_coinciding_ones_do() {
     use scx_curve::Curve;
     use scx_curve::proximity::Overlap;
-    use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     let knots = [
         0.0,
