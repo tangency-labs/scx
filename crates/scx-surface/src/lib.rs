@@ -314,7 +314,9 @@ pub use swept_quadric::{
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use to_nurbs::restricted_from;
 pub use torus::Torus;
-pub use trim_cut::{MarginCut, MarginKept, OtherSides, cut_margin, cut_margin_at_part};
+pub use trim_cut::{
+    MarginCut, MarginKept, OtherSides, cut_margin, cut_margin_at_part, run_on_past_sliver,
+};
 pub use trim_image::{
     HEADING_PIECES, ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_heading, certify_image,
     certify_stretch, heads_within,

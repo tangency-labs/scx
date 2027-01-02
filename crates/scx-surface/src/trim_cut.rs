@@ -89,6 +89,86 @@ pub fn cut_margin_at_part(n: &NurbsSurface<3>, keep: Extent2d) -> Result<MarginC
     cut(n, keep, OtherSides::Inside, true)
 }
 
+/// `n` with a last span that is no more than a sliver of it given up, and the span before it run on by
+/// its own polynomial to the net's own end: for a net that folds there and nowhere a cut of its margin
+/// can take away, since `keep` ends on the sliver. Such a span comes of a surface cut a hair past one of
+/// its knots (a rim's torus past the quarter of its tube); its control points stand closer together
+/// than the fit's own accuracy, in any order. A side is asked where `keep` runs past the knot the
+/// span starts at, and the span is no longer than a thousandth of the diagonal of `keep`, the length a
+/// cut leaves no shorter span than.
+///
+/// The domain stays. [`MarginCut::moved`] is proved over all of it and over all of `keep`, which may
+/// run past any end of the net: there each net goes on as its end piece's own polynomial, and the two
+/// part faster than on the sliver. Both are continued over the box that holds the domain and `keep`
+/// ([`NurbsSurface::extended_within`]) and compared there span by span ([`restriction_error`]); what
+/// the two continuations lose to rounding is added.
+///
+/// # Errors
+///
+/// [`MarginKept`], the net as it was: [`MarginKept::NoRoom`] with no such side,
+/// [`MarginKept::Changed`] also where a net cannot be continued over `keep` (a weight that is not
+/// positive there) or how far the two part is not bounded.
+// perf: for each such side a cut and a run-on; then, once, both nets continued and their Bezier pieces
+pub fn run_on_past_sliver(n: &NurbsSurface<3>, keep: Extent2d) -> Result<MarginCut, MarginKept> {
+    if !core::ptr::eq(n.formula(), n) {
+        return Err(MarginKept::Piece);
+    }
+    let axes = [ParamAxis::U, ParamAxis::V];
+    if axes
+        .iter()
+        .any(|&a| n.period(a).is_some() || !n.knot_vector(a).is_clamped())
+    {
+        return Err(MarginKept::NoEnd);
+    }
+    let long = SNAP * Vec2::new(keep.x_max() - keep.x_min(), keep.y_max() - keep.y_min()).length();
+    let d = n.domain();
+    let mut out: Option<NurbsSurface<3>> = None;
+    for axis in axes {
+        let (ends, held) = match axis {
+            ParamAxis::U => (d.x_interval(), keep.x_interval()),
+            ParamAxis::V => (d.y_interval(), keep.y_interval()),
+        };
+        let knots = n.knots(axis);
+        let low = (knots.iter().copied().find(|&k| k > ends.min()))
+            .filter(|&k| k < ends.max() && held.min() < k && k - ends.min() <= long);
+        let high = (knots.iter().rev().copied().find(|&k| k < ends.max()))
+            .filter(|&k| k > ends.min() && held.max() > k && ends.max() - k <= long);
+        for (knot, [a, b]) in [
+            low.map(|k| (k, [k, ends.max()])),
+            high.map(|k| (k, [ends.min(), k])),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            // both ends of a net of two spans: the first taken away leaves no inner knot
+            let from = out.as_ref().unwrap_or(n);
+            if !from.knots(axis).contains(&knot) {
+                continue;
+            }
+            let rest = match axis {
+                ParamAxis::U => Extent2d::from_bounds(a, d.y_min(), b, d.y_max()),
+                ParamAxis::V => Extent2d::from_bounds(d.x_min(), a, d.x_max(), b),
+            };
+            let made = rest.and_then(|rest| from.restrict(&rest).ok()?.extended(d).ok());
+            out = Some(made.ok_or(MarginKept::Changed)?);
+        }
+    }
+    let net = out.ok_or(MarginKept::NoRoom)?;
+    let moved = apart(n, &net, d.union(keep)).ok_or(MarginKept::Changed)?;
+    Ok(MarginCut { net, moved })
+}
+
+/// How far at most (mm) a point of `b` lies from `a`'s at the same parameters anywhere in `over`, a box
+/// that holds the one domain both have: past its ends each goes on as its end piece's polynomial.
+/// `None` where that is not bounded ([`restriction_error`], [`NurbsSurface::extended_within`]).
+fn apart(a: &NurbsSurface<3>, b: &NurbsSurface<3>, over: Extent2d) -> Option<f64> {
+    let ((a, off_a), (b, off_b)) = (a.extended_within(over).ok()?, b.extended_within(over).ok()?);
+    let between = restriction_error(&a, &over, &b)?;
+    // three bounds that are not negative, each sum rounded up
+    let moved = ((between + off_a?).next_up() + off_b?).next_up();
+    moved.is_finite().then_some(moved)
+}
+
 /// [`cut_margin`], or [`cut_margin_at_part`] for `every` side.
 fn cut(
     n: &NurbsSurface<3>,
