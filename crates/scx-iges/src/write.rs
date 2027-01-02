@@ -8,9 +8,13 @@
 //! - **Geometry** is the STEP writer's ([`scx_step::write::geometry`]), exact: lines (110),
 //!   circles (100) and ellipses (104 form 1) placed by a transformation (124), B-spline curves
 //!   (126); planes, cylinders, cones, spheres and tori (190 to 198, form 1) and B-spline surfaces
-//!   (128). A kind the STEP writer has no form for has none here either.
+//!   (128). A wall turned or extruded from a line, a circle, an ellipse or a spline goes out as
+//!   such: a surface of revolution (120) or a tabulated cylinder (122). Any other kind the STEP
+//!   writer has no form for has none here either.
 //! - **Sides.** IGES loops run counter-clockwise about the IGES surface's normal, which is the
-//!   STEP surface's: a face whose natural normal disagrees has its loops turned. The shell's
+//!   STEP surface's: a face whose natural normal disagrees has its loops turned. A surface of
+//!   revolution has its parameters the other way round (along the profile, then round the axis:
+//!   IGES 5.3 §4.18), so its axis is written reversed, which keeps the normal. The shell's
 //!   face flag says whether the surface normal points out of the material (STEP's `same_sense`).
 //! - **Edges** run along their curves from the edge's first vertex to its second, over the
 //!   edge's interval; a collapsed edge (a pole) has no IGES form, so its uses are left out.
@@ -37,11 +41,18 @@ use scx_brep::op::Cx;
 use scx_brep::{
     Brep, EdgeShape, Entity as BrepEntity, Face, FaceId, FaceSide, Shell, UseGeom, VertexId,
 };
+use scx_curve::Curve;
+use scx_num::consts::ZONE_DEFAULT;
 use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
 use scx_p21::exchange::FileName;
-use scx_p21::part42::geom::{BSplineCurve, Curve as GCurve, Placement, Surface as GSurface};
+use scx_p21::part42::geom::{
+    BSplineCurve, Curve as GCurve, Placement, Surface as GSurface, Vector,
+};
 use scx_step::write::geometry;
 use scx_step::write::{BodyCause, Colour, Provenance, Unwritable, layout, sheet};
+use scx_surface::{Definition, Generator, Procedural, Surface};
 
 use crate::error::IgesError;
 use crate::text::{holl, real, wrap};
@@ -449,6 +460,149 @@ fn surface(w: &mut W, s: &GSurface) -> Result<usize, Unwritable> {
     }
 }
 
+/// A face's surface as IGES has it.
+enum Form {
+    /// A surface with an ISO 10303-42 form that is written as it stands.
+    Placed(GSurface),
+    /// A curve turned or extruded.
+    Swept(Swept),
+}
+
+/// A profile and how it moves.
+struct Swept {
+    profile: GCurve,
+    /// The profile's own parameters it runs over, for a spline.
+    interval: [f64; 2],
+    ends: [V3; 2],
+    motion: Motion,
+}
+
+enum Motion {
+    /// A whole turn about the axis through a point, in a direction.
+    Turned(V3, V3),
+    /// From the profile along a vector.
+    Along(V3),
+}
+
+fn arr(v: Vec3) -> V3 {
+    [v.x, v.y, v.z]
+}
+
+/// The curve of a turned or an extruded wall with its motion; `None` for any other procedural
+/// surface, and for a profile with no entity of its own: a conic whose stated half-diameters are
+/// not square.
+fn swept(p: &Procedural) -> Option<Swept> {
+    let over = p.net().domain();
+    let v0 = over.y_interval().min();
+    let (generator, range, motion) = match p.definition() {
+        Definition::Revolution(r) => {
+            let o = r.origin();
+            let turned = Motion::Turned([o.x, o.y, o.z], arr(r.axis().as_vec()));
+            (r.generator(), r.range(), turned)
+        }
+        Definition::Extrusion(e) => {
+            // The profile stands where the wall starts, and the vector takes it to where it ends.
+            let along = e.along() * over.y_interval().length();
+            (e.generator(), e.range(), Motion::Along(arr(along)))
+        }
+        _ => return None,
+    };
+    let at = |t: f64| {
+        let uv = match motion {
+            Motion::Turned(..) => Point2::new(0.0, t),
+            Motion::Along(_) => Point2::new(t, v0),
+        };
+        let q = p.point(uv);
+        [q.x, q.y, q.z]
+    };
+    let ends = [at(range.min()), at(range.max())];
+    // How far the profile is moved to where the wall starts.
+    let moved = match (&motion, p.definition()) {
+        (Motion::Along(_), Definition::Extrusion(e)) => e.along() * v0,
+        _ => Vec3::ZERO,
+    };
+    let mut interval = [0.0, 1.0];
+    let profile = match generator {
+        Generator::Line { origin, direction } => GCurve::Line {
+            origin: arr((origin + moved).to_vec()),
+            vector: Vector {
+                orientation: arr(direction),
+                magnitude: direction.length(),
+                scale: [1.0; 3],
+            },
+        },
+        Generator::Conic { origin, a, b } => {
+            let (la, lb) = (a.length(), b.length());
+            // Square within 16 ε of the product, the bound the procedural kind itself uses.
+            if !(la > 0.0 && lb > 0.0) || a.dot(b).abs() > 16.0 * f64::EPSILON * la * lb {
+                return None;
+            }
+            let z = a.cross(b).normalized()?.as_vec();
+            let position = Placement {
+                origin: arr((origin + moved).to_vec()),
+                axis: Some(arr(z)),
+                ref_direction: Some(arr(a.normalized()?.as_vec())),
+            };
+            if (la - lb).abs() <= 16.0 * f64::EPSILON * la.max(lb) {
+                GCurve::Circle {
+                    position,
+                    radius: la,
+                }
+            } else {
+                GCurve::Ellipse {
+                    position,
+                    semi_axis_1: la,
+                    semi_axis_2: lb,
+                }
+            }
+        }
+        Generator::Nurbs(n) => {
+            interval = [n.domain().min(), n.domain().max()];
+            match geometry::curve(&Curve::Nurbs(n)).ok()? {
+                GCurve::BSpline(mut s) => {
+                    for q in &mut s.points {
+                        for (x, d) in q.iter_mut().zip(arr(moved)) {
+                            *x += d;
+                        }
+                    }
+                    GCurve::BSpline(s)
+                }
+                other => other,
+            }
+        }
+        _ => return None,
+    };
+    Some(Swept {
+        profile,
+        interval,
+        ends,
+        motion,
+    })
+}
+
+/// A turned (120) or extruded (122) wall: its profile, and its axis or where the profile's start
+/// goes.
+fn sweep(w: &mut W, s: &Swept) -> Result<usize, Unwritable> {
+    let [a, b] = s.ends;
+    let gap = sub(a, b);
+    let closed = dot(gap, gap).sqrt() <= ZONE_DEFAULT;
+    let profile = curve(w, &s.profile, s.interval, s.ends, closed)?;
+    Ok(match s.motion {
+        Motion::Turned(o, d) => {
+            let (from, to) = (w.coords(o), w.coords(sub(o, d)));
+            let axis = w.add(110, 0, from.into_iter().chain(to).collect());
+            let turn = [real(0.0), real(core::f64::consts::TAU)];
+            let [start, end] = turn;
+            w.add(120, 0, vec![whole(axis), whole(profile), start, end])
+        }
+        Motion::Along(v) => {
+            let to = w.coords([a[0] + v[0], a[1] + v[1], a[2] + v[2]]);
+            let params = core::iter::once(whole(profile)).chain(to).collect();
+            w.add(122, 0, params)
+        }
+    })
+}
+
 /// One face to write: the face, whether its natural normal points out of the material.
 type FaceItem<'b> = (Face<'b>, bool);
 
@@ -474,8 +628,18 @@ fn shell(
             at: BrepEntity::Face(face.id()),
             what,
         };
-        let s = geometry::surface(face.surface()).map_err(unwritable)?;
-        let agrees = geometry::surface_normal_agrees(face.surface());
+        let swept = match face.surface() {
+            Surface::Procedural(p) => swept(p),
+            _ => None,
+        };
+        // A swept wall's normal is its definition's, which its entity has too.
+        let (s, agrees) = match swept {
+            Some(s) => (Form::Swept(s), true),
+            None => (
+                Form::Placed(geometry::surface(face.surface()).map_err(unwritable)?),
+                geometry::surface_normal_agrees(face.surface()),
+            ),
+        };
         let outer_first = face.record().is_bounded_region() != Some(false);
         let mut loops: Vec<Vec<(usize, bool)>> = Vec::new();
         for lp in face.loops() {
@@ -556,7 +720,11 @@ fn shell(
     let elist = w.add(504, 1, ep);
     let mut sp = vec![whole(face_data.len())];
     for ((s, flag, outer_first, loops), &(face, _)) in face_data.into_iter().zip(faces) {
-        let sd = surface(w, &s).map_err(|what| BodyCause::Unwritable {
+        let sd = match &s {
+            Form::Placed(s) => surface(w, s),
+            Form::Swept(s) => sweep(w, s),
+        };
+        let sd = sd.map_err(|what| BodyCause::Unwritable {
             at: BrepEntity::Face(face.id()),
             what,
         })?;
@@ -645,8 +813,8 @@ fn top_level(
 /// # Errors
 ///
 /// [`IgesError::Nothing`] when no body has a face; [`IgesError::Body`] for a body that does not
-/// write: a shell of wires or lone vertices, a surface or curve with no form (a procedural
-/// surface, a parabola), a value that is not finite, or a region whose outer shell is not
+/// write: a shell of wires or lone vertices, a surface or curve with no form (a blend's
+/// wall, a parabola), a value that is not finite, or a region whose outer shell is not
 /// certified. A body that is not certified is written, and [`Written::provenance`] says so.
 pub fn write_bodies(
     bodies: &[Body<'_>],
@@ -703,8 +871,8 @@ pub fn write_bodies(
             return Err(fail(BodyCause::NotFinite));
         }
         // What the body owes: every edge and vertex, written or not (a collapsed pole edge has
-        // no IGES form, but its records are the body's). No net is written: a procedural
-        // surface has no form here.
+        // no IGES form, but its records are the body's). No net is written: a turned or an
+        // extruded wall goes out as its definition, and any other procedural surface is refused.
         provenance.mark_body(b);
     }
     if w.ents.is_empty() {

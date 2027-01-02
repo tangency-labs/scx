@@ -247,10 +247,15 @@ impl Iges {
         self.text_with_units("2,2HMM", "1.0E-6")
     }
     fn text_with_units(&self, units: &str, resolution: &str) -> String {
+        self.text_by("test", units, resolution)
+    }
+    /// The file as the preprocessor `writer` names itself in it (field 6).
+    fn text_by(&self, writer: &str, units: &str, resolution: &str) -> String {
         let mut out = format!("{:<72}S{:>7}\n", "hand-written", 1);
         let g = format!(
-            "1H,,1H;,4Htest,4Htest,4Htest,4Htest,32,38,6,308,15,4Htest,1.0,{units},1,1.0,\
-             15H20261202.000000,{resolution},100.0;"
+            "1H,,1H;,4Htest,4Htest,4Htest,{}H{writer},32,38,6,308,15,4Htest,1.0,{units},1,1.0,\
+             15H20261202.000000,{resolution},100.0;",
+            writer.len()
         );
         let gl: Vec<char> = g.chars().collect();
         for (k, c) in gl.chunks(72).enumerate() {
@@ -3251,6 +3256,231 @@ fn what_a_stretched_cone_reads_of_its_edges_is_bounded() {
             text.contains("CONICAL_SURFACE")
         });
         assert_eq!(cones, read_whole, "{what}");
+    }
+}
+
+/// A patch of a ball or a ring as one face of an open shell: the arc of radius `r` about
+/// `(middle, 0, 0)` in the plane `y = 0`, from the angle `from` to `to` (from +x towards +z), turned
+/// by one radian about the z axis, up (`way` 1) or down (-1), and all of it moved by `far` along x.
+struct Patch {
+    r: f64,
+    middle: f64,
+    from: f64,
+    to: f64,
+    way: f64,
+    far: f64,
+}
+
+impl Patch {
+    /// How far off the axis the arc is at the angle `t`, towards +x.
+    fn off(&self, t: f64) -> f64 {
+        self.middle + self.r * fmath::cos(t)
+    }
+
+    /// Whether the normal of the 120 is outward by the standard. Along the arc goes
+    /// `T = (-sin t, 0, cos t)`, round the axis `V = way off (0, 1, 0)`, and
+    /// `T x V = -way off (cos t, 0, sin t)`: against the radius where `way off` is positive.
+    fn outward(&self) -> bool {
+        self.way * self.off(0.5 * (self.from + self.to)) < 0.0
+    }
+
+    fn area(&self) -> f64 {
+        let sines = fmath::sin(self.to) - fmath::sin(self.from);
+        self.r * (self.middle * (self.to - self.from) + self.r * sines).abs()
+    }
+
+    /// The file, the loop about the normal by the standard or `against` it. An arc that ends at a
+    /// pole has no edge there.
+    fn file(&self, against: bool) -> Iges {
+        let mut f = Iges::default();
+        let arc = {
+            let ((s0, c0), (s1, c1)) = (fmath::sin_cos(self.from), fmath::sin_cos(self.to));
+            let (m, r) = (self.middle, self.r);
+            Iges::reals(&[0.0, m, 0.0, m + r * c0, r * s0, m + r * c1, r * s1])
+        };
+        let [near, next] = [0.0, self.way].map(|turn| {
+            let (s, c) = fmath::sin_cos(turn);
+            let m = [c, 0., s, self.far, s, 0., -c, 0., 0., 1., 0., 0.];
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            f.add(100, 0, xf, &arc)
+        });
+        let pole = self.off(self.to).abs() < 1e-12 * self.r;
+        let at = |t: f64, turn: f64| {
+            let (s, c) = fmath::sin_cos(turn);
+            let (off, z) = (self.off(t), self.r * fmath::sin(t));
+            [self.far + off * c, off * s, z]
+        };
+        let corners = [
+            at(self.from, 0.0),
+            at(self.to, 0.0),
+            at(self.to, self.way),
+            at(self.from, self.way),
+        ];
+        let [low, high] = [self.from, self.to].map(|t| {
+            let (a, b) = (at(t, self.way.min(0.0)), at(t, self.way.max(0.0)));
+            f.add(
+                100,
+                0,
+                0,
+                &Iges::reals(&[a[2], self.far, 0.0, a[0], a[1], b[0], b[1]]),
+            )
+        });
+        let axis = f.line([self.far, 0.0, 0.0], [self.far, 0.0, self.way]);
+        let mut turned = vec![axis.to_string(), near.to_string()];
+        turned.extend(Iges::reals(&[0.0, 1.0]));
+        let wall = f.add(120, 0, 0, &turned);
+        let mut ends = vec!["4".to_owned()];
+        ends.extend(Iges::reals(&corners.concat()));
+        let v = f.add(502, 1, 0, &ends);
+        let top = if pole { 2 } else { 3 };
+        // (curve, from, to), and the loop along the arc and then round the axis.
+        let mut edges = vec![(near, 1, 2), (next, 4, top), (low, 1, 4)];
+        let mut ring = vec![(1, 1), (2, 0), (3, 0)];
+        if !pole {
+            edges.push((high, 2, 3));
+            ring.insert(1, (4, 1));
+        }
+        if against {
+            ring.reverse();
+            for (_, along) in &mut ring {
+                *along = 1 - *along;
+            }
+        }
+        let mut whole = |typ: i64, form: i64, of: &[i64]| {
+            let of: Vec<String> = of.iter().map(i64::to_string).collect();
+            f.add(typ, form, 0, &of)
+        };
+        let mut list = vec![edges.len() as i64];
+        list.extend(edges.iter().flat_map(|&(c, a, b)| [c, v, a, v, b]));
+        let list = whole(504, 1, &list);
+        let mut uses = vec![ring.len() as i64];
+        uses.extend(ring.iter().flat_map(|&(e, along)| [0, list, e, along, 0]));
+        let ring = whole(508, 1, &uses);
+        let face = whole(510, 1, &[wall, 1, 1, ring]);
+        whole(514, 2, &[1, face, 1]);
+        f
+    }
+}
+
+/// The patches: a ball either side of its axis, up to its pole, and a ring's outside and inside.
+fn patches(r: f64, half: f64) -> impl Iterator<Item = (String, Patch)> {
+    let arcs = [
+        ("ball", 0.0, -half, half),
+        ("ball, other side", 0.0, PI - half, PI + half),
+        ("ball to its pole", 0.0, 0.5 * PI - half, 0.5 * PI),
+        ("ring", 3.0 * r, -half, half),
+        ("ring, inside", 3.0 * r, PI - half, PI + half),
+        ("ring, its arc past the axis", -3.0 * r, -half, half),
+    ];
+    arcs.into_iter().flat_map(move |(name, middle, from, to)| {
+        [1.0, -1.0].into_iter().flat_map(move |way| {
+            [0.0, 9e6].map(|far| {
+                let patch = Patch {
+                    r,
+                    middle,
+                    from,
+                    to,
+                    way,
+                    far,
+                };
+                (format!("{name}, r {r}, way {way}, at {far}"), patch)
+            })
+        })
+    })
+}
+
+/// The one face `text` gives: its surface's kind, and whether its normal is the surface's.
+fn face_side(name: &str, text: &str) -> (&'static str, bool) {
+    let tr = to_step(&read(text, 1 << 20).unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert!(tr.skipped.is_empty(), "{name}: {:?}", tr.skipped);
+    let step = scx_p21::write(&tr.exchange).unwrap();
+    let flat: String = step.split_whitespace().collect();
+    let faces: Vec<&str> = flat.split("ADVANCED_FACE(").skip(1).collect();
+    let [face] = &faces[..] else {
+        panic!("{name}: {} faces", faces.len());
+    };
+    let of = face.split(';').next().unwrap();
+    let kinds = ["SPHERICAL_SURFACE", "TOROIDAL_SURFACE"];
+    let kind = kinds.into_iter().find(|k| flat.contains(k));
+    (kind.unwrap_or("none"), of.ends_with(",.T.)"))
+}
+
+/// The side of a ball's or a ring's face is the one of its 120, which runs along the arc first and
+/// then round the axis (IGES 5.3 section 4.18), however short the arc and however far out: the arc of
+/// 0.00964 mm at 9,000,000 mm bends by less than two of its numbers there. solidcore's files have
+/// the other side, and only those: a name that is nearly its own is any other writer's.
+#[test]
+fn a_turned_arcs_side_is_by_the_standard_wherever_it_is() {
+    for (r, half) in [(1.0, 0.00482), (10.0, 0.5)] {
+        for (name, patch) in patches(r, half) {
+            let ball = patch.middle == 0.0;
+            let kind = if ball {
+                "SPHERICAL_SURFACE"
+            } else {
+                "TOROIDAL_SURFACE"
+            };
+            for (writer, theirs) in [
+                ("test", false),
+                ("SolidCraft IGES 5.3", true),
+                (" SolidCraft IGES 5.3 ", true),
+                ("SolidCraft IGES 5.4", false),
+                ("SolidCraft IGES 5.3b", false),
+                ("solidcraft IGES 5.3", false),
+                ("SolidCraft", false),
+            ] {
+                let text = patch.file(theirs).text_by(writer, "2,2HMM", "1.0E-6");
+                let name = format!("{name} by {writer:?}");
+                let side = patch.outward() != theirs;
+                assert_eq!(face_side(&name, &text), (kind, side), "{name}");
+            }
+        }
+    }
+}
+
+/// The patches near the origin build as they are: their closed forms' areas.
+#[test]
+fn a_turned_arcs_sheet_has_its_closed_form_area() {
+    for (name, patch) in patches(10.0, 0.5).filter(|(_, p)| p.far == 0.0) {
+        for (writer, theirs) in [("test", false), ("SolidCraft IGES 5.3", true)] {
+            let text = patch.file(theirs).text_by(writer, "2,2HMM", "1.0E-6");
+            let (imp, tr) = import_all(&text);
+            let name = format!("{name} by {writer:?}");
+            assert!(tr.skipped.is_empty(), "{name}: {:?}", tr.skipped);
+            let [built] = &imp.built[..] else {
+                panic!("{name}: {:?}", imp.unbuilt);
+            };
+            let (got, want) = (surface_area(&built.body), patch.area());
+            assert!(
+                (got - want).abs() < 1e-7 * want,
+                "{name}: {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// An arc on both sides of its axis has its normal outward on one and inward on the other: no side
+/// is guessed, and the face is left out by its arc.
+#[test]
+fn a_turned_arc_past_its_axis_is_refused_by_name() {
+    for far in [0.0, 9e6] {
+        let (from, to) = (1.0, 2.5);
+        let patch = Patch {
+            r: 10.0,
+            middle: 0.0,
+            from,
+            to,
+            way: 1.0,
+            far,
+        };
+        let f = read(&patch.file(false).text(), 1 << 20).unwrap();
+        let said = match to_step(&f) {
+            Ok(tr) => format!("{:?}", tr.skipped),
+            Err(e) => format!("{e:?}"),
+        };
+        assert!(
+            said.contains("Unsupported") && said.contains("typ: 100"),
+            "{said}"
+        );
     }
 }
 
