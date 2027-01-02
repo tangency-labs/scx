@@ -2473,7 +2473,15 @@ fn selected(
             if !shares.is_empty() {
                 mixed.extend(&p.faces);
             }
-            name_parts(&mut m, &mut kept, &mut absorbed, shares, &p, budget, stop)?;
+            name_parts(
+                &mut m.draft,
+                &mut kept,
+                &mut absorbed,
+                shares,
+                &p,
+                budget,
+                stop,
+            )?;
         }
     }
     drop(shares);
@@ -5803,11 +5811,47 @@ fn one_loop(
     Ok(())
 }
 
+/// How many looks of a share at a part are paid for at once, the stop asked with them.
+const LOOKS: usize = 64;
+
+/// What [`sharing`] finds: for each part the share it is as, and for each share the parts it lies in,
+/// ascending.
+type Sharing = (Vec<Option<usize>>, Vec<Vec<usize>>);
+
+/// Shares `parts` parts out among `shares` shares, where `held(i, j)` tells whether some of share `i`
+/// lies in part `j`. A part is as the share `own` where some of that lies in it, else as the first share
+/// that does. Each share is looked at with each part once, and `charge` comes before each block of looks.
+fn sharing<E>(
+    [shares, parts]: [usize; 2],
+    own: Option<usize>,
+    held: impl Fn(usize, usize) -> bool,
+    mut charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Sharing, E> {
+    let mut as_share = vec![None; parts];
+    let mut lies_in = Vec::with_capacity(shares);
+    for i in 0..shares {
+        let mut on = Vec::new();
+        for (j, first) in as_share.iter_mut().enumerate() {
+            if j % LOOKS == 0 {
+                charge(u64::try_from(LOOKS.min(parts - j)).unwrap_or(u64::MAX))?;
+            }
+            if held(i, j) {
+                on.push(j);
+                if first.is_none() || own == Some(i) {
+                    *first = Some(i);
+                }
+            }
+        }
+        lies_in.push(on);
+    }
+    Ok((as_share, lies_in))
+}
+
 /// Names and keeps the new faces of `p`, parted off its first. Where a merge had made that one face of
 /// the `shares`, each part has the lineage of those that lie in it alone, and so has the first, and a
 /// share absorbed is absorbed by the first part it lies in.
 fn name_parts(
-    m: &mut Imprint,
+    draft: &mut Draft,
     kept: &mut BTreeMap<FaceId, Kept>,
     absorbed: &mut Absorbed,
     shares: &[Share],
@@ -5816,26 +5860,23 @@ fn name_parts(
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     let mut charge = |n: u64| crate::geom::pay(n, budget, stop);
-    // each share with every part, once for what the parts are of and once for where the shares go
-    let pairs = shares.len().saturating_mul(2 * p.faces.len());
-    charge(u64::try_from(pairs).unwrap_or(u64::MAX))?;
     let (&f, made) = p.faces.split_first().ok_or_else(defect)?;
     let k = *kept.get(&f).ok_or_else(defect)?;
-    let lies_in =
-        |held: &[bool], g: FaceId| (p.faces.iter().zip(held)).any(|(&x, &on)| x == g && on);
-    for &g in made {
-        // as the face is where some of that lies in it, else as the first share that does
-        let of = (shares.iter().zip(&p.held))
-            .filter(|(_, held)| lies_in(held, g))
-            .map(|(s, _)| (s.id != f, s.of))
-            .min_by_key(|&(other, _)| other);
-        let (side, of) = of.map_or((k.side, k.of), |(_, of)| of);
+    let own = shares.iter().position(|s| s.id == f);
+    let held = |i: usize, j: usize| p.held.get(i).and_then(|on| on.get(j)) == Some(&true);
+    let (as_share, lies_in) = sharing([shares.len(), p.faces.len()], own, held, &mut charge)?;
+    for (&g, i) in made.iter().zip(as_share.iter().skip(1)) {
+        let share = i.and_then(|i| shares.get(i));
+        let (side, of) = share.map_or((k.side, k.of), |s| s.of);
         kept.insert(g, Kept { side, of, ..k });
     }
     let mut named: BTreeMap<Origin, BTreeSet<FaceId>> = BTreeMap::new();
-    for (s, held) in shares.iter().zip(&p.held) {
-        let on = (p.faces.iter().zip(held)).filter_map(|(&g, &on)| on.then_some(g));
-        if let (Some(g), Some(x)) = (on.clone().next(), absorbed.get_mut(&s.id)) {
+    for (s, on) in shares.iter().zip(&lies_in) {
+        let mut on = on
+            .iter()
+            .filter_map(|&j| p.faces.get(j).copied())
+            .peekable();
+        if let (Some(&g), Some(x)) = (on.peek(), absorbed.get_mut(&s.id)) {
             x.0 = g;
         }
         let (side, of) = s.of;
@@ -5847,7 +5888,7 @@ fn name_parts(
     }
     // an origin of no share is one of the whole face's
     let holds = |o: Origin, g: FaceId| named.get(&o).is_none_or(|on| on.contains(&g));
-    (m.draft.derive_parts(f, made, holds, charge)?).map_err(|_| defect())
+    (draft.derive_parts(f, made, holds, charge)?).map_err(|_| defect())
 }
 
 /// Names the new face `made`, a piece of the kept face `f`, and keeps it as `f` is.

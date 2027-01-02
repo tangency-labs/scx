@@ -3,13 +3,17 @@
 //! face: parted at each gap, every reading paid for first.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
 use scx_num::frame::Frame;
 use scx_surface::Surface;
 use scx_testkit::bodies::made;
 
+use super::super::{Absorbed, Kept, name_parts, sharing};
 use super::*;
+use crate::cells::Membership;
 use crate::{BooleanOp, boolean};
 
 /// `n` bosses of radius 3 on one plate, each touching the next, their tops one face.
@@ -118,6 +122,155 @@ fn more_bosses_take_as_much_more_work() {
     let work = |n: u32| parted(&row(n), u64::MAX, &Stop::new()).1;
     let (few, many) = (work(2), work(20));
     assert!(many >= 7 * few, "{few} and {many}");
+}
+
+/// Each share is looked at with each part once, each block of looks paid for before it: `s` shares and `p`
+/// parts take `s * p`, whichever part a share lies in. A charge that is refused ends it there.
+#[test]
+fn a_share_is_looked_at_with_each_part_once() {
+    for n in [1_usize, 32, 64, 65, 128, 512] {
+        let (looks, paid) = (AtomicU64::new(0), AtomicU64::new(0));
+        // one share to each part, the last to the first
+        let held = |i: usize, j: usize| {
+            looks.fetch_add(1, Relaxed);
+            assert!(
+                looks.load(Relaxed) <= paid.load(Relaxed),
+                "{n}: a look before it is paid"
+            );
+            i + j == n - 1
+        };
+        let charge = |units: u64| {
+            assert!(units <= 64, "{n}: {units} at once");
+            paid.fetch_add(units, Relaxed);
+            Ok::<(), ()>(())
+        };
+        let (as_share, lies_in) = sharing([n, n], None, held, charge).unwrap();
+        let all = (n * n) as u64;
+        assert_eq!((looks.load(Relaxed), paid.load(Relaxed)), (all, all), "{n}");
+        for i in 0..n {
+            assert_eq!(as_share[i], Some(n - 1 - i));
+            assert_eq!(lies_in[i], [n - 1 - i]);
+        }
+    }
+    let looks = AtomicU64::new(0);
+    let held = |_: usize, _: usize| {
+        looks.fetch_add(1, Relaxed);
+        true
+    };
+    let mut left = 130;
+    let short = sharing([2, 100], None, held, |units| {
+        left = if units > left {
+            Err(units)
+        } else {
+            Ok(left - units)
+        }?;
+        Ok::<(), u64>(())
+    });
+    // 64 and 36 of the first share's; the second's first 64 are refused
+    assert_eq!((short, looks.load(Relaxed)), (Err(64), 100));
+}
+
+/// A part that holds the face's own share is as that one, and any other as the first it holds.
+#[test]
+fn a_part_is_as_the_own_share_before_any_other() {
+    let on = [
+        [true, true, false],
+        [true, false, true],
+        [false, true, true],
+    ];
+    let found = |own| sharing([3, 3], own, |i, j| on[i][j], |_| Ok::<(), ()>(())).unwrap();
+    assert_eq!(found(None).0, [Some(0), Some(0), Some(1)]);
+    assert_eq!(found(Some(2)).0, [Some(0), Some(2), Some(2)]);
+    assert_eq!(found(Some(2)).1, [[0, 1], [0, 2], [1, 2]]);
+}
+
+/// One face over `n` bosses, a merge of their `n` tops, parted at all its gaps at once: each part is kept
+/// as the top it is, and each top absorbed leads to its part. What the names take grows as shares times
+/// parts; every short grant ends as spent and a stop as cancelled.
+#[test]
+fn many_parts_of_one_face_are_named_at_once() {
+    let whole = (Side::A, FaceId::from_raw(0));
+    let named = |n: u32, units: u64, stop: &Stop| {
+        let body = row(n);
+        let top = top_at(&body, [0.0, 0.0]);
+        let apart = parted(&body, u64::MAX, &Stop::new()).0.unwrap().1;
+        // ids no face has, but for the one that stays
+        let id = |i: u32| {
+            if i == 0 {
+                top
+            } else {
+                FaceId::from_raw(10_000 + i)
+            }
+        };
+        let of = |i: u32| (Side::B, FaceId::from_raw(20_000 + i));
+        let share = |i: u32| Share {
+            id: id(i),
+            of: of(i),
+            rec: (apart
+                .face(top_at(&apart, [6.0 * f64::from(i), 0.0]))
+                .unwrap())
+            .record()
+            .clone(),
+        };
+        let shares: Shares = [(top, (0..n).map(share).collect())].into();
+        let mut draft = body.edit();
+        let mut free = Budget::new(u64::MAX);
+        let zone = Length::from_mm(1e-5);
+        let p = part(&mut draft, &shares, zone, &mut free, &Stop::new()).unwrap();
+        assert_eq!((p.len(), p[0].faces.len()), (1, n as usize));
+        let one = Kept {
+            side: whole.0,
+            of: whole.1,
+            back: false,
+            both: None,
+            cells: [Membership::A; 2],
+        };
+        let mut kept = BTreeMap::from([(top, one)]);
+        let mut absorbed: Absorbed = (1..n).map(|i| (id(i), (top, of(i).0, of(i).1))).collect();
+        let mut budget = Budget::new(units);
+        let done = name_parts(
+            &mut draft,
+            &mut kept,
+            &mut absorbed,
+            &shares[&top],
+            &p[0],
+            &mut budget,
+            stop,
+        );
+        if done.is_ok() {
+            let after = draft.finish(&Document::default()).unwrap().0;
+            for i in 1..n {
+                let g = top_at(&after, [6.0 * f64::from(i), 0.0]);
+                assert_eq!((kept[&g].side, kept[&g].of), of(i), "{i} of {n}");
+                assert_eq!(absorbed[&id(i)].0, g, "{i} of {n}");
+            }
+        }
+        (done, budget.used())
+    };
+    for n in [2_u32, 8, 20] {
+        let (done, used) = named(n, u64::MAX, &Stop::new());
+        done.unwrap();
+        let looks = u64::from(n * n);
+        // and, for the log, the parts made and each origin of the face with every part
+        assert!(
+            (looks..=looks + 4 * u64::from(n)).contains(&used),
+            "{n}: {used}"
+        );
+    }
+    let (_, all) = named(8, u64::MAX, &Stop::new());
+    for units in [0, 1, 8, 63, 64, all - 1] {
+        let (short, _) = named(8, units, &Stop::new());
+        assert!(
+            matches!(short, Err(BooleanError::Exhausted { .. })),
+            "{units} of {all}"
+        );
+    }
+    assert!(named(8, all, &Stop::new()).0.is_ok());
+    let stop = Stop::new();
+    stop.set();
+    let (halted, used) = named(8, u64::MAX, &stop);
+    assert!(matches!(halted, Err(BooleanError::Cancelled)));
+    assert_eq!(used, 0);
 }
 
 /// A box from `lo` to `hi`.
