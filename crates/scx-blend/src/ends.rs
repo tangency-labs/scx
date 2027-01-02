@@ -724,7 +724,8 @@ fn ends_of(
             };
             if rise.slope && !rise.fill && rise.followed() {
                 let tol = body.resolution().approx().mm();
-                let walls: BTreeSet<FaceId> = (rising::bends(body, e, v, tol).iter())
+                let paid = |n| crate::flat::pay(n, budget, stop);
+                let walls: BTreeSet<FaceId> = (rising::bends(body, e, v, tol, paid)?.iter())
                     .map(|b| b.wall)
                     .collect();
                 let mut alone = true;

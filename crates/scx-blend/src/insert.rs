@@ -4768,23 +4768,28 @@ fn past_bends(
 ) -> Result<Blended, InsertError> {
     use crate::crease::rising;
     let tol = cx.doc.resolution().approx().mm();
-    // (not charged: a few reads at each pick and its ends, whose blend is paid for already)
+    // (a few reads at each pick and its ends are not charged, whose blend is paid for already)
     let picks = Picks::read(asks, cx)?;
-    let mut bends = Vec::new();
-    for &e in picks.ask.keys() {
-        cx.stop.check()?;
-        for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
-            // a corner between two picks is no end
-            let beside = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
-            if (beside.take(4)).any(|o| o.id() != e && picks.ask.contains_key(&o.id())) {
-                continue;
-            }
-            let found = rising::bends(body, e, v, tol);
-            if !found.is_empty() {
-                bends.push(((e, v), found));
+    let before = cx.scratch.charged();
+    let bends = reading(since, cx, |b, cx| {
+        let mut bends = Vec::new();
+        for &e in picks.ask.keys() {
+            cx.stop.check()?;
+            for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+                // a corner between two picks is no end
+                let beside = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+                if (beside.take(4)).any(|o| o.id() != e && picks.ask.contains_key(&o.id())) {
+                    continue;
+                }
+                let found = rising::bends(body, e, v, tol, |n| spend_units(b, cx.stop, n))?;
+                if !found.is_empty() {
+                    bends.push(((e, v), found));
+                }
             }
         }
-    }
+        Ok(bends)
+    })?;
+    done.done.report.work += cx.scratch.charged().saturating_sub(before);
     if bends.is_empty() {
         return Ok(done);
     }
@@ -5125,7 +5130,11 @@ fn goes_up(
 ) -> Result<Option<bool>, InsertError> {
     use crate::crease::rising;
     let tol = cx.doc.resolution().approx().mm();
-    let bends = rising::bends(body, at.0, at.1, tol);
+    let charged = cx.scratch.charged();
+    let bends = reading(since, cx, |b, cx| {
+        rising::bends(body, at.0, at.1, tol, |n| spend_units(b, cx.stop, n))
+    })?;
+    done.done.report.work += cx.scratch.charged().saturating_sub(charged);
     let old = for_one(picks, opts);
     let made = alone(picks, at.0, since, done, cx, |one, cx| {
         blend_unplaced(body, one, &old, cx)
