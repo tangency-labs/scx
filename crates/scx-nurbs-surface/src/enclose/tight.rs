@@ -144,59 +144,78 @@ impl<const D: usize> NurbsSurface<D> {
             hm.to_vec()
         });
         let rational = self.weights().is_some();
-        let forms: Vec<Bounded> = (0..if rational { lanes } else { D })
-            .map(|e| power_to_bernstein(&hm, lanes, e, (p, q), (hu, hv)))
+        // perf: the factors and the room for the sums are the same for every lane.
+        let (fu, fv) = (power_factors(hu, p), power_factors(hv, q));
+        let mut rows = vec![IZ; (p + 1) * (q + 1)];
+        let mut coords: Vec<Bounded> = (0..if rational { lanes } else { D })
+            .map(|e| power_to_bernstein(&hm, lanes, e, (p, q), [&fu, &fv], &mut rows))
             .collect::<Option<_>>()?;
-        let (coords, weight) = forms.split_at(D);
-        let weight = weight.first();
+        // The weight's lane is the last.
+        let weight = if rational { coords.pop() } else { None };
         let Some(m) = m else {
             return partials(coords, weight, (hu, hv));
         };
         let mapped = m
             .iter()
             .map(|row| {
-                let mut terms = row.iter().zip(coords);
+                let mut terms = row.iter().zip(&coords);
                 let (&x, first) = terms.next()?;
                 terms.try_fold(first.scale(x), |acc, (&x, c)| acc.plus_scaled(c, x).ok())
             })
             .collect::<Option<Vec<Bounded>>>()?;
-        partials(&mapped, weight, (hu, hv))
+        partials(mapped, weight, (hu, hv))
     }
+}
+
+/// The factors `C(k, i) / C(n, i) · h^i / i!`, `i <= k <= n`, that take the partials of a
+/// polynomial of degree `n` at 0 to its Bernstein coefficients over `[0, h]`: the row of each
+/// coefficient `k` after the one before ([`factors_of`]).
+fn power_factors(h: f64, n: usize) -> Vec<Ivl> {
+    // h^i / i!, i <= n.
+    let mut scale = Vec::with_capacity(n + 1);
+    let mut x = Ivl::from(1.0);
+    for i in 0..=n {
+        if i > 0 {
+            x = x * Ivl::from(h) / Ivl::from(i as f64);
+        }
+        scale.push(x);
+    }
+    let mut out = Vec::with_capacity((n + 1) * (n + 2) / 2);
+    for k in 0..=n {
+        for (i, &x) in scale.iter().enumerate().take(k + 1) {
+            out.push(Ivl::from(binomial(k, i)) / Ivl::from(binomial(n, i)) * x);
+        }
+    }
+    out
+}
+
+/// Row `k` of [`power_factors`], its `k + 1` factors.
+fn factors_of(factors: &[Ivl], k: usize) -> Option<&[Ivl]> {
+    let start = k * (k + 1) / 2;
+    factors.get(start..=start + k)
 }
 
 /// The Bernstein form of lane `e` of the piece in `(s, t)` on the unit square, from its
 /// homogeneous partials `hm` at the corner: power coefficients `c_ij = H^(i,j) Δu^i Δv^j / (i!
 /// j!)`, then `b_kl = Σ_(i <= k, j <= l) C(k, i) / C(p, i) · C(l, j) / C(q, j) c_ij`, in
-/// intervals; the midpoints with the largest radius as the bound.
+/// intervals; the midpoints with the largest radius as the bound. `fu` and `fv` are the two
+/// directions' [`power_factors`]; `rows` has `(p + 1) (q + 1)` places, all written here before
+/// they are read.
 fn power_to_bernstein(
     hm: &[Ivl],
     lanes: usize,
     e: usize,
     (p, q): (usize, usize),
-    (hu, hv): (f64, f64),
+    [fu, fv]: [&[Ivl]; 2],
+    rows: &mut [Ivl],
 ) -> Option<Bounded> {
     let at = |i: usize, j: usize| hm.get((i * (q + 1) + j) * lanes + e).copied().unwrap_or(IZ);
-    let scale = |h: f64, n: usize| -> Vec<Ivl> {
-        // h^i / i!, i <= n.
-        let mut out = Vec::with_capacity(n + 1);
-        let mut x = Ivl::from(1.0);
-        for i in 0..=n {
-            if i > 0 {
-                x = x * Ivl::from(h) / Ivl::from(i as f64);
-            }
-            out.push(x);
-        }
-        out
-    };
-    let (su, sv) = (scale(hu, p), scale(hv, q));
     // One direction at a time: in u, then in v.
-    let mut rows = vec![IZ; (p + 1) * (q + 1)];
     for j in 0..=q {
         for k in 0..=p {
             let mut b = IZ;
-            for i in 0..=k {
-                let f = Ivl::from(binomial(k, i)) / Ivl::from(binomial(p, i));
-                b = b + f * su.get(i).copied().unwrap_or(IZ) * at(i, j);
+            for (i, &f) in factors_of(fu, k)?.iter().enumerate() {
+                b = b + f * at(i, j);
             }
             *rows.get_mut(k * (q + 1) + j)? = b;
         }
@@ -206,11 +225,8 @@ fn power_to_bernstein(
     for k in 0..=p {
         for l in 0..=q {
             let mut b = IZ;
-            for j in 0..=l {
-                let f = Ivl::from(binomial(l, j)) / Ivl::from(binomial(q, j));
-                b = b + f
-                    * sv.get(j).copied().unwrap_or(IZ)
-                    * rows.get(k * (q + 1) + j).copied()?;
+            for (j, &f) in factors_of(fv, l)?.iter().enumerate() {
+                b = b + f * rows.get(k * (q + 1) + j).copied()?;
             }
             if !b.is_finite() {
                 return None;
@@ -227,17 +243,17 @@ fn power_to_bernstein(
 /// The partials `S^(a,b)`, `a + b <= N`, over the box from the forms of the coordinates (of
 /// `w P` when `weight` is given) on the unit square (module docs).
 fn partials<const D: usize, const N: usize>(
-    coords: &[Bounded],
-    weight: Option<&Bounded>,
+    coords: Vec<Bounded>,
+    weight: Option<Bounded>,
     (hu, hv): (f64, f64),
 ) -> Option<SurfaceJet<[Ivl; D], N>> {
     // P_(a,b) for each coordinate, a + b <= N, at `a (N + 1) + b`.
     let idx = |a: usize, b: usize| a * (N + 1) + b;
     let mut ps: Vec<Option<Vec<Bounded>>> = vec![None; (N + 1) * (N + 1)];
-    *ps.get_mut(0)? = Some(coords.to_vec());
+    *ps.get_mut(0)? = Some(coords);
     let step = |prev: &[Bounded], along_u: bool, k: usize| -> Option<Vec<Bounded>> {
         let d = |x: &Bounded| if along_u { x.deriv_u() } else { x.deriv_v() };
-        match weight {
+        match &weight {
             None => Some(prev.iter().map(d).collect()),
             Some(w) => {
                 let dw = d(w);
@@ -253,21 +269,22 @@ fn partials<const D: usize, const N: usize>(
     };
     for a in 0..=N {
         if a > 0 {
-            let prev = ps.get(idx(a - 1, 0))?.clone()?;
-            *ps.get_mut(idx(a, 0))? = Some(step(&prev, true, a)?);
+            let next = step(ps.get(idx(a - 1, 0))?.as_ref()?, true, a)?;
+            *ps.get_mut(idx(a, 0))? = Some(next);
         }
         for b in 1..=N - a {
-            let prev = ps.get(idx(a, b - 1))?.clone()?;
-            *ps.get_mut(idx(a, b))? = Some(step(&prev, false, a + b)?);
+            let next = step(ps.get(idx(a, b - 1))?.as_ref()?, false, a + b)?;
+            *ps.get_mut(idx(a, b))? = Some(next);
         }
     }
     // w^k, k <= N + 1.
     let powers: Vec<Bounded> = match weight {
         None => Vec::new(),
         Some(w) => {
-            let mut out = vec![w.clone()];
+            let mut out = vec![w];
             for _ in 1..=N {
-                out.push(out.last()?.mul(w).ok()?);
+                let next = out.last()?.mul(out.first()?).ok()?;
+                out.push(next);
             }
             out
         }
@@ -289,13 +306,12 @@ fn partials<const D: usize, const N: usize>(
                 let range = match powers.get(a + b) {
                     None => coefficient_hull(x)?,
                     Some(wk) => {
-                        let raised = if a + b > 0 {
+                        if a + b > 0 {
                             let ones = Bernstein2::new(a, b, vec![1.0; (a + 1) * (b + 1)]).ok()?;
-                            x.mul(&Bounded::exact(ones)).ok()?
+                            ratio_hull(&x.mul(&Bounded::exact(ones)).ok()?, wk)?
                         } else {
-                            x.clone()
-                        };
-                        ratio_hull(&raised, wk)?
+                            ratio_hull(x, wk)?
+                        }
                     }
                 };
                 *slot = range * back;
@@ -365,3 +381,6 @@ fn meet_jets<const D: usize, const N: usize>(
         _ => [IZ; D],
     })
 }
+
+#[cfg(test)]
+mod tests;
