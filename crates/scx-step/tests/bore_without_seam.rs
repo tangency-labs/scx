@@ -135,7 +135,7 @@ fn a_bore_without_a_seam_edge_stays_open() {
                     v.value
                 );
                 let found = check(&built.body, &mut cx, Scope::Full).unwrap();
-                assert!(found.list.is_empty(), "{what}: {found:?}");
+                assert!(found.is_clean(), "{what}: {found:?}");
             }
         }
     }

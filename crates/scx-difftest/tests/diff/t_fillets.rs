@@ -649,7 +649,15 @@ const DIFFERS: [(&str, &str); 62] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 141] = [
+const TRUTHS: [(&str, usize, f64, f64); 142] = [
+    // the case's own closed form, `32611.2 - sqrt(33) sqrt(1 - 25 / 850) / 2`, which names no
+    // tolerance: to 1e-3 the pin's chamfer cut by both walls, 0.084 less, met it too
+    (
+        "report-chamfer-slanted-side-front-upright-corner",
+        17,
+        32_608.370_273_345_15,
+        1e-9,
+    ),
     // the hole's rim chamfered past the slanted face's edge, D59 at every station (row PF12090)
     (
         "38749-chamfer-round-a-slanted-hole-rim",
