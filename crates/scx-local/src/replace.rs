@@ -1178,7 +1178,7 @@ pub(crate) struct Met {
     /// The seams written the other way round, their ends past each other ([`Work::seam_passes`]).
     passed: BTreeSet<EdgeId>,
     /// The work the replacement's report leaves out ([`Known::untold`]).
-    untold: u64,
+    pub(crate) untold: u64,
 }
 
 /// Whether a replacement parts a replaced face's touches before it moves anything

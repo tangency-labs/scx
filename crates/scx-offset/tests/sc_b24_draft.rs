@@ -1345,10 +1345,14 @@ fn a_draft_reads_its_creases_after_its_picks_and_on_one_budget() {
         );
         (made, cx.scratch.charged(), cx.scratch.unreported())
     };
-    let (whole, creases, lost) = draft(&faces, None);
-    let whole = whole.unwrap();
-    assert!(creases > 0 && whole.report.work >= creases);
-    assert_eq!(lost, 0);
+    let (whole, charged, lost) = draft(&faces, None);
+    let work = whole.unwrap().report.work;
+    assert_eq!((charged, lost), (work, 0));
+    // One unit less ends where the walls are met, whose work is then told as unreported alone: what
+    // is charged is the creases' feet.
+    let (short, creases, _) = draft(&faces, Some(work - 1));
+    assert_eq!(short.unwrap_err().kind(), ErrorKind::Exhausted);
+    assert!(creases > 0 && work > creases);
 
     // One pick twice: refused before a foot is read, whatever the budget.
     let twice = [faces[0], faces[1], faces[0]];
