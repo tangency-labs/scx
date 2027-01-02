@@ -2319,3 +2319,94 @@ fn an_order_zero_expansion_has_no_partial_across() {
         assert!(got.lo <= want && want <= got.hi, "{across:?}: {got:?}");
     }
 }
+
+/// Issue #1855: where the weight is not proved positive over some box of a surface, later boxes
+/// sum it before the points, and a box refused once is refused from the memo. Every form, order,
+/// box and point taken about gives the bits and the errors of a surface that knows of no such box:
+/// with the refusal kept by the same form or by another, and for boxes that halve one.
+#[test]
+fn a_weight_summed_first_gives_the_same_enclosures_and_errors() {
+    for far in [false, true] {
+        let d = {
+            let mut d = data(true, far);
+            // weights a hundredfold apart, in no order
+            for (k, w) in d.weights.iter_mut().flatten().enumerate() {
+                *w = [1.0, 0.03, 0.4, 3.0, 0.08][k * k % 5];
+            }
+            d
+        };
+        let kept = build(&d);
+        let (mut refused, mut proved) = (0, 0);
+        let whole_spans = [(0.0, 0.5), (0.5, 1.0)].into_iter().flat_map(|(a, b)| {
+            [(0.0, 0.25), (0.25, 1.0)].map(|(c, d)| [Ivl::new(a, b), Ivl::new(c, d)])
+        });
+        for uv in boxes().into_iter().chain(whole_spans) {
+            let halves = [
+                Ivl::new(uv[0].lo, uv[0].mid()),
+                Ivl::new(uv[0].mid(), uv[0].hi),
+            ];
+            for uv in [uv, [halves[0], uv[1]], [halves[1], uv[1]]] {
+                for about in [About::Origin, About::Point([0.5, 2.0, 1.0]), About::Middle] {
+                    let fresh = every_form(&build(&d), uv, about, true);
+                    for _ in 0..2 {
+                        assert_eq!(
+                            every_form(&kept, uv, about, false),
+                            fresh,
+                            "{uv:?} {about:?}"
+                        );
+                    }
+                    let span = |axis, t: Ivl| kept.knot_vector(axis).span(t.mid(), Approach::Above);
+                    let sp = [
+                        span(ParamAxis::U, uv[0]).unwrap(),
+                        span(ParamAxis::V, uv[1]).unwrap(),
+                    ];
+                    // an expansion for its own box: its error at once, or the same partials
+                    let apart = build(&d)
+                        .expansion::<1>(sp, uv, about)
+                        .and_then(|e| e.partials_over(uv));
+                    let over = kept
+                        .expansion_over::<1>(sp, uv, about)
+                        .and_then(|e| e.partials_over(uv));
+                    assert_eq!(
+                        over.as_ref().map(jet_bits).map_err(|e| format!("{e:?}")),
+                        apart.as_ref().map(jet_bits).map_err(|e| format!("{e:?}")),
+                        "{uv:?} {about:?}"
+                    );
+                    *if apart.is_err() {
+                        &mut refused
+                    } else {
+                        &mut proved
+                    } += 1;
+                }
+            }
+        }
+        assert!(refused > 10 && proved > 10, "{refused} refused, {proved}");
+        assert!(!kept.middles().held.lock().unwrap().unproved.is_empty());
+    }
+}
+
+/// The refusals kept stay within [`BOXES_CAP`], and a surface whose weights are always proved
+/// keeps none, so it never sums its weight apart.
+#[test]
+fn refused_boxes_stay_within_the_cap() {
+    let m = Middles::<3>::default();
+    let uv = [Ivl::new(0.0, 1.0); 2];
+    let refused = Err(unproved(Ivl::new(-1.0, 1.0)));
+    for k in 0..BOXES_CAP + 10 {
+        let key = BoxKey::new::<1>([k, 0], [0.5; 2], [false; 2], uv, About::Middle);
+        m.keep_answer::<1>(key, &refused);
+        assert!(matches!(m.unproved::<2>(&key), Kept::Unproved(_)));
+    }
+    let kept = m.held.lock().unwrap().unproved.len();
+    assert!(kept <= BOXES_CAP && kept > 0, "{kept}");
+    let s = build(&data(true, false));
+    let uv = [Ivl::new(0.1, 0.2), Ivl::new(0.3, 0.4)];
+    for _ in 0..2 {
+        s.partials_over::<2>(uv, 0, About::Middle).unwrap();
+    }
+    let key = BoxKey::new::<1>([2, 4], uv.map(Ivl::mid), [false; 2], uv, About::Middle);
+    assert!(matches!(
+        s.middles().unproved::<1>(&key),
+        Kept::Not { screen: false }
+    ));
+}
