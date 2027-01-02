@@ -87,12 +87,7 @@ impl PastError {
             Self::NoEvent | Self::Closes { .. } => ErrorKind::Refused,
             Self::Offset(e) => e.kind(),
             Self::Apart { .. } => ErrorKind::Unsupported,
-            Self::Arrangement(e) => match e {
-                RegionBooleanError::Exhausted(_) => ErrorKind::Exhausted,
-                RegionBooleanError::Stopped => ErrorKind::Cancelled,
-                RegionBooleanError::Defect => ErrorKind::Defect,
-                _ => ErrorKind::Unsupported,
-            },
+            Self::Arrangement(e) => e.kind(),
         }
     }
 

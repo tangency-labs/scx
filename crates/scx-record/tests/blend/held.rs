@@ -333,6 +333,28 @@ fn a_damaged_held_face_is_refused_by_name() {
     assert!(with(edge + 1, 0, "-1").is_err());
 }
 
+/// The run of a held face's net and the part of the section it is over, out of order or with an end
+/// that is NaN, are refused as any face's range is.
+#[test]
+fn a_held_faces_range_out_of_order_is_refused_as_any_faces() {
+    let net = net(&on_a_line(0.0, 0), 1);
+    let (along, tolerance) = (net.along(), net.tolerance());
+    let across = Extent1d::new(0.25, 1.0).unwrap();
+    let part = BlendSurface::placed_across(net, &Affine::IDENTITY, [false, false], Some(across));
+    let made = face(part.unwrap());
+    let bytes = bin(&made);
+    // the net's run stands before its tolerance, once in the record
+    let run = [along.min(), along.max(), tolerance].map(f64::to_le_bytes);
+    let run = run.concat();
+    let at: Vec<usize> = (0..bytes.len())
+        .filter(|&i| bytes[i..].starts_with(&run))
+        .collect();
+    assert_eq!(at.len(), 1);
+    range_is_judged(&made, at[0], along);
+    // the record ends with the range across
+    range_is_judged(&made, bytes.len() - 16, across);
+}
+
 /// The least radius in a record is the one its stations give, to rounding, however small: of a
 /// round of 7.8e-6, zero, a negative one and an overstated one are refused in both encodings.
 #[test]

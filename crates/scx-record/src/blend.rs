@@ -41,7 +41,6 @@ use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
     ArcLengthMap, Blend, BlendError, BlendNet, Fullness, HoldLine, KnotLine, Law, LawRound, LeadIn,
@@ -49,10 +48,11 @@ use scx_surface::blend::{
     SavedFullness, SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, Spine, Support,
     Undecided,
 };
-use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface, SurfaceError};
+use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface};
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
-use crate::geom::{Record, surface_at};
+use crate::geom::{Record, face_range, face_refused, no_record, surface_at};
+use crate::offset::{put_place, take_place};
 use crate::tag::Tag;
 use crate::tags;
 use crate::wire::{FORMAT_VERSION, Sink, Source, WrittenBy};
@@ -277,10 +277,6 @@ impl SizeTag {
             Self::Angled => Written::since(37),
         }
     }
-}
-
-fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
-    WriteError::new(w.at(), WriteCause::NoRecord { record })
 }
 
 /// The surface, the side's tag, then the rail; on a support standing for an analytic surface
@@ -757,10 +753,7 @@ fn put_size<S: Sink>(w: &mut S, blend: &Blend) -> Result<(), WriteError> {
             });
             w.f64(law.origin())?;
             w.f64(law.scale())?;
-            w.count(law.values().len())?;
-            for v in law.values() {
-                w.f64(*v)?;
-            }
+            w.list(law.values(), |w, &v| w.f64(v))?;
             match law.arc_length() {
                 Some(map) => put_map(w, map),
                 None => Ok(()),
@@ -871,11 +864,7 @@ fn take_law<R: Source>(r: &mut R, round: LawRound) -> Result<Law, ReadError> {
     };
     let at = r.at();
     let (origin, scale) = (r.f64()?, r.f64()?);
-    let n = r.count()?;
-    let mut values = Vec::with_capacity(n.min(crate::wire::ROOM));
-    for _ in 0..n {
-        values.push(r.f64()?);
-    }
+    let values = r.list(Source::f64)?;
     Law::new(measure, round, &values, origin, scale)
         .map_err(|e| ReadError::new(at, ReadCause::Law(Box::new(e))))
 }
@@ -1208,10 +1197,6 @@ fn take_joint<R: Source>(r: &mut R, at: usize) -> Result<NetJoint, ReadError> {
         .ok_or_else(|| net_refused(at)(NetError::Parts(PartsCause::Joint)))
 }
 
-fn face_refused(at: usize) -> impl Fn(ProceduralError) -> ReadError {
-    move |e| surface_at(at)(SurfaceError::Procedural(e))
-}
-
 fn net_refused(at: usize) -> impl Fn(NetError) -> ReadError {
     move |e| face_refused(at)(ProceduralError::BlendNet(e))
 }
@@ -1358,18 +1343,17 @@ fn take_parts<R: Source>(
         reserve: None,
     };
     let (place, flip) = take_placing(r)?;
-    let not_finite = || face_refused(at)(ProceduralError::NotFinite);
     let across = match kind {
         Kind::Face(across) => across,
         Kind::Revolved => {
             let (lo, hi) = (r.f64()?, r.f64()?);
-            parts.revolved = Some(Extent1d::new(lo, hi).ok_or_else(not_finite)?);
+            parts.revolved = Some(face_range(lo, hi, at)?);
             r.bool()?
         }
         Kind::Coarse => {
             let reserve = r.f64()?;
             if !(reserve.is_finite() && reserve >= 0.0) {
-                return Err(not_finite());
+                return Err(face_refused(at)(ProceduralError::NotFinite));
             }
             parts.reserve = Some(reserve);
             r.bool()?
@@ -1382,7 +1366,7 @@ fn take_parts<R: Source>(
     parts.blend = sided(parts.blend, unsided, run);
     let across = if across {
         let (lo, hi) = (r.f64()?, r.f64()?);
-        Some(Extent1d::new(lo, hi).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))?)
+        Some(face_range(lo, hi, at)?)
     } else {
         None
     };
@@ -1432,7 +1416,7 @@ pub(crate) fn put_hold_line<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), 
 pub(crate) fn take_hold_line<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
     let run = |r: &mut R| -> Result<Extent1d, ReadError> {
         let (lo, hi) = (r.f64()?, r.f64()?);
-        Extent1d::new(lo, hi).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))
+        face_range(lo, hi, at)
     };
     let at_blend = r.at();
     // (its supports have no leads, so none was read without its side)
@@ -1480,8 +1464,7 @@ pub(crate) fn take_rebuilt<R: Source>(r: &mut R, at: usize) -> Result<Surface, R
     let (code, bound) = (r.u8()?, r.f64()?);
     r.line();
     let (place, flip) = take_placing(r)?;
-    let along =
-        Extent1d::new(t0, t1).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))?;
+    let along = face_range(t0, t1, at)?;
     let fit = match code {
         0 => NetFit::Exact,
         1 => NetFit::Reduce { bound },
@@ -1517,12 +1500,7 @@ fn face(net: BlendNet, place: &Affine, flip: [bool; 2], at: usize) -> Result<Sur
 
 /// A face's placement and flips.
 fn put_placing<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
-    let a = b.place();
-    for v in [a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part()] {
-        w.f64(v.x)?;
-        w.f64(v.y)?;
-        w.f64(v.z)?;
-    }
+    put_place(w, b.place())?;
     let [fu, fv] = b.flip();
     w.bool(fu);
     w.bool(fv);
@@ -1530,11 +1508,5 @@ fn put_placing<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
 }
 
 fn take_placing<R: Source>(r: &mut R) -> Result<(Affine, [bool; 2]), ReadError> {
-    let mut v = [Vec3::new(0.0, 0.0, 0.0); 4];
-    for slot in &mut v {
-        *slot = Vec3::new(r.f64()?, r.f64()?, r.f64()?);
-    }
-    let flip = [r.bool()?, r.bool()?];
-    let [x, y, z, o] = v;
-    Ok((Affine::from_axes(x, y, z, Point3::ORIGIN + o), flip))
+    Ok((take_place(r)?, [r.bool()?, r.bool()?]))
 }

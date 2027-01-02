@@ -661,7 +661,7 @@ point seams_base_nurbs
   expect truth 5044.942292048 tol 0.001 bug loft-leave-creases-circles
 
 point design_base
-  note The design (split, seams r2) with the base outline r1. V: that of the whole sides (as at seams_base), for a side drawn in two is one curve (issue 1497). scx is 1.1e-5 under V in Sample, 26 faces, 60 edges against 56 (PF6130); Prove refuses (trace_rail, PF8711). The pin: BlendFailed.
+  note The design (split, seams r2) with the base outline r1. V: that of the whole sides (as at seams_base), for a side drawn in two is one curve (issue 1497). scx is 1.2e-5 over V in Sample, 26 faces, 60 edges against 56 (PF6130); Prove refuses (trace_rail, PF8711). The pin: BlendFailed.
   row PF6129
   mode sample
   param a0 15.0

@@ -19,7 +19,7 @@ use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_p21::parse;
-use scx_step::{ReadOptions, SolidOrSheet, build_body, read};
+use scx_step::{BuildError, Note, ReadOptions, SolidOrSheet, build_body, read};
 
 fn read_with(opts: &ReadOptions) -> (scx_step::Built, bool) {
     let ex = parse(include_str!("data/tiny_rounds_coarse_tolerance.step"))
@@ -71,6 +71,20 @@ fn faces_smaller_than_the_allowance_read_closing_gaps() {
     let (got, want) = (sheet_area(&b), truth());
     assert!((got - want).abs() <= 1e-3 * want, "area {got} vs {want}");
     assert!(retried, "the sewing's fallback is noted PinRetry");
+    // Why, and the ball's face, refused alone: each side of it, a quarter of a circle, is 0.079 mm long.
+    assert!(
+        matches!(
+            b.unsewn.as_deref(),
+            Some(BuildError::Degenerate { edge: 54 })
+        ),
+        "{:?}",
+        b.unsewn
+    );
+    let note = Note::NotSewn {
+        body: b.entity,
+        face: Some(77),
+    };
+    assert!(b.notes.contains(&note), "{:?}", b.notes);
 }
 
 /// The default options build the same sheet with no sewing and nothing owed for it.
@@ -81,4 +95,5 @@ fn faces_smaller_than_the_allowance_read_plain() {
     let (got, want) = (sheet_area(&b), truth());
     assert!((got - want).abs() <= 1e-3 * want, "area {got} vs {want}");
     assert!(!retried);
+    assert!(b.unsewn.is_none());
 }

@@ -25,7 +25,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, shell};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -716,19 +716,14 @@ const WAYS: [(bool, Proofs); 4] = [
 ];
 
 /// Every part here has its volume by hand and passes the full check, from planes and cylinders and from nets, in both
-/// modes. A step from end to end whose open riser leans is refused by the ledge's name.
+/// modes, also a step from end to end whose open riser leans.
 #[test]
 fn the_wall_is_whole_over_a_ledge_narrower_than_it() {
     let mut wrong = Vec::new();
     for c in cases() {
-        let leaning = c.name.starts_with("step s") && c.name.contains(" lean ");
         for (nets, proofs) in WAYS {
             let (mark, word) = asked(&c, nets, proofs);
-            let named = !leaning || word.contains("FaceCloses");
-            if mark != (if leaning { '-' } else { '=' })
-                || !named
-                || word.contains("ThinBesideOpening")
-            {
+            if mark != '=' || word.contains("ThinBesideOpening") {
                 wrong.push(format!(
                     "{mark} {} nets {nets} {proofs:?}: {word} for {}",
                     c.name, c.want
@@ -838,12 +833,12 @@ fn a_rib_open_at_three_sides_has_the_whole_wall_over_its_ledges() {
 
 /// Under a leaning opening the wall may be lacking over a part of the ledge's depth only: at its bottom where the opening
 /// leans away over the ledge (from all of it to the last hundredth, to where the two just meet and past that), at its top
-/// where it leans to the side. A ledge just as wide as the wall is refused by name where the opening leans away over it.
+/// where it leans to the side. So too over a ledge just as wide as the wall, where the opening leans away over it.
 /// The volumes are held to 1e-6, less than any of the pieces.
 #[test]
 fn the_wall_is_whole_where_the_opening_passes_it_over_a_part_of_the_depth() {
     let mut wrong = Vec::new();
-    let mut hold = |s: f64, k: f64, refused: bool| {
+    let mut hold = |s: f64, k: f64| {
         let c = rib(s, 1.0, k, 0.0);
         for (nets, proofs) in WAYS {
             let twin = nets.then(|| on_nets(&c.body));
@@ -851,11 +846,7 @@ fn the_wall_is_whole_where_the_opening_passes_it_over_a_part_of_the_depth() {
             let open = [face_at(b, c.open[0])];
             let made = with_cx(proofs, |cx| shell(b, &open, mm(-1.0), Join::Extend, cx));
             let got = made.map(|d| vol(&d.body));
-            let right = match &got {
-                Ok(v) => !refused && (v - c.want).abs() < 1e-6,
-                Err(e) => refused && matches!(e, OffsetError::FaceCloses { .. }),
-            };
-            if !right {
+            if !got.as_ref().is_ok_and(|v| (v - c.want).abs() < 1e-6) {
                 wrong.push(format!(
                     "{} {nets} {proofs:?}: {got:?} for {}",
                     c.name, c.want
@@ -864,12 +855,12 @@ fn the_wall_is_whole_where_the_opening_passes_it_over_a_part_of_the_depth() {
         }
     };
     for k in [0.1, 0.5] {
-        hold(1.0, k, true);
+        hold(1.0, k);
         for part in [0.5, 0.88, 0.95, 0.99, 1.0, 1.02] {
-            hold(1.0 + k * part, k, false);
+            hold(1.0 + k * part, k);
         }
         for part in [0.0, 0.01, 0.12, 0.5, 1.0] {
-            hold(1.0 - k * part, -k, false);
+            hold(1.0 - k * part, -k);
         }
     }
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
@@ -1066,4 +1057,144 @@ fn a_pockets_floor_the_resolution_over_the_cavity_opens_it() {
             "{proofs:?}: {word}"
         );
     }
+}
+
+/// A lid 30 x 24 x 2.4 with a wall 1.5 wide on it and a post that stands 0.15 back from the wall's side, open at that side
+/// of the post. The first `rounds` upright edges of the lid are rounded with `r`; `bore` is the place and the radius of a hole
+/// from the lid's bottom to the wall's top, clear of the post.
+fn lid(w: f64, rounds: usize, r: f64, bore: Option<[f64; 3]>) -> Case {
+    let mut base = block([0.0; 3], [30.0, 24.0, 2.4]);
+    for (x, y) in [(0.0, 0.0), (30.0, 0.0), (30.0, 24.0), (0.0, 24.0)]
+        .into_iter()
+        .take(rounds)
+    {
+        let to = |x: f64, far: f64| if x > 0.0 { far - r } else { r };
+        let c = [to(x, 30.0), to(y, 24.0)];
+        let corner = block(
+            [x.min(c[0]), y.min(c[1]), -1.0],
+            [x.max(c[0]), y.max(c[1]), 3.4],
+        );
+        let corner = op(
+            &corner,
+            &post([c[0], c[1], -1.0], r, 4.4, 0.6131),
+            BooleanOp::Subtract,
+        );
+        base = op(&base, &corner, BooleanOp::Subtract);
+    }
+    let wall = block([2.65, 2.65, 2.4], [4.15, 21.35, 5.4]);
+    let tall = block([2.8, 8.0, 2.4], [4.4, 14.0, 14.1]);
+    let mut body = op(&op(&base, &wall, BooleanOp::Union), &tall, BooleanOp::Union);
+    let (off, n) = (1.0 - 0.25 * PI, rounds as f64);
+    let inner = (r - w).max(0.0);
+    let mut hollow = ((30.0 - 2.0 * w) * (24.0 - 2.0 * w) - n * off * inner * inner)
+        * (2.4 - 2.0 * w)
+        + 3.0 * ((1.5 - 2.0 * w).max(0.0) * 12.7 + (1.75 - 2.0 * w) * (6.0 - 2.0 * w))
+        + (1.75 - 2.0 * w) * (6.0 - 2.0 * w) * w
+        + (1.6 - w) * (6.0 - 2.0 * w) * (8.7 - w);
+    if let Some([x, y, r]) = bore {
+        let hole = post([x, y, -1.0], r, 8.0, 0.613);
+        body = op(&body, &hole, BooleanOp::Subtract);
+        let (out, half) = (r + w, 0.75 - w);
+        hollow -= PI * out * out * (2.4 - 2.0 * w);
+        if x < 4.15 {
+            // what its own wall takes of the wall's cavity, a strip with the hole on its middle line
+            let root = (out * out - half * half).sqrt();
+            let strip = 2.0 * (half * root + out * out * scx_num::fmath::asin(half / out));
+            hollow -= 3.0 * strip;
+        }
+    }
+    Case {
+        name: format!("lid w {w} rounds {rounds} of {r} bore {bore:?}"),
+        want: vol(&body) - hollow,
+        body,
+        open: vec![[2.8, 11.1, 10.1]],
+        wall: w,
+    }
+}
+
+/// The wall under a narrow ledge is whole whatever curved faces the part has that do not touch it: rounded corners and
+/// bores elsewhere (issue: a lid with one rounded corner was refused). The first volume is written out.
+#[test]
+fn a_curved_face_elsewhere_does_not_matter_to_a_ledge() {
+    let mut all = Vec::new();
+    for w in [0.3, 0.5, 0.7] {
+        all.push(lid(w, 0, 0.0, None));
+        for rounds in [1, 2, 4] {
+            for r in [1.0, 3.0] {
+                all.push(lid(w, rounds, r, None));
+            }
+        }
+        all.push(lid(w, 1, 3.0, Some([20.0, 12.0, 2.0])));
+    }
+    all.push(lid(0.5, 1, 3.0, Some([3.4, 17.0, 0.1])));
+    all.push(lid(0.5, 0, 0.0, Some([3.4, 15.5, 0.1])));
+    all.push(lid(0.5, 1, 3.0, Some([3.4, 14.7, 0.1])));
+    assert!((all[10].want - 886.337_366_399_658).abs() < 1e-8);
+    let mut wrong = Vec::new();
+    for c in all {
+        for (nets, proofs) in WAYS {
+            let (mark, word) = asked(&c, nets, proofs);
+            if mark != '=' || word.contains("ThinBesideOpening") {
+                wrong.push(format!(
+                    "{mark} {} nets {nets} {proofs:?}: {word} for {}",
+                    c.name, c.want
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// A curved face near the ledge: the base's corner beside the rib's end rounded, and a hole down through the ledge past that
+/// end. The wall is whole, or the shell is refused where the round comes to the rib's end or beside it; never thin.
+#[test]
+fn a_curved_face_beside_a_ledge_leaves_its_wall_whole_or_is_refused() {
+    let off = 1.0 - 0.25 * PI;
+    let mut all = Vec::new();
+    for r in [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0] {
+        let mut c = rib(0.4, 1.0, 0.0, 0.0);
+        let corner = op(
+            &block([0.0, 0.0, -1.0], [r, r, 9.0]),
+            &post([r, r, -2.0], r, 12.0, 0.6131),
+            BooleanOp::Subtract,
+        );
+        c.body = op(&c.body, &corner, BooleanOp::Subtract);
+        c.name = format!("round {r}");
+        let inner = (r - 1.0_f64).max(0.0);
+        c.want += off * (6.0 * inner * inner - 8.0 * r * r);
+        all.push((c, r > 2.0));
+    }
+    for (x, y, r) in [
+        (0.2, 2.5, 0.1),
+        (0.2, 2.0, 0.1),
+        (0.2, 1.0, 0.1),
+        (0.5, 1.0, 0.3),
+    ] {
+        let mut c = rib(0.4, 1.0, 0.0, 0.0);
+        c.body = op(
+            &c.body,
+            &post([x, y, -1.0], r, 10.0, 0.6131),
+            BooleanOp::Subtract,
+        );
+        c.name = format!("hole {x} {y} {r}");
+        // its own wall, 1 + r about it, takes what it has past the base's wall at x 1, and only half of that at y 1
+        let (out, far): (f64, f64) = (1.0 + r, 1.0 - x);
+        let cap = out * out * acos(far / out) - far * (out * out - far * far).sqrt();
+        let part = if y < 1.5 { 0.5 } else { 1.0 };
+        c.want += 6.0 * part * cap - 8.0 * PI * r * r;
+        all.push((c, false));
+    }
+    let mut wrong = Vec::new();
+    for (c, may_refuse) in &all {
+        for (nets, proofs) in WAYS {
+            let (mark, word) = asked(c, nets, proofs);
+            if mark != '=' && !(*may_refuse && mark == '-') {
+                wrong.push(format!(
+                    "{mark} {} nets {nets} {proofs:?}: {word} for {}",
+                    c.name, c.want
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }

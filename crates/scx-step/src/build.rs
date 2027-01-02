@@ -14,12 +14,13 @@ use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use scx_base::union_find::Sets;
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Event};
 use scx_brep::{
-    Brep, Document, EdgeId, Entity, FaceId, FaceSide, FinishCause, ShellId, StructureCause,
-    VertexId,
+    Brep, Document, EdgeId, Entity, FaceId, FaceSide, FinishCause, Located, Locus, ShellId,
+    StructureCause, VertexId,
 };
 use scx_check::{Finding, Findings, Scope, Undecided};
 use scx_curve::{Curve, Line};
@@ -38,7 +39,7 @@ use scx_nurbs::Approach;
 use scx_p21::part42::geom as file;
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, P21Error};
-use scx_stitch::open_edges;
+use scx_stitch::{StitchDefect, StitchError, open_edges};
 use scx_surface::{Crossing, Surface};
 
 use crate::assemble::{
@@ -85,7 +86,7 @@ mod whole_rims;
 use ellipsoid::{Ellipsoid, Ruled};
 use voids::Voids;
 
-type Result<T> = core::result::Result<T, BuildError>;
+type Result<T, E = BuildError> = core::result::Result<T, E>;
 
 /// A loop's uses, in order, and the caller's key of each use's edge.
 type KeyedUses = (Vec<(EdgeId, Sense)>, Vec<u64>);
@@ -434,7 +435,10 @@ fn without_idle_voids(
 /// # Errors
 ///
 /// As [`build`]; [`BuildError::Stitch`] where the stitch refuses or cannot close a solid. A
-/// build that ends with `cx.stop` set is not closed: its result stands.
+/// build that ends with `cx.stop` set is not closed: its result stands, but for an open surface model,
+/// which was still to be sewn. An open surface model whose sewing is refused is no error
+/// ([`Note::NotSewn`]), but one whose sewing is stopped or has no work left is:
+/// [`BuildError::Cancelled`] and [`BuildError::Exhausted`].
 pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
     let made = on_body_budget(ex, body, cx, |cx, work, by_0_8| {
         closing(ex, body, cx, work, by_0_8)
@@ -456,17 +460,34 @@ fn closing(
         return constructed(ex, body, by_faces, cx, work);
     }
     let first = built(ex, body, cx, work, by_0_8.as_deref_mut());
-    // A stopped build is not built again (the pin's `read_with`, #25377).
+    let to_sew = |b: &Built| body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty();
+    // A stopped build is not built again (the pin's `read_with`, #25377). A sheet left to be sewn
+    // is not what was asked for, and nothing in it would say so.
     if cx.stop.is_set() {
-        return first;
+        return first.and_then(|b| {
+            if to_sew(&b) {
+                Err(BuildError::Cancelled)
+            } else {
+                Ok(b)
+            }
+        });
     }
     match first {
         Err(BuildError::Unfinished { .. } | BuildError::NotOrientable { .. }) => {
-            close(ex, body, cx, work, by_0_8)
+            close(ex, body, cx, work, by_0_8).map_err(|e| e.why)
         }
-        Ok(mut b) if body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty() => {
-            let mark = cx.scratch.owed_mark();
+        Ok(mut b) if to_sew(&b) => {
+            let (mark, before) = (cx.scratch.owed_mark(), cx.scratch.overruns());
             match close(ex, body, cx, work, by_0_8) {
+                // A sewing that was stopped or had no work left is no sewing that failed, whatever
+                // the step that met it names.
+                Err(_) if cx.stop.is_set() => Err(BuildError::Cancelled),
+                Err(_) if cx.scratch.overruns() > before || work.charge(0).is_err() => {
+                    Err(nested::exhausted(cx))
+                }
+                Err(e) if matches!(e.why.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
+                    Err(e.why)
+                }
                 // The sheet as the file wrote it stands where its faces, each built alone,
                 // cannot be sewn (a face smaller than the allowance it is built alone at):
                 // the pin's `surface_part` reads an open shell's faces as the one sheet the
@@ -474,17 +495,38 @@ fn closing(
                 // read after a failed sewing is the pin's own retry (PF2316, RD86), noted
                 // [`Owed::PinRetry`] and recorded on the sheet (the refused sewing's own
                 // notes are dropped with it); here the sheet was already built first, so
-                // nothing is built again.
-                Err(e) if !cx.stop.is_set() && e.kind() != ErrorKind::Cancelled => {
+                // nothing is built again. The sheet says why ([`Built::unsewn`]).
+                Err(e) => {
                     drop(cx.scratch.take_owed(mark));
                     cx.scratch.owe(Owed::PinRetry, None);
                     let _warnings = scx_brep::op::settle(&mut b.body, cx.scratch, mark);
+                    b.notes.push(Note::NotSewn {
+                        body: body.entity,
+                        face: e.face,
+                    });
+                    b.unsewn = Some(Box::new(e.why));
                     Ok(b)
                 }
-                closed => closed,
+                Ok(sewn) => Ok(sewn),
             }
         }
         r => r,
+    }
+}
+
+/// The phase in which the faces of a body, built each alone, are sewn.
+const SEWING: &str = "closing.sewing";
+
+/// Why the gaps of a body could not be closed.
+struct NotClosed {
+    why: BuildError,
+    /// The file's face `why` is at, where it names one.
+    face: Option<u64>,
+}
+
+impl From<BuildError> for NotClosed {
+    fn from(why: BuildError) -> Self {
+        Self { why, face: None }
     }
 }
 
@@ -495,7 +537,7 @@ fn close(
     cx: &mut Cx<'_>,
     work: &mut Budget,
     by_0_8: Option<&mut Budget>,
-) -> Result<Built> {
+) -> Result<Built, NotClosed> {
     let join = allowance_of(*cx.doc, body);
     let mut left = None;
     if has_voids(body) {
@@ -508,7 +550,16 @@ fn close(
         .as_ref()
         .map_or((body, &[][..]), |l| (&l.body, l.notes.as_slice()));
     let sheets = exploded(body, |_| true);
-    let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, work, by_0_8)?;
+    // A solid that is not closed is refused, and its error says no more than it did.
+    let of_sheet = body.kind == SolidOrSheet::Sheet;
+    let (exploded, parts) = match run(ex, &sheets, cx, Some(join), None, work, by_0_8) {
+        Ok(made) => made,
+        Err(why) => {
+            let face = of_sheet.then(|| face_at(&why, ex, body, work, cx.stop));
+            let face = face.flatten();
+            return Err(NotClosed { why, face });
+        }
+    };
     // Two vertices a face keeps apart ([`Reading::rounds`]) stay two in the sewing: at half their
     // distance none is within reach of both.
     cx.stop.check().map_err(|_| BuildError::Cancelled)?;
@@ -519,11 +570,63 @@ fn close(
     });
     let zone = cx.doc.resolution().zone().mm();
     let join = reach.fold(join, f64::min).max(zone);
-    let (sewn, mut parts, report) = sew_on(&exploded, parts, body.kind, join, cx, work)?;
+    cx.trace.event(Event::Phase(SEWING));
+    let faces = parts.faces.clone();
+    let (sewn, mut parts, report) = match sew_on(&exploded, parts, body.kind, join, cx, work) {
+        Ok(made) => made,
+        Err(why) => {
+            let at = match &why {
+                BuildError::Stitch(e) if of_sheet => sheet_at(e, &exploded, work, cx.stop),
+                _ => None,
+            };
+            let at = at.filter(|_| may_look(faces.len(), work, cx.stop));
+            let face = at.and_then(|at| faces.iter().find(|(_, f)| *f == at));
+            let face = face.map(|&(entity, _)| entity);
+            return Err(NotClosed { why, face });
+        }
+    };
     parts.notes.splice(0..0, idle.iter().copied());
     parts.notes.extend(voids_not_held(body));
     parts.read_since_0_8 |= left.as_ref().is_some_and(|l| l.repeated);
-    finished(ex, body, sewn, parts, Some(report), cx, work)
+    finished(ex, body, sewn, parts, Some(report), cx, work).map_err(|why| {
+        let face = of_sheet.then(|| face_at(&why, ex, body, work, cx.stop));
+        let face = face.flatten();
+        NotClosed { why, face }
+    })
+}
+
+/// Whether `n` entities may be looked through for the face a refusal is at: paid from `work` before
+/// they are read, and not once `stop` is set. [`closing`] asks both after, so neither end is taken for
+/// a refusal that names no face.
+fn may_look(n: usize, work: &mut Budget, stop: &Stop) -> bool {
+    !stop.is_set() && work.charge(u64::try_from(n).unwrap_or(u64::MAX)).is_ok()
+}
+
+/// The face of `exploded`, whose faces have edges and vertices of their own, that the refused
+/// sewing `why` is at: the first it names, else the one with the first edge or vertex it names.
+/// `None` where it names an entity of the sewn body alone, which was not given out, and where the
+/// look for it is not paid ([`may_look`]).
+fn sheet_at(why: &StitchError, exploded: &Brep, work: &mut Budget, stop: &Stop) -> Option<FaceId> {
+    if let StitchError::Defect(StitchDefect::Finish(_) | StitchDefect::Pcurve { .. }) = why {
+        return None;
+    }
+    let at = why.loci();
+    let of = |is: fn(&Entity) -> bool| {
+        at.iter().find_map(|l| match l {
+            Locus::Entity(e) if is(e) => Some(*e),
+            _ => None,
+        })
+    };
+    match of(|e| matches!(e, Entity::Face(_))).or_else(|| of(|_| true))? {
+        Entity::Face(f) => Some(f),
+        Entity::Edge(e) => exploded.edge(e)?.fins().next().map(|f| f.face),
+        Entity::Vertex(v) if may_look(exploded.edges().len(), work, stop) => (exploded.edges())
+            .find(|e| e.start().id() == v || e.end().id() == v)?
+            .fins()
+            .next()
+            .map(|f| f.face),
+        _ => None,
+    }
 }
 
 /// That the voids of `body`, a solid closed by its gaps, were not asked whether they are voids of it;
@@ -885,6 +988,54 @@ fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
     by(&|f| f.entity == e).or_else(|| by(&|f| f.surface == e))
 }
 
+/// The face of `body` a refusal is at: the one it names ([`named_face`]), else the first with the
+/// edge it names. `None` too where the look for it is not paid ([`may_look`]).
+fn face_at(
+    why: &BuildError,
+    ex: &Exchange,
+    body: &ImportedBody,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Option<u64> {
+    // The plans of the faces, looked through up to twice.
+    let faces: usize = body.shells.iter().map(|s| s.faces.len()).sum();
+    if !may_look(faces.saturating_mul(2), work, stop) {
+        return None;
+    }
+    let entity = match *why {
+        BuildError::Unfitted { face, .. } => return Some(face),
+        BuildError::Curveless { edge, .. } | BuildError::Degenerate { edge } => edge,
+        BuildError::Undecided { entity, .. }
+        | BuildError::Gap { entity, .. }
+        | BuildError::GapPastBody { entity, .. } => entity,
+        _ => return named_face(why, body),
+    };
+    if faces_of(body).any(|f| f.entity == entity) {
+        return Some(entity);
+    }
+    // Each bound is paid before it is followed, and the uses of its loop, by the length of their list,
+    // before they are read. Nothing past the loop that has the edge is followed.
+    let mut loops = BTreeSet::new();
+    for (face, bound) in bounds_of(ex, body) {
+        if !may_look(1, work, stop) {
+            return None;
+        }
+        let Some((id, lp)) = loop_of(ex, bound) else {
+            continue;
+        };
+        if !loops.insert(id) {
+            continue;
+        }
+        if !may_look(listed(lp, 1).len(), work, stop) {
+            return None;
+        }
+        if uses_of(ex, lp).any(|(edge, _)| edge == entity) {
+            return Some(face);
+        }
+    }
+    None
+}
+
 /// What a body planned as `planned` was built as: a surface model whose shells all close
 /// ([`ShellRole::Model`](crate::ShellRole)) is a solid, every face of it between material and
 /// the outside (rows PF3605 and PF3606); one with a face without material on either side (a
@@ -1142,6 +1293,7 @@ fn finished(
         vertices: parts.vertices,
         stitch,
         surfaces: None,
+        unsewn: None,
         unused_numbers: parts.unused_numbers,
         read_since_0_8: parts.read_since_0_8 || beside_polygons,
         met_nesting_limit: parts.met_nesting_limit,
@@ -1871,7 +2023,7 @@ fn import_on(
                     scratch.overruns(),
                 )
             };
-            let slots: Vec<_> = work.iter().map(|_| std::sync::OnceLock::new()).collect();
+            let slots: Vec<_> = work.iter().map(|_| OnceLock::new()).collect();
             pool.scope(work.len(), &|i| {
                 if let Some((slot, body)) = slots.get(i).zip(work.get(i)) {
                     slot.get_or_init(|| make(body));
@@ -2025,49 +2177,66 @@ fn each_edge_loop(
     mut wanted: impl FnMut(u64, u64) -> bool,
     mut on: impl FnMut(u64, &[(u64, Option<bool>)]),
 ) {
-    let mut faces = BTreeSet::new();
-    let list = |p: &[scx_p21::Param], i: usize| {
-        p.get(i)
-            .and_then(scx_p21::Param::as_list)
-            .into_iter()
-            .flatten()
-            .filter_map(scx_p21::Param::as_ref_id)
-            .collect::<Vec<_>>()
-    };
-    for plan in body.shells.iter().flat_map(|s| &s.faces) {
-        if !faces.insert(plan.entity) {
-            continue;
-        }
-        let Some(fp) = ex.get(plan.entity).and_then(|f| {
-            f.record("ADVANCED_FACE")
-                .or_else(|| f.record("FACE_SURFACE"))
-        }) else {
+    for (face, bound) in bounds_of(ex, body) {
+        let Some((id, lp)) = loop_of(ex, bound) else {
             continue;
         };
-        for bid in list(fp, 1) {
-            let lp = ex.get(bid).and_then(|be| {
-                let bp = be
-                    .record("FACE_OUTER_BOUND")
-                    .or_else(|| be.record("FACE_BOUND"))?;
-                let lid = bp.get(1)?.as_ref_id()?;
-                let lp = ex.get(lid)?.record("EDGE_LOOP")?;
-                wanted(plan.entity, lid).then_some(lp)
-            });
-            let Some(lp) = lp else { continue };
-            let uses: Vec<(u64, Option<bool>)> = list(lp, 1)
-                .into_iter()
-                .filter_map(|oid| {
-                    let oe = ex.get(oid)?;
-                    let op = oe
-                        .record("ORIENTED_EDGE")
-                        .or_else(|| oe.record("SEAM_EDGE"))?;
-                    let way = op.get(4).and_then(scx_p21::Param::as_bool);
-                    Some((op.get(3)?.as_ref_id()?, way))
-                })
-                .collect();
-            on(plan.entity, &uses);
+        if wanted(face, id) {
+            let uses: Vec<_> = uses_of(ex, lp).collect();
+            on(face, &uses);
         }
     }
+}
+
+/// The list at `i` of a record's `params`; empty where there is none.
+fn listed(params: &[scx_p21::Param], i: usize) -> &[scx_p21::Param] {
+    let list = params.get(i).and_then(scx_p21::Param::as_list);
+    list.unwrap_or_default()
+}
+
+/// What the faces of `body` list as their bounds, each with the face, in the file's order; a face
+/// listed again is walked once. Nothing is read before it is asked for.
+fn bounds_of<'a>(
+    ex: &'a Exchange,
+    body: &'a ImportedBody,
+) -> impl Iterator<Item = (u64, &'a scx_p21::Param)> {
+    let mut faces = BTreeSet::new();
+    (body.shells.iter().flat_map(|s| &s.faces))
+        .filter(move |plan| faces.insert(plan.entity))
+        .filter_map(|plan| {
+            let f = ex.get(plan.entity)?;
+            let fp = f
+                .record("ADVANCED_FACE")
+                .or_else(|| f.record("FACE_SURFACE"))?;
+            Some((plan.entity, fp))
+        })
+        .flat_map(|(face, fp)| listed(fp, 1).iter().map(move |b| (face, b)))
+}
+
+/// The `EDGE_LOOP` of the face bound `bound` names, by its number, and its parameters.
+fn loop_of<'a>(ex: &'a Exchange, bound: &scx_p21::Param) -> Option<(u64, &'a [scx_p21::Param])> {
+    let be = ex.get(bound.as_ref_id()?)?;
+    let bp = be
+        .record("FACE_OUTER_BOUND")
+        .or_else(|| be.record("FACE_BOUND"))?;
+    let id = bp.get(1)?.as_ref_id()?;
+    Some((id, ex.get(id)?.record("EDGE_LOOP")?))
+}
+
+/// The `EDGE_CURVE`s an `EDGE_LOOP` of parameters `lp` lists, each with its `ORIENTED_EDGE`
+/// orientation, `None` where that is not one.
+fn uses_of<'a>(
+    ex: &'a Exchange,
+    lp: &'a [scx_p21::Param],
+) -> impl Iterator<Item = (u64, Option<bool>)> + 'a {
+    listed(lp, 1).iter().filter_map(|use_| {
+        let oe = ex.get(use_.as_ref_id()?)?;
+        let op = oe
+            .record("ORIENTED_EDGE")
+            .or_else(|| oe.record("SEAM_EDGE"))?;
+        let way = op.get(4).and_then(scx_p21::Param::as_bool);
+        Some((op.get(3)?.as_ref_id()?, way))
+    })
 }
 
 /// The `EDGE_CURVE`s of `body`, each once, in the order its faces list them, with their two
@@ -4586,5 +4755,82 @@ mod edge_ends_tests {
         let stop = Stop::new();
         stop.set();
         assert_eq!(ends(&[25], &stop), Err(Stopped));
+    }
+}
+
+#[cfg(test)]
+mod face_at_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use std::fmt::Write as _;
+
+    use scx_num::budget::{Budget, Stop};
+
+    use super::{BuildError, face_at};
+
+    /// The look for the face of the last edge of a loop of `n` pays the face's bound and every use of
+    /// its loop, whatever bounds come after: on one unit less nothing is named, and nor is it once the
+    /// stop is set. A bound that names no loop of edges is paid too.
+    #[test]
+    fn the_loop_with_the_edge_is_paid_whole_and_none_after_it() {
+        let text = include_str!("../tests/data/wall_edges_off.step");
+        for n in [4, 64, 1024] {
+            // Faces #901 of `n` uses and #902 of four, and one of the three bounds of #903 is no loop.
+            let mut more = String::new();
+            for k in 0..n {
+                let _ = writeln!(more, "#{}=EDGE_CURVE('',#12,#12,#8,.T.);", 10_000 + k);
+                let _ = writeln!(
+                    more,
+                    "#{}=ORIENTED_EDGE('',*,*,#{},.T.);",
+                    20_000 + k,
+                    10_000 + k
+                );
+            }
+            let uses: Vec<String> = (0..n).map(|k| format!("#{}", 20_000 + k)).collect();
+            let all = uses.join(",");
+            let four: Vec<String> = (0..4).map(|k| format!("#{}", 30_000 + k)).collect();
+            for k in 0..4 {
+                let _ = writeln!(more, "#{}=ORIENTED_EDGE('',*,*,#16,.T.);", 30_000 + k);
+            }
+            let _ = write!(
+                more,
+                "#911=EDGE_LOOP('',({all}));\n#912=EDGE_LOOP('',({}));\n\
+                 #913=VERTEX_LOOP('',#12);\n#921=FACE_BOUND('',#911,.T.);\n\
+                 #922=FACE_BOUND('',#912,.T.);\n#923=FACE_BOUND('',#913,.T.);\n\
+                 #901=ADVANCED_FACE('',(#921),#7,.T.);\n#902=ADVANCED_FACE('',(#922),#7,.T.);\n\
+                 #903=ADVANCED_FACE('',(#923,#922,#921),#7,.T.);\n",
+                four.join(",")
+            );
+            // The uses of the loops passed before, each bound followed, and the face that is named.
+            for (shell, before, bounds, named) in [
+                ("(#901,#902)", 0, 1, 901),
+                ("(#902,#901)", 4, 2, 901),
+                ("(#903,#901)", 4, 3, 903),
+            ] {
+                let text = text
+                    .replace("(#25)", shell)
+                    .replace("#25=ADVANCED_FACE", &format!("{more}#25=ADVANCED_FACE"));
+                let ex = scx_p21::parse(&text).unwrap().exchange;
+                let read = crate::read(&ex, &crate::ReadOptions::default()).unwrap();
+                let body = &read.bodies[0];
+                let why = BuildError::Degenerate {
+                    edge: 10_000 + n - 1,
+                };
+                let on = |limit: u64, stop: &Stop| {
+                    let mut work = Budget::new(limit);
+                    let face = face_at(&why, &ex, body, &mut work, stop);
+                    (face, work.used())
+                };
+                // The plans of the two faces, twice.
+                let cost = 2 * 2 + bounds + before + n;
+                let go = Stop::new();
+                assert_eq!(on(u64::MAX, &go), (Some(named), cost), "{shell} {n}");
+                assert_eq!(on(cost, &go), (Some(named), cost), "{shell} {n}");
+                assert_eq!(on(cost - 1, &go).0, None, "{shell} {n}");
+                let set = Stop::new();
+                set.set();
+                assert_eq!(on(u64::MAX, &set), (None, 0), "{shell} {n}");
+            }
+        }
     }
 }

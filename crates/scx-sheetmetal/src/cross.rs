@@ -13,8 +13,8 @@
 
 use core::f64::consts::TAU;
 
-use scx_algo::bernstein::binomial;
 use scx_algo::box_tree::BoxTree;
+use scx_num::binomial::bernstein_product;
 use scx_num::budget::Budget;
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
@@ -303,23 +303,6 @@ fn split<T: Copy>(c: &[T], lerp: impl Fn(T, T) -> T) -> (Vec<T>, Vec<T>) {
     (before, after)
 }
 
-/// The product of two Bernstein polynomials on [0, 1], on the Bernstein basis of the sum of
-/// their degrees.
-fn bern_mul(a: &[f64], b: &[f64]) -> Vec<f64> {
-    let (Some(m), Some(n)) = (a.len().checked_sub(1), b.len().checked_sub(1)) else {
-        return Vec::new();
-    };
-    let mut out = vec![0.0; m + n + 1];
-    for (i, x) in a.iter().enumerate() {
-        for (j, y) in b.iter().enumerate() {
-            if let Some(o) = out.get_mut(i + j) {
-                *o += binomial(m, i) * binomial(n, j) / binomial(m + n, i + j) * x * y;
-            }
-        }
-    }
-    out
-}
-
 /// A Bernstein polynomial's derivative on [0, 1], one degree less.
 fn bern_rate(a: &[f64]) -> Vec<f64> {
     let n = a.len().saturating_sub(1) as f64;
@@ -347,8 +330,8 @@ fn rate_numerator(c: &[H]) -> ([Vec<f64>; 2], f64) {
     let n = c.len() as f64;
     (
         [
-            sub(bern_mul(&dx, &w), bern_mul(&x, &dw)),
-            sub(bern_mul(&dy, &w), bern_mul(&y, &dw)),
+            sub(bernstein_product(&dx, &w), bernstein_product(&x, &dw)),
+            sub(bernstein_product(&dy, &w), bernstein_product(&y, &dw)),
         ],
         2.0 * n * size * size,
     )
@@ -620,10 +603,10 @@ fn circle_meetings(
         let dx: Vec<f64> = c.iter().map(|&[x, _, w]| x - centre.x * w).collect();
         let dy: Vec<f64> = c.iter().map(|&[_, y, w]| y - centre.y * w).collect();
         let w: Vec<f64> = c.iter().map(|&[_, _, w]| w * r).collect();
-        let g: Vec<f64> = bern_mul(&dx, &dx)
+        let g: Vec<f64> = bernstein_product(&dx, &dx)
             .iter()
-            .zip(bern_mul(&dy, &dy))
-            .zip(bern_mul(&w, &w))
+            .zip(bernstein_product(&dy, &dy))
+            .zip(bernstein_product(&w, &w))
             .map(|((a, b), k)| a + b - k)
             .collect();
         let size = c
@@ -851,9 +834,9 @@ pub(crate) fn nearest(
                 let ([dx, dy], size) = rate_numerator(&c);
                 let ex: Vec<f64> = c.iter().map(|&[x, _, w]| x - p.x * w).collect();
                 let ey: Vec<f64> = c.iter().map(|&[_, y, w]| y - p.y * w).collect();
-                let g: Vec<f64> = bern_mul(&ex, &dx)
+                let g: Vec<f64> = bernstein_product(&ex, &dx)
                     .iter()
-                    .zip(bern_mul(&ey, &dy))
+                    .zip(bernstein_product(&ey, &dy))
                     .map(|(a, b)| a + b)
                     .collect();
                 let far = c

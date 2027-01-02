@@ -12,7 +12,8 @@ use scx_num::ring::Ring;
 
 /// The product of two Bernstein polynomials (degree `p + q`), each term
 /// `C(p, i) C(q, j) / C(p + q, i + j) a_i b_j` added into `r[i + j]`; an empty factor gives
-/// an empty product.
+/// an empty product. In `f64` it is [`scx_num::binomial::bernstein_product`] bit for bit; it stays
+/// for a section along a spine, whose coefficients are series of intervals.
 pub(crate) fn bern_mul<Z: Ring>(a: &[Z], b: &[Z]) -> Vec<Z> {
     let (Some(p), Some(q)) = (a.len().checked_sub(1), b.len().checked_sub(1)) else {
         return Vec::new();

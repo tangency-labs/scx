@@ -122,6 +122,7 @@ mod leaning_rods;
 mod lens_chain;
 mod lens_near_pole;
 mod lens_widths;
+mod level_plate;
 mod like_features;
 mod line_join;
 mod loop_join_slit;

@@ -20,6 +20,7 @@
 //! arbitrary direction.
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_curve::arcs::Arcs;
+use scx_num::binomial::binomial;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -667,10 +668,6 @@ pub(crate) fn turns(pieces: &[Piece]) -> Option<i32> {
 /// are 0, computed as a rounding either way): otherwise `None`.
 pub(super) fn angular_sign(a: &[[f64; 2]]) -> Option<i8> {
     let n = a.len().checked_sub(1).filter(|n| *n > 0)?;
-    #[allow(clippy::cast_precision_loss)]
-    let binomial = |n: usize, k: usize| -> f64 {
-        (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
-    };
     // Each coefficient: n + 1 terms of a binomial ratio (3n operations at most), a difference,
     // a cross product and the sum.
     let bound = gamma(6 * n + 8);

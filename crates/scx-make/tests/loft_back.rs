@@ -12,8 +12,8 @@ use scx_brep::{Brep, Document};
 use scx_check::{Finding, Scope, Undecided, check};
 use scx_curve::{Circle, Curve};
 use scx_make::loft::{
-    Crossed, Guides, Leave, Loft, LoftEnd, LoftError, LoftRefusal, LoftRules, RailNode, Section,
-    Wire, loft, loft_capped, loft_guided,
+    Crossed, End, Guides, Leave, Loft, LoftEnd, LoftError, LoftRefusal, LoftRules, RailNode,
+    Section, Wire, loft, loft_capped, loft_guided,
 };
 use scx_make::{MakeError, PatchSide};
 use scx_mass::{RelAccuracy, volume};
@@ -58,8 +58,10 @@ fn found(b: &Brep) -> Vec<Finding> {
     f.list
 }
 
-/// Its wall comes back through the inside of an end section.
-const BACK_THROUGH: MakeError = MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd));
+/// Its wall comes back through the inside of the section at `end`.
+const fn back_through(end: End) -> MakeError {
+    MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd { end }))
+}
 
 /// A dish: circles whose radius and sideways shift grow evenly while the height falls from 0 to
 /// -1 and rises to 1, as (height, shift, radius). The second step is twice the first for every
@@ -621,7 +623,7 @@ const INSIDE_OUT: Drawn = Drawn {
 /// so did scx, whose check found the crossing.
 #[test]
 fn a_first_step_back_with_a_shrinking_circle_crosses_its_own_end() {
-    assert_eq!(FIRST_BACK.refused(), BACK_THROUGH);
+    assert_eq!(FIRST_BACK.refused(), back_through(End::Start));
 }
 
 /// The last step goes back inside the wall: a hollow in the end, and a good solid.
@@ -686,7 +688,7 @@ fn a_loft_whose_wall_is_drawn_to_a_point_twice_is_not_called_clean() {
 /// (PF6872).
 #[test]
 fn a_loft_solidcore_returns_inside_out_crosses_its_own_end() {
-    assert_eq!(INSIDE_OUT.refused(), BACK_THROUGH);
+    assert_eq!(INSIDE_OUT.refused(), back_through(End::End));
 }
 
 /// Squares as (x, y, half side, height) of their centres, that go up and come down past the
@@ -744,5 +746,5 @@ fn a_loft_that_folds_back_past_its_start_is_refused_both_ways() {
         &mut plain.cx(&doc),
     )
     .unwrap_err();
-    assert_eq!(e, BACK_THROUGH);
+    assert_eq!(e, back_through(End::End));
 }

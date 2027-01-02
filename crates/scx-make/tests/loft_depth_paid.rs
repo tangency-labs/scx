@@ -15,7 +15,7 @@ use std::sync::Arc;
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_curve::Curve;
-use scx_make::loft::{Leaves, Loft, LoftRules, Section, loft, loft_sheet};
+use scx_make::loft::{Leave, Leaves, Loft, LoftEnd, LoftRules, Section, loft, loft_sheet};
 use scx_make::{MakeError, PatchSide};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -277,4 +277,40 @@ fn a_stop_is_a_stop_where_sections_are_read_by_their_curves() {
     let mut cx = cx;
     let got = loft(&sections, &Loft::new(LoftRules::for_new_loft()), &mut cx);
     assert_eq!(got.unwrap_err().kind(), ErrorKind::Cancelled);
+}
+
+/// A loft with conditioned ends spaced by its curves pays for its points on them and for its edges read
+/// for too sharp a turn, whether it is built or refused for one.
+#[test]
+fn conditioned_ends_spaced_by_the_curves_are_paid_for() {
+    let doc = Document::default();
+    let circle =
+        |[r, z]: [f64; 2]| level(z, vec![Segment::circle(Point2::ORIGIN, r, Sense::Forward)]);
+    let by = |sections: &[Section], start: LoftEnd, rules: LoftRules, cx: &mut PlainCx| {
+        let how = Loft::new(rules).with_ends(start, LoftEnd::Free);
+        Ok(loft(sections, &how, &mut cx.cx(&doc))?.faces.walls.len())
+    };
+    let strong = LoftEnd::Leave(Leave {
+        angle: 0.0,
+        strength: 1.2,
+    });
+    let square = LoftEnd::Square {
+        weight: 2.5,
+        order: 1,
+    };
+    let (new, saved) = (LoftRules::for_new_loft(), LoftRules::as_saved());
+    let plain = [[20.0, 0.0], [10.0, 5.0], [20.0, 40.0]].map(circle);
+    let out = [[5.0, 0.0], [20.0, 2.0], [8.0, 40.0]].map(circle);
+    let least = paid("by control points", &|cx| by(&plain, strong, saved, cx));
+    let held = paid("by the curves", &|cx| by(&plain, strong, new, cx));
+    // (two spans of 64 places at 16 visits, 64 visits a unit)
+    assert!(held > least + 16, "{held} {least}");
+    let refused = paid("too sharp", &|cx| by(&out, square, new, cx));
+    assert!(refused > 0, "{refused}");
+    let mut cx = PlainCx::new();
+    let cx = &mut cx.cx(&doc);
+    cx.stop.set();
+    let how = Loft::new(new).with_ends(strong, LoftEnd::Free);
+    let stopped = loft(&plain, &how, cx).unwrap_err();
+    assert_eq!(stopped.kind(), ErrorKind::Cancelled);
 }

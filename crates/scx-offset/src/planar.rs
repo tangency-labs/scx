@@ -197,7 +197,12 @@ impl In {
 impl Pl {
     /// How far `p` is off it, to either side.
     fn off(&self, p: Vec3) -> f64 {
-        (self.n.dot(p) - self.c).abs()
+        self.over(p).abs()
+    }
+
+    /// How far `p` lies out from it.
+    fn over(&self, p: Vec3) -> f64 {
+        self.n.dot(p) - self.c
     }
 }
 
@@ -430,7 +435,7 @@ fn by_winding(
         }
         return Err(refused);
     }
-    if let Some((at, back)) = soup.gave_way(&ins, &outs, tol, budget, cx.stop)? {
+    if let Some((at, back)) = soup.gave_way(body, (&ins, &outs), tol, budget, cx.stop)? {
         reading.wrong(at);
         let there = match back {
             Src::Face(f) if asks.iter().all(|a| a.0 != f) => Some(f),
@@ -1885,8 +1890,8 @@ impl Soup {
     /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
     fn gave_way(
         &mut self,
-        ins: &[In],
-        outs: &[Out],
+        body: &Brep,
+        (ins, outs): (&[In], &[Out]),
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
@@ -1933,7 +1938,8 @@ impl Soup {
             }
         }
         // A riser that a tread has gone past is meant to come back turned over, whatever else moves: it lies between two
-        // that run level, whether it closed with the edges there or not.
+        // that run level, whether it closed with the edges there or not. Where no edge of one of the two gave way, the body
+        // as given tells.
         read(budget, ins.len() + beside.len(), stop)?;
         let planes: BTreeMap<Src, &In> = ins.iter().map(|i| (Src::Face(i.id), i)).collect();
         let mut risers: BTreeSet<Src> = BTreeSet::new();
@@ -1952,6 +1958,12 @@ impl Soup {
                     risers.insert(*own);
                 }
             }
+            if let Src::Face(f) = *own
+                && !risers.contains(own)
+                && passed_over(body, (&planes, outs), f, tol, budget, stop)?
+            {
+                risers.insert(*own);
+            }
         }
         Ok(went.gave.iter().zip(told).find_map(|(g, told)| {
             let two = two_of(&g.faces, &moved);
@@ -1961,13 +1973,16 @@ impl Soup {
                 let part = (unparted || two) && (g.end_stays || !moved.contains(s));
                 backs.contains(s) || part && behind.contains(s)
             };
-            let back = g.own().iter().find(is_back)?;
-            let stays = !moved.contains(back);
-            let ran = two && stays && !risers.contains(back);
-            let ran = g.ran == again::Ran::Moved && (g.whole || ran);
-            let among = beside.get(back).is_some_and(|on| two_of(on, &moved));
-            let lip = among && stays && g.runs_together;
-            (told || ran || lip || unparted).then_some((g.pair, *back))
+            let wrong = |back: &&Src| {
+                let stays = !moved.contains(back);
+                let ran = two && stays && !risers.contains(back);
+                let ran = g.ran == again::Ran::Moved && (g.whole || ran);
+                let among = beside.get(back).is_some_and(|on| two_of(on, &moved));
+                let lip = among && stays && g.runs_together;
+                told || ran || lip || unparted
+            };
+            let back = g.own().iter().filter(is_back).find(wrong)?;
+            Some((g.pair, *back))
         }))
     }
 
@@ -3642,6 +3657,98 @@ fn around<'a>(
         }
     }
     Ok(round)
+}
+
+/// Whether `riser` is the riser of a step that the move turns over: it lies between two faces of `body` that run level, up
+/// from the one in a hollow edge and up to the other in an outer one, and the one that lay lower comes to lie higher. A wall
+/// along the step has an outer edge with both and is none. Of several such pairs each has to change places. And what stands
+/// of its back in `outs` lies between the two where they come to lie: a back that goes on past one of them bounds what is
+/// not there. Two that run level agree in direction to [`SAME_DIR`] alone, which far out is more than `tol`: each is
+/// measured by its own plane, at the place in question.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], a unit for each edge of it, each pair of level faces and each face made, and for each corner
+/// of a back of it the pairs; [`OffsetError::Stopped`].
+fn passed_over(
+    body: &Brep,
+    (planes, outs): (&BTreeMap<Src, &In>, &[Out]),
+    riser: FaceId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let Some(face) = body.face(riser) else {
+        return Ok(false);
+    };
+    let Surface::Plane(on) = face.surface() else {
+        return Ok(false);
+    };
+    // each with a point of its edge
+    let mut lower: Vec<(&In, Vec3)> = Vec::new();
+    let mut upper: Vec<(&In, Vec3)> = Vec::new();
+    for u in face.uses() {
+        read(budget, 1, stop)?;
+        let edge = u.edge();
+        let way = edge.end().point() - edge.start().point();
+        let way = if u.sense() == Sense::Forward {
+            way
+        } else {
+            -way
+        };
+        let into = on.frame().z().as_vec().cross(way);
+        // (two faces to an edge here, as `inputs` has asked)
+        for n in edge.fins().filter(|n| n.face != riser) {
+            let Some(&beside) = planes.get(&Src::Face(n.face)) else {
+                continue;
+            };
+            let at = edge.start().point().to_vec();
+            if beside.n.dot(into) > 0.0 {
+                lower.push((beside, at));
+            } else {
+                upper.push((beside, at));
+            }
+        }
+    }
+    // The one now below and the one now above.
+    let mut passed: Vec<[Pl; 2]> = Vec::new();
+    for (a, at) in lower {
+        read(budget, upper.len(), stop)?;
+        for (b, to) in &upper {
+            if (a.n - b.n).max_dimension() > SAME_DIR || b.h - b.n.dot(at) <= tol {
+                continue;
+            }
+            let [low, high] = [b.after(), a.after()];
+            if [at, *to]
+                .iter()
+                .any(|p| high.over(*p) + tol >= low.over(*p))
+            {
+                return Ok(false);
+            }
+            passed.push([low, high]);
+        }
+    }
+    if passed.is_empty() {
+        return Ok(false);
+    }
+    let riser = Src::Face(riser);
+    read(budget, outs.len(), stop)?;
+    for o in outs.iter().filter(|o| o.back) {
+        read(budget, o.srcs.len() + o.behind.len(), stop)?;
+        if !o.srcs.contains(&riser) && !o.behind.contains(&riser) {
+            continue;
+        }
+        let corners = o.loops.iter().map(Vec::len).sum::<usize>();
+        read(budget, corners * passed.len(), stop)?;
+        let between = |[low, high]: &[Pl; 2]| {
+            let on = |p: &Vec3| low.over(*p) >= -tol && high.over(*p) <= tol;
+            o.loops.iter().flatten().all(on)
+        };
+        if !passed.iter().any(between) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether `faces` names two different ones of `moved`. One face with several loops may be named once for each.
@@ -6852,6 +6959,142 @@ mod tests {
         assert!(costs[1] > 3 * costs[0] && costs[1] <= 4 * costs[0]);
         go.set();
         assert_eq!(ask(&outs, u64::MAX, &go).0, Err(OffsetError::Stopped));
+    }
+
+    /// A bar with a step, its foot at `from` along x: low flat y = 2, high flat y = 5, the riser between (5, 2) and (4, 5).
+    fn stepped(from: f64) -> Brep {
+        use scx_brep::Document;
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_make::{Span, extrude};
+        use scx_num::vector2d::Point2;
+        use scx_num::vector3d::Point3;
+        use scx_planar::{Region, Segment};
+        let at = [[0., 0.], [9., 0.], [9., 2.], [5., 2.], [4., 5.], [0., 5.]];
+        let at = at.map(|[x, y]| Point2::new(x, y));
+        let sides = (0..at.len()).map(|i| Segment::line(at[i], at[(i + 1) % at.len()]));
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, go) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &go, &NoTrace);
+        let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+        let on = Frame::new(Point3::new(from, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let span = Span::new(Length::ZERO, Length::from_mm(3.0));
+        extrude(&region, &on, span, cx).unwrap().body
+    }
+
+    /// The back of `riser` with its corners at these y, at x.
+    fn back_of(riser: FaceId, x: f64, y: [f64; 2]) -> Out {
+        Out {
+            n: ZERO,
+            c: 0.0,
+            loops: vec![y.map(|y| Vec3::new(x, y, 0.0)).to_vec()],
+            srcs: Vec::new(),
+            inside: ZERO,
+            strays: false,
+            back: true,
+            behind: vec![Src::Face(riser)],
+        }
+    }
+
+    /// Two flats can run level and differ by 9e-13 in direction, which is 8.1e-6 in height at x = 9e6. Each level is
+    /// measured by its own plane there, so a back 1.5e-5 past one is past it, whichever of the two leans.
+    #[test]
+    fn levels_far_out_are_measured_by_their_own_planes() {
+        let far = 9.0e6;
+        let body = stepped(far);
+        let ins = inputs(&body, &[]).unwrap();
+        let find = |n: Vec3, h: f64| {
+            let p = Vec3::new(far, h, 0.0);
+            let it = |i: &&In| (i.n - n).length() < 1e-9 && (i.n.dot(p) - i.h).abs() < 1e-6;
+            ins.iter().find(it).unwrap().id
+        };
+        let (low, high) = (find(Vec3::Y, 2.0), find(Vec3::Y, 5.0));
+        let on_riser = Vec3::new(far + 5.0, 2.0, 0.0);
+        let leans = Vec3::new(3.0, 1.0, 0.0) / 10.0_f64.sqrt();
+        let is_riser =
+            |i: &&In| (i.n - leans).length() < 1e-6 && (i.n.dot(on_riser) - i.h).abs() < 1e-6;
+        let riser = ins.iter().find(is_riser).unwrap().id;
+        // the low flat goes up by 4, to y = 6
+        let told = |leaning: FaceId, by: f64, y: [f64; 2]| {
+            let mut ins = ins.clone();
+            for i in &mut ins {
+                i.d = if i.id == low { 4.0 } else { 0.0 };
+                if i.id == leaning {
+                    i.n = Vec3::new(by, 1.0, 0.0);
+                    let level = if i.id == low { 2.0 } else { 5.0 };
+                    i.h = i.n.dot(Vec3::new(far, level, 0.0));
+                }
+            }
+            let planes = ins.iter().map(|i| (Src::Face(i.id), i)).collect();
+            let outs = [back_of(riser, far, y)];
+            let budget = &mut Budget::unlimited();
+            passed_over(&body, (&planes, &outs), riser, 1e-5, budget, &Stop::new()).unwrap()
+        };
+        for leaning in [low, high] {
+            for by in [-9e-13, 9e-13] {
+                assert!(told(leaning, by, [5.0, 6.0]));
+                assert!(told(leaning, by, [4.999_995, 6.000_005]));
+                assert!(!told(leaning, by, [4.999_985, 6.0]), "{by}");
+                assert!(!told(leaning, by, [5.0, 6.000_015]), "{by}");
+            }
+        }
+    }
+
+    /// The riser of a step is passed over where the two levels change places, and its back lies between them; not where they
+    /// come level or stay in order, where the back goes on past one of them, or for a wall along the step. What is read is
+    /// paid for, and a stop comes out as one.
+    #[test]
+    fn a_riser_is_passed_over_by_the_level_below_it() {
+        let go = Stop::new();
+        let body = stepped(0.0);
+        let ins = inputs(&body, &[]).unwrap();
+        let find = |n: Vec3, h: f64| {
+            let it = |i: &&In| i.n.dot(n) > 0.999 * n.length() && (i.h - h).abs() < 1e-9;
+            ins.iter().find(it).unwrap().id
+        };
+        let (low, high) = (find(Vec3::Y, 2.0), find(Vec3::Y, 5.0));
+        let riser = find(Vec3::new(3., 1., 0.), 17.0 / 10.0_f64.sqrt());
+        let wall = find(Vec3::Z, 3.0);
+        let ask = |f, [up, down]: [f64; 2], y, limit, stop: &Stop| {
+            let mut ins = ins.clone();
+            for i in &mut ins {
+                i.d = if i.id == low {
+                    up
+                } else if i.id == high {
+                    down
+                } else {
+                    0.0
+                };
+            }
+            let planes = ins.iter().map(|i| (Src::Face(i.id), i)).collect();
+            let budget = &mut Budget::new(limit);
+            let told = passed_over(
+                &body,
+                (&planes, &[back_of(riser, 4.0, y)]),
+                f,
+                1e-5,
+                budget,
+                stop,
+            );
+            (told, budget.used())
+        };
+        let told = |f, by, y| ask(f, by, y, u64::MAX, &go).0.unwrap();
+        assert!(told(riser, [4.0, 0.0], [5.0, 6.0]));
+        assert!(told(riser, [0.0, -4.0], [1.0, 2.0]));
+        assert!(told(riser, [2.0, -2.0], [3.0, 4.0]));
+        assert!(!told(riser, [4.0, 0.0], [5.0, 6.1]));
+        assert!(!told(riser, [4.0, 0.0], [4.9, 6.0]));
+        assert!(!told(riser, [3.0, 0.0], [5.0, 5.0]));
+        assert!(!told(riser, [1.0, 0.0], [3.0, 5.0]));
+        assert!(!told(wall, [4.0, 0.0], [5.0, 6.0]));
+        let ask = |limit, stop| ask(riser, [4.0, 0.0], [5.0, 6.0], limit, stop);
+        let cost = ask(u64::MAX, &go).1;
+        assert_eq!(ask(cost, &go).0, Ok(true));
+        for limit in 0..cost {
+            assert_eq!(ask(limit, &go).0, Err(OffsetError::Exhausted));
+        }
+        let halt = Stop::new();
+        halt.set();
+        assert_eq!(ask(u64::MAX, &halt).0, Err(OffsetError::Stopped));
     }
 
     /// A face named twice, once for each of its loops, is one face that moved.

@@ -493,18 +493,13 @@ impl SweepSolidError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
-            Self::Unsupported(_) | Self::Planar(RegionBooleanError::Undecided) => {
-                ErrorKind::Unsupported
-            }
+            Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Rim(e) => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
             Self::Join(e) => e.kind(),
-            Self::Planar(RegionBooleanError::Exhausted(_)) => ErrorKind::Exhausted,
-            Self::Planar(RegionBooleanError::Stopped) => ErrorKind::Cancelled,
-            Self::Planar(_) | Self::Transform(_) | Self::Finish(_) | Self::Defect { .. } => {
-                ErrorKind::Defect
-            }
+            Self::Planar(e) => e.kind(),
+            Self::Transform(_) | Self::Finish(_) | Self::Defect { .. } => ErrorKind::Defect,
         }
     }
 

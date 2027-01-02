@@ -36,6 +36,7 @@ use core::f64::consts::PI;
 use std::collections::{BTreeMap, HashMap};
 
 use scx_num::budget::Budget;
+use scx_num::consts::{GAUSS_LEGENDRE_3, GAUSS_LEGENDRE_8};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -154,15 +155,6 @@ pub const HOLE_WORK: u64 = 1 << 24;
 /// How near (mm) a hole in the solid may come to another hole or a keep-out region and still be
 /// clear of it: nearer, the two would share a point, which the solid cannot have (the pin's).
 pub const TOUCH: f64 = 1e-6;
-
-/// Three-point Gauss-Legendre nodes and weights on [−1, 1]: exact up to degree five.
-const GAUSS_3: [(f64, f64); 3] = [
-    (-0.774_596_669_241_483_4, 5.0 / 9.0),
-    (0.0, 8.0 / 9.0),
-    (0.774_596_669_241_483_4, 5.0 / 9.0),
-];
-
-use scx_num::consts::GAUSS_LEGENDRE_8 as GAUSS_8;
 
 /// Gauss panels across a hole's part in a bend, and round its walls there (the pin's).
 const PANELS: usize = 8;
@@ -634,11 +626,11 @@ impl Sum {
             let (sin, cos) = fmath::sin_cos(theta);
             let (w, half) = (cw + r * sin, r * cos);
             let dw = weight * r * cos;
-            for (xa, wa) in GAUSS_3 {
+            for (xa, wa) in GAUSS_LEGENDRE_3 {
                 let a = ca + half * xa;
                 let da = wa * half;
                 let p = at(a, w);
-                for (xd, wd) in GAUSS_3 {
+                for (xd, wd) in GAUSS_LEGENDRE_3 {
                     let depth = t / 2.0 * (1.0 + xd);
                     let (x, stretch) = map(p, depth)?;
                     let dv = stretch * dw * da * wd * t / 2.0;
@@ -664,7 +656,7 @@ impl Sum {
             for (beta, weight) in panels(b0, b1) {
                 let (sin, cos) = fmath::sin_cos(beta);
                 let p = at(ca + r * cos, cw + r * sin);
-                for (xd, wd) in GAUSS_8 {
+                for (xd, wd) in GAUSS_LEGENDRE_8 {
                     let depth = t / 2.0 * (1.0 + xd);
                     let (_, stretch) = map(p, depth)?;
                     let run = stretch * cos;
@@ -754,7 +746,7 @@ fn panels(a: f64, b: f64) -> impl Iterator<Item = (f64, f64)> {
     (0..PANELS).flat_map(move |k| {
         #[allow(clippy::cast_precision_loss)]
         let mid = a + step * (k as f64 + 0.5);
-        GAUSS_8
+        GAUSS_LEGENDRE_8
             .into_iter()
             .map(move |(x, w)| (mid + step / 2.0 * x, w * step / 2.0))
     })

@@ -151,6 +151,7 @@ fn hollows_half(round: Round, (half, flat): (&Brep, FaceId), t: f64, near: f64, 
         assert!((got - want).abs() < near, "{tag}: {got}, not {want}");
         let faces = if matches!(round, Round::Ball) { 3 } else { 5 };
         assert_eq!(made.faces().count(), faces, "{tag}");
+        assert_eq!(made.regions().filter(|r| r.is_solid()).count(), 1, "{tag}");
         let sewn = made
             .edges()
             .filter(|e| matches!(e.shape(), EdgeShape::Curve { .. }))
@@ -350,10 +351,21 @@ fn a_half_ball_is_hollowed_anywhere() {
     anywhere(Round::Ball, &seams, 3982);
 }
 
-/// The seam at the quarter turns. With it between them the check cannot always tell the hollow's wall
-/// from the opened flat of a turned cone near the origin (`FacesUndecided`, `Precision`), which is
-/// another matter than how the edges run.
 #[test]
 fn a_half_cone_is_hollowed_anywhere() {
     anywhere(Round::Cone, &[0.0, 90.0, 180.0, 270.0], 3982);
+}
+
+/// Issue 4164. A piece of a generator past the hollow's tip left the
+/// full check undecided between the wall and the opened flat.
+#[test]
+fn a_turned_half_cone_is_hollowed_between_quarter_turns() {
+    for d in [0.0, 1.0] {
+        let to = placed(TURNED, d);
+        for seam in [25.0, 35.0, 37.0, 130.0, 215.0, 325.0] {
+            for t in [1.0, 1.7] {
+                hollows(Round::Cone, seam, t, &to, 1e-6 * Round::Cone.left(t));
+            }
+        }
+    }
 }

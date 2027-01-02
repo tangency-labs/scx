@@ -77,8 +77,8 @@ use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, Closest, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
     PcurveFitError, PcurveStart, Pole, Short, Sphere, Standing, Surface, SurfaceKind,
-    curve_surface_gap, flat_projection, is_chart_image, lifts_in_kind, pcurve_edge_gap,
-    pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under, pcurve_net_proof,
+    curve_surface_gap, flat_projection, image_of_feet_gap, is_chart_image, lifts_in_kind,
+    pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under, pcurve_net_proof,
     pcurve_of_projection, pcurve_seen_gap, pcurve_standing, pcurve_standing_from,
     rounding_covers_radius, ruling_past_apex, samples_bound_a_turn, spline_off_plane,
     spline_pcurve, standing_of, standing_rounding,
@@ -997,8 +997,10 @@ impl Draft {
     /// pcurves are not iso lines first gets its near form (a meridian or parallel within
     /// the seam's reach, [`scx_surface::near_form`]), and the uses joining it are turned
     /// along the period to meet it. The pair and the turned uses are the curves' pcurves
-    /// only to within a gap, so each is certified and returned as a projected use is. No
-    /// other face is changed.
+    /// only to within a gap, so each is certified and returned as a projected use is, but for
+    /// a pole's edge: it has no curve, and is not returned. Its whole turned use is proved
+    /// within its own, the edge's and the vertex's accuracy of the vertex, as the Full check
+    /// asks, or the write is refused ([`PcurveWriteError::Pending`]). No other face is changed.
     ///
     /// The search runs on `budget`: one that runs out, or meets the precision floor, still
     /// leaves a certified bracket, and its upper end is what is recorded.
@@ -1077,6 +1079,14 @@ impl Draft {
             scx_surface::near_form(curve, &surface, over, within)
         };
         for (lp, i) in seam_pair(&surface, &mut written, &near) {
+            // A pole's edge has no curve to stand off from: its use, turned along the pole's line, is
+            // held against its vertex. One that is not proved there lacks a curve, and is refused
+            // below.
+            if let Some(u) = written.get(lp).and_then(|l| l.uses.get(i))
+                && self.held_at_its_vertex(&surface, u, res.zone().mm(), budget, stop)?
+            {
+                continue;
+            }
             if let Some(f) = flags.get_mut(lp).and_then(|f| f.get_mut(i)) {
                 *f = true;
             }
@@ -1114,12 +1124,23 @@ impl Draft {
                 }
                 let gap = certified_gap(&surface, pc, curve, interval, width, budget, stop)
                     .map_err(|cause| PcurveWriteError::Gap { edge, cause })?;
+                let held = self.edge(edge).and_then(super::view::Edge::accuracy);
+                let held = held.and_then(proved_record);
                 let bound = Length::from_mm(gap.upper());
                 let rec = Recorded::certified(Claim::PcurveOnSurface, Method::Interval, bound)
                     .ok_or(PcurveWriteError::Gap {
                         edge,
                         cause: GapError::NotFinite,
                     })?;
+                let closer = match held {
+                    Some(held) => {
+                        let (image, zone) = ((&surface, pc, curve, *interval), res.zone().mm());
+                        closer_at_its_edge(image, bound, held, zone, budget, stop)
+                            .map_err(|cause| PcurveWriteError::Fit { edge, cause })?
+                    }
+                    None => None,
+                };
+                let rec = closer.unwrap_or(rec);
                 lb.push(Some(Arc::new(rec)));
                 out.push(Projected { edge, gap });
             }
@@ -1137,6 +1158,48 @@ impl Draft {
             entity: face.into(),
         })?;
         Ok(out)
+    }
+
+    /// Whether the use `u` is of a collapsed edge that starts and ends at one vertex, and the image
+    /// of its whole pcurve on `surface` is proved within the sum of the use's, the edge's and the
+    /// vertex's accuracy of that vertex, each at least `zone`: what the Full check holds it to.
+    ///
+    /// # Errors
+    ///
+    /// [`PcurveWriteError::Gap`] where `budget` ends or `stop` is set before that is decided.
+    fn held_at_its_vertex(
+        &self,
+        surface: &Surface,
+        u: &EdgeUse,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, PcurveWriteError> {
+        let (Some(edge), UseGeom::Pcurve { curve, interval }) = (self.edge(u.edge), &u.geom) else {
+            return Ok(false);
+        };
+        let (Some(EdgeShape::Collapsed), Some((a, b))) =
+            (edge.shape(), edge.start().zip(edge.end()))
+        else {
+            return Ok(false);
+        };
+        if a.id() != b.id() {
+            return Ok(false);
+        }
+        let allowed = reach(u.bound.as_deref(), zone)
+            + reach(edge.accuracy(), zone)
+            + reach(a.accuracy(), zone);
+        image_within(
+            surface,
+            (curve, *interval),
+            (a.point(), allowed),
+            budget,
+            stop,
+        )
+        .map_err(|cause| PcurveWriteError::Gap {
+            edge: u.edge,
+            cause,
+        })
     }
 
     /// Loop `lp`'s uses, and the centre of their starts in uv. A use with no exact pcurve
@@ -1323,7 +1386,7 @@ impl Draft {
                             surface: SurfaceKind::of(surface),
                         });
                     }
-                    match (exact, mode) {
+                    match (exact, &mut *mode) {
                         // An exact form of a curve recorded off the true intersection: its gap
                         // is the chart's of the curve's distance from the surface (QK3c).
                         (Ok((pc, standing)), mode) => {
@@ -1593,6 +1656,23 @@ impl Draft {
                             ));
                         }
                     }
+                };
+                // However the form was found, a bound just past the edge's record is asked again.
+                let bound = match (bound, view.accuracy().and_then(proved_record)) {
+                    (Some(r), Some(held)) if matches!(r.basis, Basis::Certified(_)) => {
+                        let gap = r.acc.length();
+                        let image = (surface, &pc, curve, interval);
+                        let closer = if let Mode::Fit(f) = mode {
+                            closer_at_its_edge(image, gap, held, zone, f.budget, f.stop)
+                        } else {
+                            let mut own = gap_budget(surface, &pc, curve, &interval);
+                            closer_at_its_edge(image, gap, held, zone, &mut own, &Stop::new())
+                        };
+                        let closer =
+                            closer.map_err(|cause| PcurveWriteError::Fit { edge, cause })?;
+                        Some(closer.map_or(r, Arc::new))
+                    }
+                    (bound, _) => bound,
                 };
                 let bound = afresh(had.as_deref(), bound, of_pcurve_gap);
                 Kind::Curve {
@@ -2860,6 +2940,73 @@ fn is_near(
     }
 }
 
+/// Whether the image on `surface` of the whole of `pc` over `over` is proved within `allowed` (mm)
+/// of `p`, by halving until each piece's box is. `false` where a point of it is past that, where the
+/// farthest stands too near it to tell (a thousandth of it), and where the surface has no box. Each
+/// box is paid from `budget`, and `stop` asked, before it is made.
+///
+/// # Errors
+///
+/// [`GapError::Undecided`] where `budget` ends or `stop` is set first.
+fn image_within(
+    surface: &Surface,
+    (pc, over): (&Curve2, Extent1d),
+    (p, allowed): (Point3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GapError> {
+    const TOO_NEAR: f64 = 1.0 / 1024.0;
+    let open = |why: Short| match Bracket::new(0.0, f64::INFINITY) {
+        Some(reached) => GapError::Undecided { reached, why },
+        None => GapError::NotFinite,
+    };
+    let mut off = |a: f64, b: f64| -> Result<Option<Ivl>, GapError> {
+        if stop.is_set() {
+            return Err(open(Short::Stopped));
+        }
+        budget.charge(1).map_err(|e| open(Short::Exhausted(e)))?;
+        let uv = pc.point_over(Ivl::new(a, b));
+        // A line's coordinate that is constant is exact: rounded outward, one on a net's side would
+        // be taken past the net, where its control points do not bound it.
+        let exact = |o: f64, d: f64, x: Ivl| if d == 0.0 { Ivl::from(o) } else { x };
+        let (x, y) = match pc {
+            Curve2::Line(l) => (
+                exact(l.origin().x, l.direction().x, uv.x),
+                exact(l.origin().y, l.direction().y, uv.y),
+            ),
+            _ => (uv.x, uv.y),
+        };
+        let held = Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi);
+        Ok(held.and_then(|uv| surface.box_over(uv)).map(|e| {
+            let (lo, hi) = (e.min(), e.max());
+            let x = Ivl::new(lo.x, hi.x) - Ivl::from(p.x);
+            let y = Ivl::new(lo.y, hi.y) - Ivl::from(p.y);
+            let z = Ivl::new(lo.z, hi.z) - Ivl::from(p.z);
+            (x * x + y * y + z * z).sqrt()
+        }))
+    };
+    let mut todo = vec![(over.min(), over.max())];
+    while let Some((a, b)) = todo.pop() {
+        let whole = off(a, b)?;
+        if whole.is_some_and(|d| d.hi <= allowed) {
+            continue;
+        }
+        let mid = a + 0.5 * (b - a);
+        let Some(at) = off(mid, mid)? else {
+            return Ok(false);
+        };
+        let near = whole.is_some_and(|d| d.hi - at.lo <= TOO_NEAR * allowed);
+        let past = !at.lo.is_finite() || at.lo > allowed;
+        let unhalved = mid <= a || b <= mid;
+        if past || near || unhalved {
+            return Ok(false);
+        }
+        todo.push((mid, b));
+        todo.push((a, mid));
+    }
+    Ok(true)
+}
+
 /// The certified gap of a projected pcurve from its edge's curve, to `width`; a search
 /// ended by the budget or the precision floor gives the bracket it reached, which is still
 /// certified, while a stop or a bracket with no finite upper end is the error.
@@ -3699,6 +3846,83 @@ fn seen_within((surface, pc, curve, over): Image<'_>, covered: f64) -> bool {
     })
 }
 
+/// An edge's record where it is proved: no use is asked again against one that is owed a proof, whose
+/// uses are left as they are for that.
+fn proved_record(edge: &Recorded) -> Option<Length> {
+    matches!(edge.basis, Basis::Certified(_)).then(|| edge.acc.length())
+}
+
+/// A length and its last two digits' room: a bound and the record it is held against are each rounded up
+/// once, and state one distance where they are no farther apart than that.
+pub(crate) fn last_digits_past(x: f64) -> f64 {
+    round_up(round_up(x))
+}
+
+/// The record of a use whose `gap` is a bound that ends just past its edge's record `held`: a search
+/// ends up to a 64th of the zone past the gap ([`standing_off_bracket`]) and a closed form its rounding,
+/// so a record past the zone may hold the gap all the same. Its accuracy stays `gap`, which its readers
+/// measure against; where a closer bound is proved, the certificate states that, for the face's accuracy
+/// to tell whether the gap is past the edge's record ([`super::query::face_accuracy`]). `None` where no
+/// closer one is proved: the gap may be past the record by all of it (PF13126).
+///
+/// A rim's image at its feet is as far from it as the wall is, which is what the edge's record bounds
+/// ([`image_of_feet_gap`]). Any other is searched against the record.
+///
+/// perf: for a use that ends so, a closed form or one more search, of at most its own [`gap_budget`]
+/// together, taken from `budget`.
+fn closer_at_its_edge(
+    image: Image<'_>,
+    gap: Length,
+    held: Length,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Recorded>, FitCause> {
+    let (surface, pc, curve, over) = image;
+    if gap <= held || held.mm() <= zone || gap.mm() > held.mm() + zone / 64.0 {
+        return Ok(None);
+    }
+    stop.check().map_err(|_| FitCause::Stopped)?;
+    let (left, most) = (
+        budget.remaining(),
+        gap_budget(surface, pc, curve, &over).limit(),
+    );
+    let mut work = Budget::new(left.min(most));
+    let within = |b: f64| b <= last_digits_past(held.mm());
+    let feet = image_of_feet_gap(surface, pc, curve, &over, &mut work, stop).filter(|&b| within(b));
+    let found = if let Some(b) = feet {
+        Ok(Some(b))
+    } else {
+        let aim = Aim::Decide {
+            allowance: held.mm(),
+            width: zone * LEAST_SHARE,
+        };
+        match pcurve_edge_gap(surface, pc, curve, &over, aim, &mut work, stop) {
+            Ok(b) => Ok(Some(b.upper()).filter(|&b| within(b))),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(FitCause::Stopped),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(_),
+                ..
+            }) if left < most => Err(FitCause::Exhausted(Exhausted {
+                limit: budget.limit(),
+            })),
+            Err(_) => Ok(None),
+        }
+    };
+    budget.record(work.used().min(work.limit()));
+    let Some(acc) = Accuracy::new(gap) else {
+        return Ok(None);
+    };
+    let cert = |b: f64| Recorded {
+        basis: Basis::Certified(crate::use_proof::certificate(Length::from_mm(b))),
+        acc,
+    };
+    Ok(found?.map(cert))
+}
+
 /// The record of an exact form's pcurve of an edge recorded as `edge`: the edge's accuracy
 /// through the chart, on the edge's basis ([`on_chart_of`]), where that covers the form's own gap
 /// from the curve. For the curve's image through the surface's chart ([`is_chart_image`]) it does by
@@ -3747,7 +3971,13 @@ fn covering(
     } else {
         (covered / 16.0).clamp(zone * LEAST_SHARE, zone * EXACT_SHARE)
     };
+    // A cone's chart widens a record. A gap at the edge's own is stated as it is, for
+    // [`closer_at_its_edge`] to ask whether it is past that.
+    let own = proved_record(edge).filter(|own| own.mm() > zone && record.acc > edge.acc);
     match lift_gap(image, width) {
+        Some(gap) if !chart && own.is_some_and(|own| gap.mm() <= own.mm() + zone / 64.0) => {
+            certified(gap)
+        }
         Some(gap) if gap.mm() <= covered => Some(record),
         Some(gap) => certified(gap),
         None => undecided(Length::from_mm(re)),
@@ -8102,5 +8332,81 @@ mod pole_spline_tests {
         let only_e0 = face.given_where(|e| e != e1);
         assert_eq!(only_e0.len(), 1);
         assert_eq!(only_e0[0].edge, e0);
+    }
+}
+
+/// PF13126: what a use's bound a hair past its edge's record becomes.
+#[cfg(test)]
+mod edge_record_tests {
+    use std::sync::Arc;
+
+    use scx_curve::{Circle, Line};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::Frame;
+    use scx_surface::{Cylinder, pcurve_of};
+
+    use super::*;
+
+    /// A circle and a ruling 0.005 off a wall, and the ruling off the wall's spline copy. The use's
+    /// bound, ended by a search's width past a record that holds the gap, is the record; past one that
+    /// does not, by a hair less, it stays. No more than a 64th of the zone is asked again, and the work
+    /// is paid for and stops when told.
+    #[test]
+    fn a_bound_is_the_edges_only_where_the_gap_is_proved_within_it() {
+        let mm = Length::from_mm;
+        let round = Cylinder::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
+        let span = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let over = Extent2d::from_intervals(span(0.0, 1.0), span(0.0, 1.0));
+        let spline = Surface::Nurbs(Arc::new(round.to_nurbs(&over).unwrap()));
+        let wall = Surface::Cylinder(round);
+        let ring =
+            |r: f64| Curve::Circle(Circle::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
+        // where the copy's parameters are the wall's own: up its first ruling
+        let up = |r: f64| {
+            let foot = Point3::new(r, 0.0, 0.0);
+            Curve::Line(Line::new(foot, Vec3::new(0.0, 0.0, 1.0)).unwrap())
+        };
+        let (turn, one) = (span(0.0, core::f64::consts::TAU), span(0.0, 1.0));
+        let res = Resolution::default();
+        let zone = res.zone().mm();
+        for (surface, on, edge, over) in [
+            (&wall, ring(5.0), ring(5.005), turn),
+            (&wall, up(5.0), up(5.005), one),
+            (&spline, up(5.0), up(5.005), one),
+        ] {
+            let pc = pcurve_of(&on, &wall, over, res).unwrap();
+            let image = (surface, &pc, &edge, over);
+            let bound = |past: f64, by: f64, units: u64, stop: &Stop| {
+                let held = mm(0.005 + past);
+                let gap = mm(held.mm() + by);
+                let mut budget = Budget::new(units);
+                let to = closer_at_its_edge(image, gap, held, zone, &mut budget, stop);
+                let to = to.map(|r| {
+                    r.is_some_and(|r| {
+                        assert_eq!(r.acc.length(), gap);
+                        matches!(r.basis, Basis::Certified(c) if c.bound <= held)
+                    })
+                });
+                (to, budget.used())
+            };
+            let all = 1 << 24;
+            let go = Stop::new();
+            let hair = 0.9 * zone / 64.0;
+            let (kept, needs) = bound(2e-9, hair, all, &go);
+            assert_eq!(kept, Ok(true));
+            assert_eq!(bound(-2e-9, hair, all, &go).0, Ok(false));
+            assert_eq!(bound(2e-9, 1.1 * zone / 64.0, 0, &go).0, Ok(false));
+            assert_eq!(bound(2e-9, hair, needs, &go).0, Ok(true));
+            for units in [0, needs / 2, needs - 1] {
+                let short = bound(2e-9, hair, units, &go).0;
+                assert!(
+                    matches!(short, Err(FitCause::Exhausted(_))),
+                    "{units}: {short:?}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(bound(2e-9, hair, all, &stop).0, Err(FitCause::Stopped));
+        }
     }
 }

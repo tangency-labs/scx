@@ -38,6 +38,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, Overlap, Places};
 use scx_ssi::general::{CurveBound, SharedRegion};
+use scx_surface::rim_plane::strayed;
 use scx_surface::{
     Closed, Cylinder, Plane, RecognizeKinds, Sphere, Surface, SurfaceError, SurfaceKind,
     recognize_kinds,
@@ -47,7 +48,6 @@ use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::{IN_BOTH_LATTICE, in_both, widened};
 use crate::geom::{Operands, Side, surface_foot};
 use crate::net_contact::Placed;
-use crate::tangent_along::strayed;
 
 /// The plane, cylinder or torus a NURBS face is.
 #[derive(Debug, Clone, PartialEq)]

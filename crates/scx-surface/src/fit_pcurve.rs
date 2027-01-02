@@ -2694,7 +2694,9 @@ impl<'a> InverseSource<'a> {
     /// and turn the edge's uv ([`Kink::turns`]), and adds those by an end that [`Self::kinks`] does
     /// not see, the end's own sample lying on a line to its tolerance. The first `own` of them are
     /// the edge's own knots: a line of the face crossed within that room of one is that corner found
-    /// twice (a traced section's knot 1e-8 off the line it was cut at), and is dropped as before.
+    /// twice (a traced section's knot 1e-8 off the line it was cut at), and is dropped as before. A
+    /// knot within that room of an end is no cut itself, so it stands for no line: the line's corner
+    /// is read there as where the edge has no knot.
     /// Two within [`CORNER_SHARE`] of the aim `within` are one, too near to read a turn between.
     // perf: PF9122: two feet a corner this near an end or another kink, none for any other; a step a
     // stop looked at.
@@ -2741,7 +2743,9 @@ impl<'a> InverseSource<'a> {
                 }
             }
         }
+        let cut = |t: f64| t - lo > room && hi - t > room;
         let mut knots: Vec<f64> = kinks.iter().take(own).map(|k| k.at).collect();
+        knots.retain(|&t| cut(t));
         knots.sort_by(f64::total_cmp);
         let by_a_knot = |t: f64| {
             let i = knots.partition_point(|&x| x < t - room);

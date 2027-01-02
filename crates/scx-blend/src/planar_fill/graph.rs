@@ -51,8 +51,9 @@ use scx_nurbs_surface::NurbsSurface;
 use super::affine::AffinePatch;
 use super::sector::{SectorRows, curvatures};
 use super::{
-    FacePlane, FillSide, GAUSS, HomNet, Jets, PlanarFillRefusal, Work, algebra, basis, certify,
-    line, monomials, powers, product, raised,
+    FacePlane, FillSide, GAUSS, HomNet, Jets, PlanarFillRefusal, Work, algebra, basis,
+    bilinear_quad, central_quads, certify, combine, line, monomials, powers, product, rail_end,
+    raised, scaled_row, shift_sides, with_next,
 };
 use crate::fill::{FillError, defect};
 
@@ -205,31 +206,9 @@ pub(crate) fn graph_fill(
     // face through it an axis plane exactly where it is one in the world
     let faces: Vec<FacePlane> = sides.iter().map(|s| s.face).collect();
     let o = common_point(&faces).ok_or_else(|| refuse(PlanarFillRefusal::NoCommonPoint))?;
-    let local: Vec<FillSide> = sides
-        .iter()
-        .map(|s| FillSide {
-            section: s
-                .section
-                .iter()
-                .map(|&[x, y, z, w]| [x - w * o.x, y - w * o.y, z - w * o.z, w])
-                .collect(),
-            toward: s.toward,
-            face: FacePlane {
-                point: Point3::ORIGIN + (s.face.point - o),
-                normal: s.face.normal,
-            },
-        })
-        .collect();
-    let face = |m: usize| -> Result<&FacePlane, FillError> {
-        local
-            .get(m % n)
-            .map(|s| &s.face)
-            .ok_or(defect("a fill's face"))
-    };
-    let rails = local
-        .iter()
-        .enumerate()
-        .map(|(m, side)| rail(side, [face(m)?, face(m + 1)?], tolerance))
+    let local = shift_sides(sides, o);
+    let rails = with_next(&local)
+        .map(|(side, faces)| rail(side, faces, tolerance))
         .collect::<Result<Vec<_>, _>>()?;
     let e = certify::axis(&local).ok_or_else(|| refuse(PlanarFillRefusal::MixedConvexity))?;
     let frame = frame(e)?;
@@ -287,12 +266,7 @@ pub(crate) fn graph_fill(
     let QpOutcome::Solved(t) = solve.outcome else {
         return not_certified();
     };
-    let mut y = origin.clone();
-    for (dir, &tf) in directions.iter().zip(&t) {
-        for (yu, z) in y.iter_mut().zip(dir) {
-            *yu += z * tf;
-        }
-    }
+    let y = combine(origin, &directions, &t);
     // a face point the solve left off its face: not certified
     let Some(nets) = nets_at(&patches, &y, &local, &frame, tolerance)? else {
         return not_certified();
@@ -306,7 +280,7 @@ pub(crate) fn graph_fill(
 
 /// A side's round at its end (module docs): its section and that section moved along the
 /// edge, their end columns on the faces within `tolerance` and snapped onto them.
-fn rail(side: &FillSide, faces: [&FacePlane; 2], tolerance: f64) -> Result<Rail, FillError> {
+fn rail(side: &FillSide, faces: [FacePlane; 2], tolerance: f64) -> Result<Rail, FillError> {
     let mut h0 = side.section.clone();
     let t = side.toward;
     let mut h1: Vec<[f64; 4]> = h0
@@ -322,29 +296,18 @@ fn rail(side: &FillSide, faces: [&FacePlane; 2], tolerance: f64) -> Result<Rail,
         let w0 = h0.get(col).ok_or(defect("a section's end"))?[3];
         for h in [&mut h0, &mut h1] {
             let h = h.get_mut(col).ok_or(defect("a section's end"))?;
-            if offset(h, face).abs() > tolerance * w0.abs().max(1.0) {
+            if offset(h, &face).abs() > tolerance * w0.abs().max(1.0) {
                 return Err(refuse(PlanarFillRefusal::RoundOffFaces));
             }
-            snap(h, face);
+            snap(h, &face);
         }
-        let (&a, &b) = (
-            h0.get(col).ok_or(defect("a section's end"))?,
-            h1.get(col).ok_or(defect("a section's end"))?,
-        );
-        let p = Point3::new(a[0] / a[3], a[1] / a[3], a[2] / a[3]);
-        let d = Vec3::new(
-            (b[0] - p.x * b[3]) / a[3],
-            (b[1] - p.y * b[3]) / a[3],
-            (b[2] - p.z * b[3]) / a[3],
-        );
-        let speed = d.length();
-        let (Some(end), Some(dir), Some(sp)) =
-            (ends.get_mut(k), dirs.get_mut(k), speeds.get_mut(k))
+        let (p, dir, speed) = rail_end(&h0, &h1, col)?;
+        let (Some(end), Some(d), Some(sp)) = (ends.get_mut(k), dirs.get_mut(k), speeds.get_mut(k))
         else {
             return Err(defect("a rail's end"));
         };
         *end = p;
-        *dir = d.normalized().ok_or(defect("a rail's direction"))?.as_vec();
+        *d = dir;
         *sp = speed;
     }
     Ok(Rail {
@@ -567,23 +530,7 @@ fn patches(
         // a sharp edge's rails are the edge itself: where they are met at one place the row is
         // one point too, exactly
         let one_crossing = rail.h0.len() == 1 && to_x[0] == to_x[1];
-        let mut moved = vec![[0.0; 4]; qv + 1];
-        for c in 0..4 {
-            let part: Vec<f64> = rail
-                .h1
-                .iter()
-                .map(|h| h.get(c).copied().unwrap_or(0.0))
-                .collect();
-            let s1 = Bernstein2::new(0, q, part)
-                .and_then(|s| s.mul(&lam))
-                .and_then(|s| s.elevate(0, qv))
-                .map_err(algebra)?;
-            for (slot, &x) in moved.iter_mut().zip(s1.coefficients()) {
-                if let Some(slot) = slot.get_mut(c) {
-                    *slot = x;
-                }
-            }
-        }
+        let mut moved = scaled_row(&rail.h1, &lam, qv)?;
         if one_crossing && let Some(&first) = moved.first() {
             moved.fill(first);
         }
@@ -671,19 +618,10 @@ fn patches(
             shares,
         });
     }
-    for q in 0..n {
+    for (bq, mq, mp) in central_quads(&domain.scaled)? {
         // interior part q: (0, 0) the centre, (0, 1) the middle of side q - 1, (1, 0) the
         // middle of side q, (1, 1) the base point q
-        let (bq, bnext, bprev) = (
-            at(&domain.scaled, q)?,
-            at(&domain.scaled, q + 1)?,
-            at(&domain.scaled, q + n - 1)?,
-        );
-        let mq = [(bq[0] + bnext[0]) * 0.5, (bq[1] + bnext[1]) * 0.5];
-        let mp = [(bq[0] + bprev[0]) * 0.5, (bq[1] + bprev[1]) * 0.5];
-        let bilinear = |c: [f64; 4]| Bernstein2::new(1, 1, c.to_vec()).map_err(algebra);
-        let sx = bilinear([0.0, mp[0], mq[0], bq[0]])?;
-        let sy = bilinear([0.0, mp[1], mq[1], bq[1]])?;
+        let (sx, sy) = bilinear_quad(mp, mq, bq)?;
         let (sxd, syd) = (
             sx.elevate(d, d).map_err(algebra)?,
             sy.elevate(d, d).map_err(algebra)?,
@@ -892,12 +830,9 @@ fn finish(
     degree: usize,
 ) -> Result<GraphFill, FillError> {
     let n = sides.len();
+    let by = Vec3::new(o.x, o.y, o.z);
     for net in &mut nets {
-        for h in &mut net.pts {
-            h[0] += h[3] * o.x;
-            h[1] += h[3] * o.y;
-            h[2] += h[3] * o.z;
-        }
+        net.shift(by);
     }
     for (m, net) in nets.iter_mut().take(n).enumerate() {
         for (idx, high) in face_places(net.q) {

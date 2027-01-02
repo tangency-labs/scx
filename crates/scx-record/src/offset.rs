@@ -23,15 +23,12 @@ use std::sync::Arc;
 
 use scx_num::math::Affine;
 use scx_num::units::Length;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Point3;
 use scx_nurbs_surface::NurbsSurface;
-use scx_surface::{
-    Definition, Ended, Offset, OffsetProof, OffsetWritten, Procedural, ProceduralError, Surface,
-    SurfaceError,
-};
+use scx_surface::{Definition, Ended, Offset, OffsetProof, OffsetWritten, Procedural, Surface};
 
-use crate::error::{ReadError, WriteCause, WriteError};
-use crate::geom::{Record, put_all, surface_at, take_n};
+use crate::error::{ReadError, WriteError};
+use crate::geom::{Record, face_refused, no_record, put_all, put_vec, take_n, take_vec};
 use crate::sweep::flipped;
 use crate::tags;
 use crate::wire::{Sink, Source};
@@ -79,39 +76,29 @@ pub(crate) const fn ended_of(t: EndedTag) -> (Ended, bool) {
     }
 }
 
+/// A placement: the map's three axes, then its translation.
 pub(crate) fn put_place<S: Sink>(w: &mut S, a: &Affine) -> Result<(), WriteError> {
     for v in [a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part()] {
-        put_all(w, &[v.x, v.y, v.z])?;
+        put_vec(w, v)?;
     }
     Ok(())
 }
 
 pub(crate) fn take_place<R: Source>(r: &mut R) -> Result<Affine, ReadError> {
-    let mut v = [Vec3::new(0.0, 0.0, 0.0); 4];
-    for slot in &mut v {
-        let [x, y, z] = take_n::<3, R>(r)?;
-        *slot = Vec3::new(x, y, z);
-    }
-    let [x, y, z, o] = v;
+    let [x, y, z, o] = [take_vec(r)?, take_vec(r)?, take_vec(r)?, take_vec(r)?];
     Ok(Affine::from_axes(x, y, z, Point3::ORIGIN + o))
 }
 
 /// An offset's face, as described in the [module](self) docs. `p`'s definition is an
-/// [`Offset`]; a base with no record refuses with its own [`WriteCause::NoRecord`].
+/// [`Offset`]; a base with no record refuses with its own `WriteCause::NoRecord`.
 pub(crate) fn put_face<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteError> {
     let Definition::Offset(o) = p.definition() else {
-        return Err(WriteError::new(
-            w.at(),
-            WriteCause::NoRecord { record: "offset" },
-        ));
+        return Err(no_record(w, "offset"));
     };
     let flips = o.flip();
     let q = flipped(p, flips, true);
     let Definition::Offset(o) = q.definition() else {
-        return Err(WriteError::new(
-            w.at(),
-            WriteCause::NoRecord { record: "offset" },
-        ));
+        return Err(no_record(w, "offset"));
     };
     w.bool(flips[0]);
     w.bool(flips[1]);
@@ -141,7 +128,7 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
     let place = take_place(r)?;
     r.line();
     let net = NurbsSurface::take(r)?;
-    let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
+    let refused = face_refused(at);
     let (budget, stop) = r.work();
     let written = OffsetWritten {
         place,

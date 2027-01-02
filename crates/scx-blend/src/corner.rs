@@ -733,6 +733,11 @@ pub struct BlendOptions {
     /// picked edge and its vertex. The blend sets it itself; what a caller gives is not read.
     #[doc(hidden)]
     pub old_ends: Vec<(EdgeId, VertexId)>,
+    /// The ends from which the blend, once it is made, is built on up to the top that rises beside them
+    /// ([`crate::EndStyle::RunOn`]), each a picked edge and its vertex, in order. The blend sets it itself; what a
+    /// caller gives is not read.
+    #[doc(hidden)]
+    pub built_on: Vec<(EdgeId, VertexId)>,
     /// How near the net of a blend's face is fitted to the blend. The blend sets it; not for
     /// callers.
     #[doc(hidden)]
@@ -1205,12 +1210,14 @@ pub enum Order2Fill {
     #[default]
     Planar,
     /// The 3D minimum-variation fill (contributed by `@AlexMitchellMus`, scx PR #3): a
-    /// vector-valued degree-6 map over the regular n-gon, its boundary on each face a
+    /// vector-valued polynomial map over the regular n-gon, its boundary on each face a
     /// symmetric quintic spring curve, its interior the least third-derivative energy. Beyond
-    /// the pin. It is held to every check the planar fill is (fold, clear of the faces, nets
-    /// that do not turn back), and at a corner of one convexity it must also be certified to
-    /// bend one way, else the corner refuses
-    /// ([`PlanarFillRefusal::MinimumVariationNotCertified`](crate::PlanarFillRefusal::MinimumVariationNotCertified)).
+    /// the pin. The degrees 6, 7, 8 and 9 are tried in that order, and the first whose fill
+    /// passes every check is taken: those the planar fill is held to (fold, clear of the faces,
+    /// nets that do not turn back), and at a corner of one convexity it must also be certified to
+    /// bend one way. Where no degree passes, the corner refuses with the check the best of them
+    /// came to, such as
+    /// [`PlanarFillRefusal::MinimumVariationNotCertified`](crate::PlanarFillRefusal::MinimumVariationNotCertified).
     /// It never falls back to the planar fill.
     MinimumVariation,
 }

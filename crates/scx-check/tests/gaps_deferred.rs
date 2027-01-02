@@ -38,12 +38,14 @@ fn checked(b: &Brep, proofs: Proofs, scope: Scope) -> Findings {
     scx_check::check(b, &mut cx, scope).unwrap()
 }
 
+/// `b` checked as an edit of `base`, handed what the check of `base` found.
 fn edited(b: &Brep, base: &Brep, proofs: Proofs) -> Findings {
+    let earlier = checked(base, proofs, Scope::Feature);
     let doc = Document::with_resolution(b.resolution());
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::default(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_check::check_edit(b, base, &mut cx, Scope::Feature).unwrap()
+    scx_check::check_edit(b, base, Some(&earlier), &mut cx, Scope::Feature).unwrap()
 }
 
 fn deferred(acc: f64, owed: Owed) -> Option<Arc<Recorded>> {

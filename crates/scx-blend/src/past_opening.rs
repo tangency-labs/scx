@@ -504,11 +504,11 @@ impl Meter {
         }
     }
 
-    /// Whether the blend's error `e` is the route's answer: a stop or the budget's end
-    /// however wrapped (its kind), or on the round over an opening a defect.
+    /// Whether the blend's error `e` is the route's answer: one that is final however wrapped
+    /// ([`InsertError::is_final`]), or on the round over an opening a defect.
     fn hard_error(&self, e: &InsertError) -> bool {
         let kind = e.kind();
-        stops(kind) || (self.hard && kind == scx_num::error::ErrorKind::Defect)
+        e.is_final() || (self.hard && kind == scx_num::error::ErrorKind::Defect)
     }
 
     /// `a` with `b` by `how` ([`op`]), metered.
@@ -682,6 +682,109 @@ fn constant(size: &Size) -> Option<f64> {
     (reach.is_finite() && reach > 0.0).then_some(reach)
 }
 
+/// The reach of a size that is the same all along its edge: [`constant`]'s, or the larger of the lengths
+/// a chamfer names, at an angle its distance: there the other foot may lie farther off, which
+/// [`lone_piece::widest`] tells where that counts. `None` for one that varies.
+fn reach_of(size: &Size) -> Option<f64> {
+    let reach = match size {
+        Size::Chamfer(
+            Chamfer::Distances { first, second, .. } | Chamfer::Offsets { first, second, .. },
+        ) => first.mm().max(second.mm()),
+        Size::Chamfer(Chamfer::DistanceAngle { distance, .. }) => distance.mm(),
+        _ => return constant(size),
+    };
+    (reach.is_finite() && reach > 0.0).then_some(reach)
+}
+
+/// What a chamfer asks of the two sides of its edge, whichever of their faces it names.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BySide {
+    /// Its setback along each.
+    Along([f64; 2]),
+    /// Its offset from each.
+    Off([f64; 2]),
+    /// Its distance along side `on`, and its angle to that side.
+    Angled {
+        distance: f64,
+        angle: f64,
+        on: usize,
+    },
+}
+
+impl BySide {
+    /// Of `size`, the side a face lies on told by `on`; `None` for another size than a chamfer's, and
+    /// where that is not told.
+    fn of(size: &Size, on: impl Fn(FaceId) -> Option<usize>) -> Option<Self> {
+        let Size::Chamfer(chamfer) = size else {
+            return None;
+        };
+        let placed = |first: Length, second: Length, along: FaceId| -> Option<[f64; 2]> {
+            let lengths = [first.mm(), second.mm()];
+            let [one, two] = lengths;
+            Some(if on(along)? == 0 { lengths } else { [two, one] })
+        };
+        Some(match *chamfer {
+            Chamfer::Equal(d) => Self::Along([d.mm(); 2]),
+            Chamfer::Distances {
+                first,
+                second,
+                along,
+            } => Self::Along(placed(first, second, along)?),
+            Chamfer::Offsets {
+                first,
+                second,
+                along,
+            } => Self::Off(placed(first, second, along)?),
+            Chamfer::DistanceAngle {
+                distance,
+                angle,
+                along,
+            } => Self::Angled {
+                distance: distance.mm(),
+                angle,
+                on: on(along)?,
+            },
+        })
+    }
+}
+
+/// The face a chamfer's lengths are named by.
+const fn named(size: &Size) -> Option<FaceId> {
+    match size {
+        Size::Chamfer(
+            Chamfer::Distances { along, .. }
+            | Chamfer::Offsets { along, .. }
+            | Chamfer::DistanceAngle { along, .. },
+        ) => Some(*along),
+        _ => None,
+    }
+}
+
+/// Which of two `faces` one is; `None` where it is neither, or both.
+fn side_of(faces: [FaceId; 2], f: FaceId) -> Option<usize> {
+    match faces.map(|g| g == f) {
+        [true, false] => Some(0),
+        [false, true] => Some(1),
+        _ => None,
+    }
+}
+
+/// Whether `a` and `b`, each asked of an edge between the two faces beside it, are one blend where the
+/// first face of one edge goes on as the first of the other, or, `turned`, as its second. Each piece of an
+/// edge an opening parts may have a face of its own, and a chamfer names one of them.
+fn alike_across(
+    (a, of_a): (&BlendAsk, [FaceId; 2]),
+    (b, of_b): (&BlendAsk, [FaceId; 2]),
+    turned: bool,
+) -> bool {
+    if constant(&a.size).is_some() && alike(a, b) {
+        return true;
+    }
+    let of_b = if turned { [of_b[1], of_b[0]] } else { of_b };
+    let asked = BySide::of(&a.size, |f| side_of(of_a, f));
+    a.section == b.section && asked.is_some() && asked == BySide::of(&b.size, |f| side_of(of_b, f))
+}
+
 /// Whether the two ask the same blend.
 fn alike(a: &BlendAsk, b: &BlendAsk) -> bool {
     a.size == b.size && a.section == b.section
@@ -701,6 +804,79 @@ fn joined_asks(asks: &[BlendAsk]) -> Vec<BlendAsk> {
         }
     }
     out
+}
+
+/// `groups` with the picks `found_by` one edge of the `filled` part in one of them, where they ask the same
+/// of it: two pieces of an edge may each name a face of their own, which the filling made one (`before`
+/// leads from the part's faces to the filled one's). The first found holds the edge.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn joined_by_side(
+    mut groups: Vec<BlendAsk>,
+    found_by: &[(EdgeId, EdgeId)],
+    (filled, before): (&Brep, &Changes),
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<BlendAsk>, InsertError> {
+    let sided = |a: &BlendAsk| constant(&a.size).is_none() && reach_of(&a.size).is_some();
+    if !groups.iter().any(sided) {
+        return Ok(groups);
+    }
+    // perf: #4684: where a chamfer names a face, a map of the picks, and for each found edge after the first of
+    // its pick what became of the two faces named
+    m.pay(groups.iter().map(|a| 1 + a.edges.len() as u64).sum(), cx)?;
+    let mut group_of: BTreeMap<EdgeId, usize> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(g, a)| a.edges.iter().map(move |e| (*e, g)))
+        .collect();
+    let faces = before.faces.kept_index(|n| m.pay(n as u64, cx))?;
+    let mut first: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for (on, pick) in found_by {
+        m.pay(1, cx)?;
+        let Some(&g) = group_of.get(pick) else {
+            continue;
+        };
+        let to = *first.entry(*on).or_insert(g);
+        let (Some(a), Some(b)) = (groups.get(to), groups.get(g)) else {
+            continue;
+        };
+        let [f0, f1] = faces_of(filled, *on)[..] else {
+            continue;
+        };
+        if to == g || a.section != b.section {
+            continue;
+        }
+        let mut by_side = |size: &Size| -> Step<BySide> {
+            let (mut sides, mut kept) = ([false; 2], named(size).map(|f| faces.of(f)));
+            for f in kept.iter_mut().flatten() {
+                m.pay(1, cx)?;
+                let side = side_of([f0, f1], f);
+                sides = [sides[0] || side == Some(0), sides[1] || side == Some(1)];
+            }
+            Ok(BySide::of(size, |_| match sides {
+                [true, false] => Some(0),
+                [false, true] => Some(1),
+                _ => None,
+            }))
+        };
+        let asked = by_side(&a.size)?;
+        if asked.is_none() || asked != by_side(&b.size)? {
+            continue;
+        }
+        if let Some(b) = groups.get_mut(g) {
+            m.pay(b.edges.len() as u64, cx)?;
+            b.edges.retain(|e| e != pick);
+        }
+        if let Some(a) = groups.get_mut(to) {
+            a.edges.push(*pick);
+        }
+        group_of.insert(*pick, to);
+    }
+    groups.retain(|a| !a.edges.is_empty());
+    Ok(groups)
 }
 
 /// The faces of edge `e`.
@@ -4520,6 +4696,26 @@ fn built(
         tools.push(c.tool);
         all_fills.push(c.fills);
     }
+    // the filled part is asked the same blend: where nothing was filled and no end is cut short, it
+    // is the part itself, and the blend would ask itself the same again without an end (scx issue
+    // 4736). Only that case ends here: this says nothing of how deep other blends may nest
+    let filled_any = all_fills.iter().flatten().any(|f| f.faces().len() > 0);
+    if notches.is_empty() && !filled_any {
+        return Ok(None);
+    }
+    // the pin's retry does not prove its fills clear of the part: one wholly within it fills nothing
+    if retry {
+        let mut open = true;
+        for p in plans {
+            if m.class(&filled, p.beyond, cx)?.is_none_or(|c| c != OUTSIDE) {
+                open = false;
+                break;
+            }
+        }
+        if open {
+            return Ok(None);
+        }
+    }
     // the fill's splits of the part's faces within the columns taken out (the round past an
     // opening cut through the part, row PF6211): the faces either side of each such edge lie
     // on one surface, as the part's were before the opening was cut, and the round on it is
@@ -4696,7 +4892,7 @@ fn built(
         }
     }
     // the asks on the filled part, those alike as one, and the edges each runs on along there
-    let groups = joined_asks(asks);
+    let groups = joined_by_side(joined_asks(asks), &found_by, (&filled, &before), m, cx)?;
     let Some(run_on) = shares::run_on(&filled, &groups, opts, &found_by, &columns, m, cx)? else {
         return Ok(None);
     };
@@ -4793,8 +4989,11 @@ fn built(
     )?;
     let rounded = match rounded {
         Ok(done) => done,
-        // a stop or the budget's end however wrapped, and on PF6211 a defect, is the answer
-        Err(e) if m.hard_error(&e) => return Err(e),
+        // a final error however wrapped, and on PF6211 a defect, is the answer
+        Err(e) if m.hard_error(&e) => {
+            let picks = found_by.iter().chain(&run_on).copied().collect();
+            return Err(e.end_as_asked(body, (&filled, &before), &picks, 0));
+        }
         // the notched part's side folds, or its blend was to end flat once more: named on the part's own
         Err(InsertError::BesideOpening {
             why: why @ lone_piece::BesideWhy::Folds,

@@ -200,7 +200,7 @@ const TOL: ContinuityTolerances = ContinuityTolerances {
 /// its own pieces) and every rail of the rounds is proved G2 or better, its measured
 /// curvature jump under `TOL`'s; the number of such edges. The rounds' far ends, creases
 /// where they run into the block's other faces (measured over a radian), are not seams.
-fn all_seams_g2(got: &Blended) -> usize {
+pub(crate) fn all_seams_g2(got: &Blended) -> usize {
     let b = &got.done.body;
     let fill: Vec<FaceId> = got.fills()[0].faces().to_vec();
     let made: Vec<FaceId> = got.made.iter().map(scx_blend::MadeFace::face).collect();

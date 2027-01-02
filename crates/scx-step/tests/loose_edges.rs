@@ -1465,3 +1465,244 @@ fn a_short_grant_leaves_old_numbers_unresolved_never_wrong() {
     }
     assert!(known > 0);
 }
+
+/// A tool of radius 1 or 1.5 by 1.25, its middle on the wall of radius `r` at `deg` and height 5: a
+/// ball, or a rod or a box 4 long along the wall's normal.
+fn tool_at(tool: &str, deg: f64, r: f64, cx: &mut Cx<'_>) -> Brep {
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    let mm = Length::from_mm;
+    // exact at the quarters
+    let (s, c) = match deg {
+        0.0 => (0.0, 1.0),
+        90.0 => (1.0, 0.0),
+        180.0 => (0.0, -1.0),
+        _ => scx_num::fmath::sin_cos(deg.to_radians()),
+    };
+    let (at, out) = (Point3::new(r * c, r * s, 5.0), Vec3::new(c, s, 0.0));
+    let across = Frame::new(at - out * 2.0, out, Vec3::Z).unwrap();
+    match tool {
+        "ball" => {
+            let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            scx_make::sphere(&f, mm(1.0), cx).unwrap().body
+        }
+        "rod" => {
+            let made = scx_make::cylinder(&across, mm(1.0), mm(4.0), cx);
+            made.unwrap().body
+        }
+        _ => {
+            let size = [mm(1.5), mm(1.25), mm(4.0)];
+            scx_make::block(&across, size, cx).unwrap().body
+        }
+    }
+}
+
+/// What cutting `tool` from `body` takes, and what joining it adds.
+fn changes(proofs: Proofs, body: &Brep, tool: (&str, f64), r: f64) -> [f64; 2] {
+    use scx_boolean::{BooleanOp, boolean};
+    let own = vol(body);
+    [BooleanOp::Subtract, BooleanOp::Union].map(|op| {
+        let made = run_in(proofs, |cx| {
+            let t = tool_at(tool.0, tool.1, r, cx);
+            boolean(body, &t, op, cx).map(|o| o.body)
+        });
+        let made = made.unwrap_or_else(|e| panic!("{tool:?} {op:?} {proofs:?}: {e}"));
+        (vol(&made) - own).abs()
+    })
+}
+
+/// `body`'s cuts and joins at `places` are those of the made rod or cone, `near` apart at most.
+fn as_made(name: &str, body: &Brep, made: &Brep, (r, near): (f64, f64), places: &[(&str, f64)]) {
+    for &tool in places {
+        let want = changes(Proofs::Sample, made, tool, r);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = changes(proofs, body, tool, r);
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    (g - w).abs() < near,
+                    "{name} {tool:?} {proofs:?}: {g} for {w}"
+                );
+            }
+        }
+    }
+}
+
+/// A rod or a cone made with its rims on its wall, the wall and top of [`walled`].
+fn made(kind: &str, off: f64) -> Brep {
+    use scx_num::units::Length;
+    let f = scx_num::frame::Frame::WORLD;
+    let mm = Length::from_mm;
+    let (low, high) = (mm(5.0 + off), mm(10.0 + off));
+    run(|cx| {
+        if kind == "cone" {
+            let top = mm(6.0 + 1.1 * off);
+            scx_make::cone(&f, [low, top], high, cx).unwrap().body
+        } else {
+            scx_make::cylinder(&f, low, high, cx).unwrap().body
+        }
+    })
+}
+
+/// A ball of radius 1 about a point of the drawn wall halfway up, cut from a rod and joined to it, is
+/// as on the rod made at the wall's size, whatever the gap at the rims: at the seam, a quarter and a
+/// half turn from it, and between (PF13126). The gap was read all over the wall, and the seam's line
+/// lay beside it.
+#[test]
+fn a_ball_on_the_wall_of_a_loose_rod_is_as_on_the_made_one() {
+    let places = [0.0, 90.0, 180.0, 233.13].map(|d| ("ball", d));
+    for off in [0.001, 0.005, 0.01, 0.02, 0.05, 0.2] {
+        let (imp, _) = rod(off);
+        let b = solid(&imp);
+        as_made(
+            &format!("{off}"),
+            &b.body,
+            &made("rod", off),
+            (5.0, 1e-6),
+            &places,
+        );
+    }
+    // the figures at 0.005, of the ball and the cylinder alone
+    let [cut, joined] = changes(Proofs::Prove, &rod(0.005).0.built[0].body, places[1], 5.0);
+    assert!((cut - 2.031_521).abs() < 1e-6 && (joined - 2.157_269).abs() < 1e-6);
+    assert!((cut + joined - 4.0 / 3.0 * PI).abs() < 1e-6);
+}
+
+/// The gap at a round wall's rims is the rims': each use of one is bound in closed form, some last digits
+/// past its edge's own record and not a 64th of the zone, and is proved to be as far off as the edge, so
+/// no gap is read over the whole wall.
+#[test]
+fn a_loose_wall_is_as_accurate_as_its_surface() {
+    for (kind, seam) in [
+        ("cylinder", 0.0),
+        ("turned", 35.13),
+        ("cone", 90.0),
+        ("halves", 0.0),
+    ] {
+        for off in [0.001, 0.005, 0.02, 0.2] {
+            let imp = walled(kind, seam, off);
+            for f in solid(&imp).body.faces() {
+                assert_eq!(f.accuracy(), None, "{kind} {off}: {}", f.id());
+                for u in f.uses() {
+                    let [held, bound] = [u.edge().accuracy(), u.bound()]
+                        .map(|r| r.map_or(0.0, |r| r.acc.length().mm()));
+                    assert!(bound <= held + 1e-9, "{kind} {off}: {bound} past {held}");
+                }
+            }
+        }
+    }
+}
+
+/// So are a rod and a box through the wall, on walls whose parameters start away from the seam, on a
+/// cone, on a cubic spline of the rod (itself 0.0014 off the round) and on a rod of two halves.
+#[test]
+fn a_tool_on_any_loose_wall_is_as_on_the_made_one() {
+    for (kind, seam, off) in [
+        ("turned", 35.13, 0.02),
+        ("cone", 0.0, 0.2),
+        ("cone", 35.13, 0.2),
+        ("cone", 35.13, 0.02),
+        ("spline", 0.0, 0.005),
+        ("spline", 35.13, 0.02),
+        ("halves", 0.0, 0.005),
+        ("halves", 90.0, 0.02),
+    ] {
+        let imp = walled(kind, seam, off);
+        let b = solid(&imp);
+        let r = if kind == "cone" { 5.5 } else { 5.0 };
+        let near = if kind == "spline" { 0.02 } else { 1e-6 };
+        let places = [
+            ("ball", seam),
+            ("ball", 90.0),
+            ("ball", 180.0),
+            ("rod", seam),
+            ("box", 90.0),
+        ];
+        let name = format!("{kind} {seam} {off}");
+        as_made(&name, &b.body, &made(kind, off), (r, near), &places);
+    }
+}
+
+/// A rod with a slot through its lower rim takes the ball as the made one does: the pieces of the rim
+/// are measured anew, each a hair otherwise than the rim was.
+#[test]
+fn a_ball_on_a_loose_rod_already_cut_is_as_on_the_made_one() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    let off = 0.005;
+    let [read, made] = [rod(off).0.built.remove(0).body, made("rod", off)].map(|body| {
+        run(|cx| {
+            let at = Frame::new(Point3::new(0.0, 0.3, -1.0), Vec3::Z, Vec3::X).unwrap();
+            let size = [40.0, 1.0, 2.5].map(Length::from_mm);
+            let slot = scx_make::block(&at, size, cx).unwrap().body;
+            boolean(&body, &slot, BooleanOp::Subtract, cx).unwrap().body
+        })
+    });
+    let places = [0.0, 90.0, 180.0].map(|d| ("ball", d));
+    as_made("slotted", &read, &made, (5.0, 1e-6), &places);
+}
+
+/// A rod or a cone whose wall and top lie `off` past its rims, its seam at `seam` degrees.
+fn walled(kind: &str, seam: f64, off: f64) -> Import {
+    let (s, c) = scx_num::fmath::sin_cos(seam.to_radians());
+    let mut f = File::default();
+    let up = [0.0, 0.0, 1.0];
+    let radii = [5.0, if kind == "cone" { 6.0 } else { 5.0 }];
+    let at = |k: usize, by: f64| [by * radii[k] * c, by * radii[k] * s, 10.0 * k as f64];
+    let mid = |k: usize| [0.0, 0.0, 10.0 * k as f64];
+    let x = if kind == "turned" {
+        [0.6, 0.8, 0.0]
+    } else {
+        [c, s, 0.0]
+    };
+    let axes = f.axes([0.0; 3], up, x);
+    let wall = match kind {
+        "cone" => f.add(format!(
+            "CONICAL_SURFACE('',#{axes},{:?},{:?})",
+            5.0 + off,
+            scx_num::fmath::atan(0.1)
+        )),
+        "spline" => f.cubic([0.0; 2], 5.0 + off, 10.0, [seam.to_radians(), 2.0 * PI]),
+        _ => f.add(format!("CYLINDRICAL_SURFACE('',#{axes},{:?})", 5.0 + off)),
+    };
+    let planes =
+        [([0.0; 3], -1.0), ([0.0, 0.0, 10.0 + off], 1.0)].map(|(o, z)| f.plane(o, [0.0, 0.0, z]));
+    let mut faces = Vec::new();
+    if kind == "halves" {
+        let near = [0, 1].map(|k| f.arc([at(k, 1.0), mid(k), at(k, -1.0)], 5.0, up));
+        let far = [0, 1].map(|k| f.arc([at(k, -1.0), mid(k), at(k, 1.0)], 5.0, up));
+        for (arcs, from, to) in [(near, 1.0, -1.0), (far, -1.0, 1.0)] {
+            let uses = vec![
+                f.used(arcs[0], true),
+                f.line(at(0, to), at(1, to)),
+                f.used(arcs[1], false),
+                f.line(at(1, from), at(0, from)),
+            ];
+            faces.push(f.face(wall, true, vec![uses]));
+        }
+        for k in [0, 1] {
+            let arcs = if k == 1 {
+                [near[k], far[k]]
+            } else {
+                [far[k], near[k]]
+            };
+            let uses = arcs.map(|a| f.used(a, k == 1)).to_vec();
+            faces.push(f.face(planes[k], true, vec![uses]));
+        }
+    } else {
+        let rims = [0, 1].map(|k| {
+            let v = f.vertex(at(k, 1.0));
+            let axes = f.axes(mid(k), up, [c, s, 0.0]);
+            let c = f.add(format!("CIRCLE('',#{axes},{:?})", radii[k]));
+            f.add(format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)"))
+        });
+        faces.push(f.barrel(wall, rims, [at(0, 1.0), at(1, 1.0)], true));
+        for k in [0, 1] {
+            let uses = vec![f.used(rims[k], k == 1)];
+            faces.push(f.face(planes[k], true, vec![uses]));
+        }
+    }
+    f.read(&faces, true)
+}

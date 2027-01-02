@@ -185,10 +185,7 @@ impl GussetError {
             | Self::NotCoplanar { .. }
             | Self::Uncovered { .. } => ErrorKind::Refused,
             Self::Profile(e) => e.kind(),
-            Self::Region(RegionBooleanError::Undecided) => ErrorKind::Unsupported,
-            Self::Region(RegionBooleanError::Exhausted(_)) => ErrorKind::Exhausted,
-            Self::Region(RegionBooleanError::Stopped) => ErrorKind::Cancelled,
-            Self::Region(_) => ErrorKind::Defect,
+            Self::Region(e) => e.kind(),
             Self::Make(e) => e.kind(),
         }
     }

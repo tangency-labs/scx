@@ -44,7 +44,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::super::compose::MOST;
+use super::super::compose::MOST_ELSEWHERE;
 use super::super::nurbs::{Part as Span, homed, homed_by, wraps};
 use super::form::{Form, basis, binomials};
 use super::patch::{Forms, Patches};
@@ -119,7 +119,7 @@ enum Lines {
 pub(super) fn composes(from: &NurbsSurface<3>, to: &NurbsSurface<3>) -> bool {
     let d = |n: &NurbsSurface<3>| (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
     let ((a, b), (m, n)) = (d(from), d(to));
-    a.max(b) + m + n <= MOST
+    a.max(b) + m + n <= MOST_ELSEWHERE
 }
 
 /// How `to` is walked in each direction.

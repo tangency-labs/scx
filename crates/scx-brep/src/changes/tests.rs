@@ -21,6 +21,7 @@ use crate::*;
 
 mod chains;
 mod ports;
+mod stopped;
 
 fn unit() -> Extent1d {
     Extent1d::new(0.0, 1.0).unwrap()

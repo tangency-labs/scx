@@ -278,49 +278,26 @@ pub(crate) fn polyhedron_edged<R: AsRef<[usize]>>(
     let mut six_volume = 0.0;
     for (face, ring) in rings.iter().enumerate() {
         let ring = ring.as_ref();
-        let k = ring.len() as f64;
-        let c = ring
-            .iter()
-            .fold(Vec3::new(0.0, 0.0, 0.0), |s, &i| s + (at(i) - mean));
-        let c = c / k;
-        // The area vector's double, about the ring's own centroid.
-        let mut twice = Vec3::new(0.0, 0.0, 0.0);
-        for (&i, &j) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-            twice += (at(i) - mean - c).cross(at(j) - mean - c);
-        }
-        let area2 = twice.length();
-        let Some(unit) = twice.normalized() else {
+        let Some(held) = RingPlane::of(ring.iter().map(|&i| at(i)), mean) else {
             return Err(refuse(PolyhedronFault::Degenerate { face }));
         };
-        if area2 <= zone * zone {
+        if held.area2 <= zone * zone {
             return Err(refuse(PolyhedronFault::Degenerate { face }));
         }
-        let normal = Vec3::from(unit);
         let (&i0, &i1) = (
             ring.first().ok_or(MakeError::Defect(Defect::Interval))?,
             ring.get(1).ok_or(MakeError::Defect(Defect::Interval))?,
         );
-        // The face's plane, the one its corners are held to: along the area vector through the
-        // first corner's foot on the plane through the ring's centre. Taken from the first
-        // corner, so corners all at its height leave the origin on it.
-        let first = at(i0);
-        let height = ring
-            .iter()
-            .map(|&i| (at(i) - first).dot(normal))
-            .sum::<f64>()
-            / k;
-        let origin = first + normal * height;
-        let off = ring
-            .iter()
-            .map(|&i| (at(i) - origin).dot(normal).abs())
-            .fold(0.0, f64::max);
-        if off > zone {
-            return Err(refuse(PolyhedronFault::NotPlanar { face, off }));
+        if held.off > zone {
+            return Err(refuse(PolyhedronFault::NotPlanar {
+                face,
+                off: held.off,
+            }));
         }
         // Six times the volume of the cone from the mean corner over the face.
-        six_volume += area2 * c.dot(normal);
+        six_volume += held.area2 * held.centre.dot(held.normal);
         frames.push(
-            Frame::new(origin, normal, at(i1) - first)
+            Frame::new(held.origin, held.normal, at(i1) - at(i0))
                 .ok_or(MakeError::Defect(Defect::PlaneFrame))?,
         );
     }
@@ -374,4 +351,50 @@ pub(crate) fn polyhedron_edged<R: AsRef<[usize]>>(
         body: asm.finish()?,
         faces: PolyhedronFaces { faces },
     })
+}
+
+/// The plane the corners of a flat face are held to: through the ring's centre, along its area
+/// vector.
+pub(crate) struct RingPlane {
+    /// The centre of the corners, from `RingPlane::of`'s `mean`.
+    pub(crate) centre: Vec3,
+    /// Twice the ring's area.
+    pub(crate) area2: f64,
+    pub(crate) normal: Vec3,
+    /// The first corner's foot on the plane, so that corners all at its height leave it there.
+    pub(crate) origin: Point3,
+    /// How far off the plane the farthest corner is.
+    pub(crate) off: f64,
+}
+
+impl RingPlane {
+    /// The plane of `ring`, worked out from `mean`, a point near it, so that a ring far from the
+    /// origin keeps its digits. `None` for a ring with no corner or no area.
+    pub(crate) fn of(ring: impl Iterator<Item = Point3> + Clone, mean: Point3) -> Option<Self> {
+        let first = ring.clone().next()?;
+        let k = ring.clone().count() as f64;
+        let centre = ring
+            .clone()
+            .fold(Vec3::new(0.0, 0.0, 0.0), |s, p| s + (p - mean))
+            / k;
+        // The area vector's double, about the ring's own centroid.
+        let mut twice = Vec3::new(0.0, 0.0, 0.0);
+        let next = ring.clone().skip(1).chain([first]);
+        for (p, q) in ring.clone().zip(next) {
+            twice += (p - mean - centre).cross(q - mean - centre);
+        }
+        let normal = Vec3::from(twice.normalized()?);
+        let height = ring.clone().map(|p| (p - first).dot(normal)).sum::<f64>() / k;
+        let origin = first + normal * height;
+        let off = ring
+            .map(|p| (p - origin).dot(normal).abs())
+            .fold(0.0, f64::max);
+        Some(Self {
+            centre,
+            area2: twice.length(),
+            normal,
+            origin,
+            off,
+        })
+    }
 }

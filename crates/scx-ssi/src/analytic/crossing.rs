@@ -50,8 +50,9 @@
 
 use std::sync::Arc;
 
-use scx_algo::bernstein::{RootLimits, bernstein_roots, binomial};
+use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_curve::Curve;
+use scx_num::binomial::bernstein_product;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -620,7 +621,7 @@ impl Pair {
             .collect();
         let sum: Vec<f64> = apart.iter().zip(&y).map(|(a, y)| a + 2.0 * y).collect();
         let largest = |v: &[f64]| v.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
-        let (xx, yy) = (times(&x, &x), times(&y, &y));
+        let (xx, yy) = (bernstein_product(&x, &x), bernstein_product(&y, &y));
         let off = xx
             .iter()
             .zip(&yy)
@@ -629,8 +630,8 @@ impl Pair {
             + 32.0 * f64::EPSILON * ra * ra;
         let e = off / ra;
         // `D`, `G` taken into the sextics' coefficients (degree 0 and `x` raised by a constant).
-        let gx = times(&x, &[1.0, 1.0, 1.0, 1.0]);
-        let part = times(&apart, &sum);
+        let gx = bernstein_product(&x, &[1.0, 1.0, 1.0, 1.0]);
+        let part = bernstein_product(&apart, &sum);
         // `y' - y` is a difference: its rounding is its terms', not its own (square to each other the
         // terms are the radius, however near `y` and `y'` are).
         let terms = self.s * largest(&z) + self.versed * largest(&y);
@@ -1086,24 +1087,6 @@ fn place_on(q: &[[f64; 3]; 4], t: f64) -> Option<Place> {
         p,
         d: scale(d, 1.0 / l),
     })
-}
-
-/// The product of two polynomials in Bernstein form.
-pub(super) fn times(a: &[f64], b: &[f64]) -> Vec<f64> {
-    let (p, q) = (a.len().saturating_sub(1), b.len().saturating_sub(1));
-    (0..=p + q)
-        .map(|k| {
-            let total: f64 = a
-                .iter()
-                .enumerate()
-                .filter_map(|(i, x)| {
-                    let j = k.checked_sub(i)?;
-                    Some(x * b.get(j)? * binomial(p, i) * binomial(q, j))
-                })
-                .sum();
-            total / binomial(p + q, k)
-        })
-        .collect()
 }
 
 fn dot([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> f64 {

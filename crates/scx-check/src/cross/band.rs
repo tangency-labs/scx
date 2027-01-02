@@ -2220,6 +2220,7 @@ fn band_of(
             (edge.id(), (t0, t1)),
             closed,
             allowed,
+            f64::INFINITY,
             links,
             budget,
         )?)
@@ -2242,16 +2243,19 @@ fn band_of(
         // prove at 16 pieces.
         // perf: an image link measured on every side band whose accuracies take half the
         // allowance or more (`images_apart`, which stops once a piece passes its cap).
+        // Not closer than through the edge, the link is dropped: it is measured no further.
+        let closer = (Ivl::from(a.acc) + Ivl::from(b.acc)).lo;
         Images::kept(
             &a,
             &b,
             (edge.id(), (t0, t1)),
             closed,
             allowed,
+            closer,
             links,
             budget,
         )
-        .filter(|v| v.gap < (Ivl::from(a.acc) + Ivl::from(b.acc)).lo)
+        .filter(|v| v.gap < closer)
     } else {
         None
     };
@@ -2782,6 +2786,7 @@ fn band_of(
             (edge.id(), (t0, t1)),
             closed,
             allowed,
+            f64::INFINITY,
             links,
             budget,
         )
@@ -3385,6 +3390,10 @@ fn hair_under(least: f64, allowed: f64) -> bool {
 ///
 /// Each image is followed on its surface [`unrolled`] at the cuts it may meet, and the bound holds
 /// both steps there: it is of the faces' own images and of the unrolled ones.
+///
+/// `None` too once the bound reaches `useful`, at which the caller drops it: the bound only grows
+/// from piece to piece, so what is left of the edge cannot bring it back. Under it the answer is the
+/// same bits at any `useful`; the pieces are halved by `cap` alone.
 // perf: the two images enclosed apart do not cancel, so the derivative term shrinks with the
 // square of the piece: about 40 k pieces a rim on rig 4567's shelled vase, whose whole check
 // goes 102.0e9 -> 242.5e9 instructions (result) and 10.0e9 -> 77.2e9 (input; PF1541, check18).
@@ -3393,6 +3402,7 @@ fn images_apart(
     [pa, pb]: [&Curve2; 2],
     (t0, t1): (f64, f64),
     cap: f64,
+    useful: f64,
     budget: &mut Budget,
 ) -> Option<f64> {
     if !t0.is_finite() || !t1.is_finite() || t1 <= t0 || !cap.is_finite() {
@@ -3432,7 +3442,7 @@ fn images_apart(
         let term = variation(a, m, b, da - db)?;
         if term <= ROOM_SHARE * (cap - at_m) || m <= a || m >= b {
             worst = worst.max((at_m + term) * up);
-            if worst >= cap {
+            if worst >= cap || worst >= useful {
                 return None;
             }
         } else {
@@ -3469,6 +3479,7 @@ impl<'a> Images<'a> {
         (t0, t1): (f64, f64),
         closed: bool,
         allowed: f64,
+        useful: f64,
         budget: &mut Budget,
     ) -> Option<Self> {
         let (sa, pa, sb, pb) = (a.surface(), a.pcurve(), b.surface(), b.pcurve());
@@ -3478,7 +3489,7 @@ impl<'a> Images<'a> {
         let cap = (Ivl::from(allowed) - Ivl::from(a.acc.min(b.acc)) - pads).lo;
         let mut on = |s, p| unrolled(s, p, (t0, t1), || budget.charge(1).ok());
         let on = [on(sa, pa)?, on(sb, pb)?];
-        let gap = images_apart(&on, [pa, pb], (t0, t1), cap, budget)?;
+        let gap = images_apart(&on, [pa, pb], (t0, t1), cap, useful, budget)?;
         let [_, Unrolled { surface: sb, .. }] = on;
         let gap = if pads.hi == 0.0 {
             gap
@@ -3513,12 +3524,17 @@ impl<'a> Images<'a> {
         (edge, span): (EdgeId, (f64, f64)),
         closed: bool,
         allowed: f64,
+        useful: f64,
         links: &mut KeptLinks,
         budget: &mut Budget,
     ) -> Option<Self> {
-        let key = (edge, [a.acc, b.acc, a.pad, b.pad].map(f64::to_bits));
-        let link = links.entry(key).or_insert_with(|| {
-            Self::of(a, b, span, closed, allowed, budget).map(|i| {
+        let bits = [a.acc, b.acc, a.pad, b.pad].map(f64::to_bits);
+        // A link found is the link whatever was `useful`; one dropped at `useful` is none to a
+        // caller that takes any.
+        let any = useful == f64::INFINITY;
+        let found = any && matches!(links.get(&(edge, bits, false)), Some(Some(_)));
+        let link = links.entry((edge, bits, any && !found)).or_insert_with(|| {
+            Self::of(a, b, span, closed, allowed, useful, budget).map(|i| {
                 let over_a_cut = match i.surface {
                     Cow::Owned(s) => Some(s),
                     Cow::Borrowed(_) => None,
@@ -3538,9 +3554,10 @@ impl<'a> Images<'a> {
 }
 
 /// Each edge's image link ([`Images::kept`]) by the edge and its sides' accuracies and pads
-/// (their bits): the link's gap, its seam and side `b`'s surface where its image may meet a cut
+/// (their bits), and whether any link was asked for, not only one closer than through the edge: the
+/// link's gap, its seam and side `b`'s surface where its image may meet a cut
 /// ([`unrolled`]); `None` where it was not proved.
-type KeptLinks = BTreeMap<(EdgeId, [u64; 4]), Option<(f64, f64, Option<Surface>)>>;
+type KeptLinks = BTreeMap<(EdgeId, [u64; 4], bool), Option<(f64, f64, Option<Surface>)>>;
 
 /// A side's tube boxes for the asks, and at each end of the edge how far its dropped run
 /// reaches, in mm, and how many pieces of the cut it holds (empty, 0 and 0 for a side band).
@@ -5684,8 +5701,8 @@ mod tests {
                 let ab = [on(&ring, way), on(&plane, &up)];
                 let ba = [on(&plane, &up), on(&ring, way)];
                 let links = [
-                    images_apart(&ab, [way, &up], span, 1e-5, budget),
-                    images_apart(&ba, [&up, way], span, 1e-5, budget),
+                    images_apart(&ab, [way, &up], span, 1e-5, f64::INFINITY, budget),
+                    images_apart(&ba, [&up, way], span, 1e-5, f64::INFINITY, budget),
                 ];
                 for got in [to_edge, links[0], links[1]] {
                     let got = got.unwrap_or_else(|| unreachable!("{k} {gap:e}"));
@@ -5934,8 +5951,16 @@ mod tests {
                 .iter()
                 .any(|&n| matches!(at(None, n, &mut budget), Verdict::Proved(..)))
         );
-        let via = Images::of(&sides[0], &sides[1], span, true, allowed, &mut budget)
-            .unwrap_or_else(|| unreachable!());
+        let via = Images::of(
+            &sides[0],
+            &sides[1],
+            span,
+            true,
+            allowed,
+            f64::INFINITY,
+            &mut budget,
+        )
+        .unwrap_or_else(|| unreachable!());
         // The images coincide; the bound is halved only as far as the proof needs.
         assert!(
             via.gap < allowed - acc && via.seam < 1e-6 * allowed,
@@ -5950,7 +5975,7 @@ mod tests {
 
         let (surfaces, pcurve, _) = rim(8.2e-6);
         let [a, b] = rim_sides(&surfaces, &pcurve, acc);
-        assert!(Images::of(&a, &b, span, true, allowed, &mut budget).is_none());
+        assert!(Images::of(&a, &b, span, true, allowed, f64::INFINITY, &mut budget).is_none());
     }
 
     /// Row PF4979: a link kept for an edge's narrowed search is the link worked out, bit for
@@ -5962,28 +5987,92 @@ mod tests {
         let (surfaces, pcurve, _) = rim(0.0);
         let [a, b] = rim_sides(&surfaces, &pcurve, acc);
         let mut budget = Budget::unlimited();
-        let of =
-            Images::of(&a, &b, span, true, allowed, &mut budget).unwrap_or_else(|| unreachable!());
+        let of = Images::of(&a, &b, span, true, allowed, f64::INFINITY, &mut budget)
+            .unwrap_or_else(|| unreachable!());
         let (e, mut links) = (EdgeId::from_raw(2), KeptLinks::default());
         let mut first = Budget::unlimited();
-        let kept = Images::kept(&a, &b, (e, span), true, allowed, &mut links, &mut first)
-            .unwrap_or_else(|| unreachable!());
+        let kept = Images::kept(
+            &a,
+            &b,
+            (e, span),
+            true,
+            allowed,
+            f64::INFINITY,
+            &mut links,
+            &mut first,
+        )
+        .unwrap_or_else(|| unreachable!());
         assert_eq!(
             [kept.gap, kept.seam].map(f64::to_bits),
             [of.gap, of.seam].map(f64::to_bits)
         );
         assert!(first.used() > 0);
         let mut again = Budget::unlimited();
-        let kept = Images::kept(&a, &b, (e, span), true, allowed, &mut links, &mut again)
-            .unwrap_or_else(|| unreachable!());
+        let kept = Images::kept(
+            &a,
+            &b,
+            (e, span),
+            true,
+            allowed,
+            f64::INFINITY,
+            &mut links,
+            &mut again,
+        )
+        .unwrap_or_else(|| unreachable!());
         assert_eq!(again.used(), 0);
         assert_eq!(kept.gap.to_bits(), of.gap.to_bits());
         // Sides at another accuracy are other sides: linked again.
         let [c, d] = rim_sides(&surfaces, &pcurve, 2.0 * acc);
         let mut other = Budget::unlimited();
-        let _ = Images::kept(&c, &d, (e, span), true, allowed, &mut links, &mut other);
+        let _ = Images::kept(
+            &c,
+            &d,
+            (e, span),
+            true,
+            allowed,
+            f64::INFINITY,
+            &mut links,
+            &mut other,
+        );
         assert!(other.used() > 0);
         assert_eq!(links.len(), 2);
+    }
+
+    /// Issue #1855: a link measured for a caller that drops one no closer than `useful` is the same
+    /// bits where it is closer, ends at the first piece that reaches `useful` where it is not, and is
+    /// then no answer to a caller that takes any.
+    #[test]
+    fn a_link_is_measured_no_further_than_it_is_useful() {
+        let (allowed, acc) = (1e-5, 4.13e-6);
+        let span = (0.0, 2.0 * core::f64::consts::PI);
+        let e = EdgeId::from_raw(2);
+        // both charts count arc length, so the images drift apart round the rim, to about 2.5e-6
+        let (surfaces, pcurve, _) = rim(4e-7);
+        let [a, b] = rim_sides(&surfaces, &pcurve, acc);
+        let ask = |useful: f64, links: &mut KeptLinks| {
+            let mut budget = Budget::unlimited();
+            let got = Images::kept(&a, &b, (e, span), true, allowed, useful, links, &mut budget);
+            (got.map(|i| i.gap.to_bits()), budget.used())
+        };
+        let (whole, all) = ask(f64::INFINITY, &mut KeptLinks::default());
+        let gap = f64::from_bits(whole.unwrap_or_else(|| unreachable!()));
+        assert!(gap >= 2.5e-6, "{gap:e}");
+        // closer than `useful`: the same bits for the same work, kept for a caller that takes any
+        let mut links = KeptLinks::default();
+        assert_eq!(ask(gap.next_up(), &mut links), (whole, all));
+        assert_eq!(ask(f64::INFINITY, &mut links), (whole, 0));
+        // not closer: dropped, early where even a middle is past it, and measured for the other (the
+        // gap has the pads added, rounded up, so it is a little over the bound that is compared)
+        for (useful, most) in [(gap * (1.0 - 1e-12), all), (2e-7, all / 8)] {
+            let mut links = KeptLinks::default();
+            let (got, units) = ask(useful, &mut links);
+            assert!(
+                got.is_none() && units > 0 && units <= most,
+                "{units} of {all}"
+            );
+            assert_eq!(ask(useful, &mut links), (None, 0));
+            assert_eq!(ask(f64::INFINITY, &mut links), (whole, all));
+        }
     }
 
     /// A sheet of two coplanar unit squares, `a` below `y = 1` and `b` above, sharing the edge
@@ -6180,6 +6269,7 @@ mod tests {
                 (0.0, 1.0),
                 false,
                 allowed,
+                f64::INFINITY,
                 &mut budget,
             );
             assert_eq!(
@@ -6271,8 +6361,16 @@ mod tests {
                 .iter()
                 .any(|&n| matches!(at(None, n, &mut budget), Verdict::Proved(..)))
         );
-        let via = Images::of(&sides[0], &sides[1], span, true, allowed, &mut budget)
-            .unwrap_or_else(|| unreachable!());
+        let via = Images::of(
+            &sides[0],
+            &sides[1],
+            span,
+            true,
+            allowed,
+            f64::INFINITY,
+            &mut budget,
+        )
+        .unwrap_or_else(|| unreachable!());
         assert!(via.gap < 2.0 * acc, "{}", via.gap);
         assert!(
             counts
@@ -6315,6 +6413,7 @@ mod tests {
             span,
             true,
             allowed,
+            f64::INFINITY,
             &mut Budget::unlimited(),
         )
         .unwrap_or_else(|| unreachable!());
@@ -7633,8 +7732,16 @@ mod tests {
                 by_edge,
                 "{theta}"
             );
-            let via = Images::of(&sides[0], &sides[1], span, false, allowed, &mut budget)
-                .unwrap_or_else(|| unreachable!());
+            let via = Images::of(
+                &sides[0],
+                &sides[1],
+                span,
+                false,
+                allowed,
+                f64::INFINITY,
+                &mut budget,
+            )
+            .unwrap_or_else(|| unreachable!());
             assert!(
                 matches!(at(Some(&via), &mut budget), Verdict::Proved(..)),
                 "{theta} {:e}",

@@ -69,10 +69,8 @@ impl MeetingFault {
     pub const fn kind(self) -> ErrorKind {
         match self {
             Self::Touch | Self::LastTurn => ErrorKind::Refused,
-            Self::Planar(RegionBooleanError::Exhausted(_)) => ErrorKind::Exhausted,
-            Self::Planar(RegionBooleanError::Stopped) => ErrorKind::Cancelled,
-            Self::Planar(RegionBooleanError::Defect) => ErrorKind::Defect,
-            Self::Hollow | Self::Planar(_) => ErrorKind::Unsupported,
+            Self::Hollow => ErrorKind::Unsupported,
+            Self::Planar(e) => e.kind(),
         }
     }
 

@@ -1219,7 +1219,9 @@ fn a_closed_sheet_is_the_solid_loft_s_walls() {
         let body: Vec<_> = body.collect();
         let (mut plain, document) = (PlainCx::new(), Document::default());
         let cx = &mut plain.cx(&document);
-        let back = MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd));
+        let back = MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd {
+            end: End::Start,
+        }));
         let sheet = loft_sheet(&sheet, 3, [Leave::default(); 2], cx);
         assert_eq!(sheet.unwrap_err(), back);
         assert!(loft(&body, &Loft::new(LoftRules::as_saved()), cx).is_ok());

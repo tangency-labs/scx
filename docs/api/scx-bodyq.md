@@ -5,7 +5,7 @@
 
 **Purpose:** Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2).
 
-**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 612 (612 with a doc comment)
+**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 613 (613 with a doc comment)
 
 ### Entry-point functions
 
@@ -222,6 +222,7 @@
 | `scx_bodyq::reads_rims_on` | `const fn reads_rims_on(surface: &Surface) -> bool` | [either_side.rs](../../crates/scx-bodyq/src/either_side.rs) | Whether `rims_show` and `meet_at_rims_on_a_plane` read faces of `surface` at all. |
 | `scx_bodyq::rectangular_trim` | `fn rectangular_trim(body: &Brep, face: FaceId, span: Extent2d) -> bool` | [face_chart.rs](../../crates/scx-bodyq/src/face_chart.rs) | Whether `face` has one loop whose every pcurve runs along one side of the rectangle `span` (every control on it) and all four sides are run along (`scx_nurbs_surface::planar_chart::rectangular_trim`). |
 | `scx_bodyq::rim_edges` | `fn rim_edges(body: &Brep, faces: &[FaceId]) -> Result<Vec<EdgeId>, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The rim of the faces `faces`: the edges a face of the set uses exactly once, in id order (the pin's ops `measure::rim_edges`, `on_set == 1`), and the edges the set uses more than once that a face outside it also meets. |
+| `scx_bodyq::rims_as_drawn` | `fn rims_as_drawn(f: Face<'_>) -> Option<Vec<(&Curve2, Extent1d)>>` | [either_side.rs](../../crates/scx-bodyq/src/either_side.rs) | All rims of `f` in its surface's own parameters, each with the stretch of it used. `None` where one is no curve there: a lone vertex in the face, or a pole. In time linear in the face's uses. |
 | `scx_bodyq::rims_show` | `fn rims_show(a: Face<'_>, b: Face<'_>, reach: f64, known: RimsKnown<'_>, budget: &mut Budget, stop: &Stop) -> Result<Option<RimsShow>, BodyqError>` | [either_side.rs](../../crates/scx-bodyq/src/either_side.rs) | Whether `meet_at_rims_on_a_plane` holds within `reach` and the contacts of either rim's edges with the other face, read to `reach`, show every common point, and why: whoever has those needs no crossing of the two surfaces (module, "What the rims alone show"). |
 | `scx_bodyq::rims_show_with_span` | `fn rims_show_with_span(a: Face<'_>, b: Face<'_>, reach: f64, known: RimsKnown<'_>, span: SpanOf<'_>, budget: &mut Budget, stop: &Stop) -> Result<Option<RimsShow>, BodyqError>` | [either_side.rs](../../crates/scx-bodyq/src/either_side.rs) | `rims_show` with the span of a circular rim on the other wall, where one is known. A sampled stretch is not a span. |
 | `scx_bodyq::round_directions` | `fn round_directions(axis: Vec3, along: Vec3, near: &Near) -> Result<Directions, BodyqError>` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | The unit directions to step along from a point of a cylindrical face to stay on the face, where `along` is the direction of a curve of length `near.reach()` on the face through the point (an edge's tangent). |
@@ -1135,6 +1136,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::reads_rims_on` | `reads_rims_on` | [either_side.rs](../../crates/scx-bodyq/src/either_side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::rectangular_trim` | `rectangular_trim` | [face_chart.rs](../../crates/scx-bodyq/src/face_chart.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::rim_edges` | `rim_edges` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::rims_as_drawn` | `rims_as_drawn` | [either_side.rs](../../crates/scx-bodyq/src/either_side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::rims_show` | `rims_show` | [either_side.rs](../../crates/scx-bodyq/src/either_side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::rims_show_with_span` | `rims_show_with_span` | [either_side.rs](../../crates/scx-bodyq/src/either_side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::round_directions` | `round_directions` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |

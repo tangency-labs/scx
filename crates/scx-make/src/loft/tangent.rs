@@ -549,7 +549,10 @@ fn compose(span: &[Weighted], n: [f64; 3], d: [f64; 3]) -> Option<Vec<Weighted>>
     Some(out)
 }
 
-/// The product of two polynomials in Bernstein form.
+/// The product of two polynomials in Bernstein form. It divides the sum where
+/// [`scx_num::binomial::bernstein_product`] divides each term, and stays apart for that: a span of
+/// weight 1 gets its weights from here, [`super::folds`] and [`super::parted`] ask whether a weight
+/// is exactly 1, and the last bit decides it.
 fn product(a: &[f64], b: &[f64]) -> Option<Vec<f64>> {
     let (m, n) = (a.len().checked_sub(1)?, b.len().checked_sub(1)?);
     let mut out = vec![0.0; m + n + 1];

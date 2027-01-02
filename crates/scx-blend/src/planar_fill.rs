@@ -111,9 +111,21 @@ pub enum PlanarFillRefusal {
     /// The graph fill, of degree 9, is not certified to bend one way.
     NotCertified,
     /// The minimum-variation fill the caller asked for
-    /// ([`Order2Fill::MinimumVariation`](crate::Order2Fill::MinimumVariation)) is not
-    /// certified to bend one way at a corner of one convexity.
+    /// ([`Order2Fill::MinimumVariation`](crate::Order2Fill::MinimumVariation)) has no interior map
+    /// of degree 6 to 9 that meets the setback patches' conditions.
+    ///
+    /// Of this and the next four, each a check in its order, a corner is refused with the last
+    /// that one of the degrees came to; the others fail at it or before.
+    MinimumVariationNoInteriorMap,
+    /// The minimum-variation fill may fold, as [`PlanarFillRefusal::MayFold`].
+    MinimumVariationMayFold,
+    /// The minimum-variation fill has a patch whose control net turns back.
+    MinimumVariationNetTurnsBack,
+    /// The minimum-variation fill is not certified to bend one way at a corner of one convexity.
     MinimumVariationNotCertified,
+    /// The minimum-variation fill is not proved clear of the faces, as
+    /// [`PlanarFillRefusal::ReachesFace`].
+    MinimumVariationReachesFace,
     /// A round's end section is off the faces it runs between (the pin's "a round does not
     /// meet its faces at its end").
     RoundOffFaces,
@@ -136,7 +148,11 @@ impl PlanarFillRefusal {
             Self::BasePointsCoincide => "setback_fill_base_points_coincide",
             Self::BaseSidesParallel => "setback_fill_base_sides_parallel",
             Self::NotCertified => "setback_fill_not_certified",
+            Self::MinimumVariationNoInteriorMap => "setback_fill_minimum_variation_no_interior_map",
+            Self::MinimumVariationMayFold => "setback_fill_minimum_variation_may_fold",
+            Self::MinimumVariationNetTurnsBack => "setback_fill_minimum_variation_net_turns_back",
             Self::MinimumVariationNotCertified => "setback_fill_minimum_variation_not_certified",
+            Self::MinimumVariationReachesFace => "setback_fill_minimum_variation_reaches_face",
             Self::RoundOffFaces => "setback_fill_round_off_faces",
         }
     }
@@ -165,8 +181,25 @@ impl core::fmt::Display for PlanarFillRefusal {
                 "two sides of the fill's base polygon run parallel at a corner"
             }
             Self::NotCertified => "the fill of the corner of degree 9 is not found to bend one way",
+            Self::MinimumVariationNoInteriorMap => {
+                "no minimum-variation fill of degree 6, 7, 8 or 9 meets the setback patches' \
+                 conditions"
+            }
+            Self::MinimumVariationMayFold => {
+                "no minimum-variation fill of degree 6, 7, 8 or 9 passes every check; at best its \
+                 normal is not proved regular and to one side of its rounds'"
+            }
+            Self::MinimumVariationNetTurnsBack => {
+                "no minimum-variation fill of degree 6, 7, 8 or 9 passes every check; at best a \
+                 patch's control net turns back"
+            }
             Self::MinimumVariationNotCertified => {
-                "the minimum-variation fill is not found to bend one way"
+                "no minimum-variation fill of degree 6, 7, 8 or 9 passes every check; at best it is \
+                 not found to bend one way"
+            }
+            Self::MinimumVariationReachesFace => {
+                "no minimum-variation fill of degree 6, 7, 8 or 9 passes every check; at best it is \
+                 not proved off the faces it must keep clear of"
             }
             Self::RoundOffFaces => "a round's end section is off the faces it runs between",
         })
@@ -249,6 +282,15 @@ impl HomNet {
         }
         let weights = Net::new(self.p + 1, self.q + 1, weights).map_err(net_fault)?;
         NurbsSurface::from_homogeneous(u, v, points, weights).map_err(net_fault)
+    }
+
+    /// Moves the homogeneous net by `+by`.
+    pub(super) fn shift(&mut self, by: Vec3) {
+        for h in &mut self.pts {
+            h[0] += h[3] * by.x;
+            h[1] += h[3] * by.y;
+            h[2] += h[3] * by.z;
+        }
     }
 }
 
@@ -359,9 +401,128 @@ pub(crate) fn planar_fill(
 }
 
 /// Each side with the plane its section ends on, the next side's.
-fn with_next(sides: &[FillSide]) -> impl Iterator<Item = (&FillSide, [FacePlane; 2])> {
+pub(super) fn with_next(sides: &[FillSide]) -> impl Iterator<Item = (&FillSide, [FacePlane; 2])> {
     let next = sides.iter().cycle().skip(1);
     sides.iter().zip(next).map(|(s, n)| (s, [s.face, n.face]))
+}
+
+/// Moves each side's section and face plane into coordinates about `origin`.
+pub(super) fn shift_sides(sides: &[FillSide], origin: Point3) -> Vec<FillSide> {
+    sides
+        .iter()
+        .map(|s| FillSide {
+            section: s
+                .section
+                .iter()
+                .map(|&[x, y, z, w]| [x - w * origin.x, y - w * origin.y, z - w * origin.z, w])
+                .collect(),
+            toward: s.toward,
+            face: FacePlane {
+                point: Point3::ORIGIN + (s.face.point - origin),
+                normal: s.face.normal,
+            },
+        })
+        .collect()
+}
+
+/// A rail end's point, unit direction and speed, from column `col` of the section rows.
+pub(super) fn rail_end(
+    h0: &[[f64; 4]],
+    h1: &[[f64; 4]],
+    col: usize,
+) -> Result<(Point3, Vec3, f64), FillError> {
+    let (&a, &b) = (
+        h0.get(col).ok_or(defect("a section's end"))?,
+        h1.get(col).ok_or(defect("a section's end"))?,
+    );
+    let p = Point3::new(a[0] / a[3], a[1] / a[3], a[2] / a[3]);
+    let d = Vec3::new(
+        (b[0] - p.x * b[3]) / a[3],
+        (b[1] - p.y * b[3]) / a[3],
+        (b[2] - p.z * b[3]) / a[3],
+    );
+    let dir = d.normalized().ok_or(defect("a rail's direction"))?.as_vec();
+    Ok((p, dir, d.length()))
+}
+
+/// The vertices of the canonical regular `n`-gon on the unit circle.
+#[allow(clippy::cast_precision_loss)] // the count of a corner's rounds
+pub(super) fn regular_ngon(n: usize) -> Vec<[f64; 2]> {
+    (0..n)
+        .map(|m| {
+            let (sin, cos) = fmath::sin_cos(core::f64::consts::TAU * m as f64 / n as f64);
+            [cos, sin]
+        })
+        .collect()
+}
+
+/// Each central patch's quad on the polygon `verts`: its vertex, the middle of the side
+/// to the next vertex and the middle of the side to the previous one.
+#[allow(clippy::type_complexity)]
+pub(super) fn central_quads(
+    verts: &[[f64; 2]],
+) -> Result<Vec<([f64; 2], [f64; 2], [f64; 2])>, FillError> {
+    let n = verts.len();
+    let at = |i: usize| verts.get(i).copied().ok_or(defect("a base point"));
+    (0..n)
+        .map(|qi| {
+            let vq = at(qi)?;
+            let vnext = at((qi + 1) % n)?;
+            let vprev = at((qi + n - 1) % n)?;
+            let mq = [0.5 * (vq[0] + vnext[0]), 0.5 * (vq[1] + vnext[1])];
+            let mp = [0.5 * (vq[0] + vprev[0]), 0.5 * (vq[1] + vprev[1])];
+            Ok((vq, mq, mp))
+        })
+        .collect()
+}
+
+/// The bilinear coordinate polynomials `(sx, sy)` of the quad `(0, mp, mq, vq)`.
+pub(super) fn bilinear_quad(
+    mp: [f64; 2],
+    mq: [f64; 2],
+    vq: [f64; 2],
+) -> Result<(Bernstein2, Bernstein2), FillError> {
+    let bilinear = |c: [f64; 4]| Bernstein2::new(1, 1, c.to_vec()).map_err(algebra);
+    Ok((
+        bilinear([0.0, mp[0], mq[0], vq[0]])?,
+        bilinear([0.0, mp[1], mq[1], vq[1]])?,
+    ))
+}
+
+/// Each component of `row` multiplied by `scale` along `v` and elevated to degree `qv`.
+pub(super) fn scaled_row(
+    row: &[[f64; 4]],
+    scale: &Bernstein2,
+    qv: usize,
+) -> Result<Vec<[f64; 4]>, FillError> {
+    let q = row.len().saturating_sub(1);
+    let mut out = vec![[0.0; 4]; qv + 1];
+    for c in 0..4 {
+        let part: Vec<f64> = row
+            .iter()
+            .map(|h| h.get(c).copied().ok_or(defect("a homogeneous point")))
+            .collect::<Result<_, _>>()?;
+        let s = Bernstein2::new(0, q, part)
+            .and_then(|s| s.mul(scale))
+            .and_then(|s| s.elevate(0, qv))
+            .map_err(algebra)?;
+        for (slot, &val) in out.iter_mut().zip(s.coefficients()) {
+            if let Some(dst) = slot.get_mut(c) {
+                *dst = val;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `origin + sum_k weights[k] * directions[k]` in the directions' order.
+pub(super) fn combine(mut origin: Vec<f64>, directions: &[Vec<f64>], weights: &[f64]) -> Vec<f64> {
+    for (dir, &t) in directions.iter().zip(weights) {
+        for (x, &d) in origin.iter_mut().zip(dir) {
+            *x += d * t;
+        }
+    }
+    origin
 }
 
 /// The first three rows of each setback patch: its round's position and derivatives along its
@@ -441,13 +602,10 @@ struct Polygon {
 }
 
 impl Polygon {
-    #[allow(clippy::cast_precision_loss)] // the count of a corner's rounds
     fn new(n: usize) -> Self {
-        let corners: Vec<Point2> = (0..n)
-            .map(|m| {
-                let (sin, cos) = fmath::sin_cos(core::f64::consts::TAU * m as f64 / n as f64);
-                Point2::new(cos, sin)
-            })
+        let corners: Vec<Point2> = regular_ngon(n)
+            .into_iter()
+            .map(|[x, y]| Point2::new(x, y))
             .collect();
         let unit = |a: Point2, b: Point2| (b - a) / (b - a).length();
         let fields = corners
@@ -507,9 +665,8 @@ fn maps(rows: &[[Vec<[f64; 4]>; 3]], ngon: &Polygon, d: usize) -> Result<Vec<Pat
         let (before, here, after) = (corner(m + n - 1)?, corner(m)?, corner(m + 1)?);
         let middle = |a: Point2, b: Point2| Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
         let (low, high) = (middle(here, before), middle(here, after));
-        let bilinear = |c: [f64; 4]| Bernstein2::new(1, 1, c.to_vec()).map_err(algebra);
-        let x = powers(&bilinear([0.0, low.x, high.x, here.x])?, d)?;
-        let y = powers(&bilinear([0.0, low.y, high.y, here.y])?, d)?;
+        let (sx, sy) = bilinear_quad([low.x, low.y], [high.x, high.y], [here.x, here.y])?;
+        let (x, y) = (powers(&sx, d)?, powers(&sy, d)?);
         let adds = monomials(d).map(|(a, b)| {
             let f = product(&x, &y, a, b)?.elevate(d, d).map_err(algebra)?;
             Ok(f.coefficients().to_vec())
@@ -707,12 +864,7 @@ fn fair(
             QpOutcome::Infeasible { .. } | QpOutcome::NotDefinite => return Ok(None),
         }
     };
-    let mut x = origin;
-    for (d, t) in directions.iter().zip(&free) {
-        for (x, d) in x.iter_mut().zip(d) {
-            *x += d * t;
-        }
-    }
+    let x = combine(origin, &directions, &free);
     let nets: Vec<HomNet> = maps.iter().map(|m| at(m, &x, count)).collect();
     let met = with_next(sides).zip(&nets).all(|((_, planes), net)| {
         column_places(net.q).all(|(i, h)| {

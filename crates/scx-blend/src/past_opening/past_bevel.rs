@@ -70,7 +70,7 @@ use super::{
     Meter, OUTSIDE, Step, beside, edge_middle, faces_at, frame_square_to, join_run_on,
     splits_merged, then,
 };
-use crate::carry_on::{own, stops};
+use crate::carry_on::own;
 use crate::corner::{CornerEvent, CornerRoute};
 use crate::crease::{EndLinks, NarrowEnd, Reach, beyond_refused, low_ends, narrow_ends};
 use crate::flat::pay;
@@ -674,7 +674,10 @@ fn built(
     } = match blended {
         Ok(done) => done,
         // a stop, the budget's end or a defect is the answer
-        Err(e) if stops(e.kind()) || e.kind() == ErrorKind::Defect => return Err(e),
+        Err(e) if e.is_final() || e.kind() == ErrorKind::Defect => {
+            let picks = crate::insert::picks_themselves(asks);
+            return Err(e.end_as_asked(body, (&filled, &before), &picks, 0));
+        }
         Err(_) => return Ok(None),
     };
     let mut changes = before.then(done.changes, &done.body, |o| o);

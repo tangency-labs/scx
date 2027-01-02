@@ -64,7 +64,9 @@ s7-all-union-chain-5-boxes 1996
 # (PF11307), and 4 to look for an end on several faces, two for each end of the edge (PF13001)
 # 191 before PF13345: the sweep and the Boolean of its cut and the check whether it cuts the part are told now, the same
 # work as before (705 charge calls and 706 when it was 164)
-s7-blend-box-edge 675
+# 675 before PF11877: 80 more to look at both ends for a smooth edge where the foot could change support, a unit for each
+# entry read of the edges and faces there
+s7-blend-box-edge 755
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
 # 82 before issue 2585: 4 more to see that the pick is no rim of a ball (its ask, the edge, two faces);
 # one more for the look at the seam at a closed rim's vertex (issue 2623)

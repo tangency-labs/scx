@@ -55,20 +55,21 @@
 //! of them is what the depth rule's one answer stands for. A cell of both operands' material
 //! (an intersection's lens) is a lump of its own, not a wall, and is left to the guard.
 
-use scx_brep::{EdgeShape, Face, FaceId};
+use scx_brep::{EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
-use scx_num::units::Accuracy;
+use scx_num::extent3d::Extent3d;
+use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_surface::{Closed, Surface};
+use scx_surface::{Closed, Surface, same_surface};
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cells::{Faces, Labels, Membership, Rule};
-use crate::classify::{Classes, material_back};
+use crate::classify::{Class, Classes, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, surface_foot};
@@ -303,7 +304,7 @@ fn pinched_at(
     let zone = ops.a.resolution().zone().mm();
     for (face, side) in [(fa, Side::A), (fb, Side::B)] {
         if at_edge(ops, face, side, at, zone, budget, stop)? {
-            return Ok(None);
+            return Ok(Some(Pinched::AtEdge));
         }
     }
     Ok(Some(kind))
@@ -316,6 +317,8 @@ enum Pinched {
     Wall,
     /// A union's void between two solids (PF2957).
     Crevice,
+    /// Either, but for an edge of one of the faces where it was read ([`at_edge`]).
+    AtEdge,
 }
 
 /// Whether the contact of `faces` at `at` pinches a union's crevice under `pinch` ([`pinched_at`]).
@@ -646,6 +649,10 @@ pub(crate) enum Answer {
     /// line to be read ([`sole_links`]).
     /// `crevice` for a crevice's line.
     Touching { crevice: bool },
+    /// Its closed form, as the middle of its contact lies on an edge of one of the faces
+    /// ([`at_edge`]): that says nothing of the rest of the contact, so a touch that runs on from
+    /// it is told ([`sole_links`]).
+    AtEdge,
 }
 
 /// `answer`, the closed form for `faces` (`a`'s, then `b`'s) over the windows `uv`, or the
@@ -695,6 +702,9 @@ pub(crate) fn open(
     let Some(kind) = pinched_at(ops, pinch, faces, at, budget, stop)? else {
         return Ok((answer, Answer::Given));
     };
+    if kind == Pinched::AtEdge {
+        return Ok((answer, Answer::AtEdge));
+    }
     // perf: only a pinched pair pays: the mouth's curves are cut, imprinted and proved as
     // any crossing's (a ball in a box less a hair, 7.0M to 14.5M instructions; the box less
     // its inscribed ball, six mouths, 11.8M to 42.3M; the pin 70.8M and 118.9M).
@@ -723,7 +733,7 @@ pub(crate) fn open(
             // perf: a held pair costs stage 4's second ask where its line is no sole link; a
             // free cylinder's D5 is 15.1M to 3.3M instructions (88, PF3404), and with its seam
             // lying beside the line 34.0M to 5.5M (88, PF3445).
-            let held = crevice || exact_line_touch(faces);
+            let held = crevice || exact_line_touch(faces, [fa.surface(), fb.surface()]);
             if held && links.is_none_or(|l| l.contains(&pair)) {
                 Ok((answer, Answer::Touching { crevice }))
             } else {
@@ -818,7 +828,7 @@ fn open_past_seam(
     Ok(None)
 }
 
-/// Whether `faces` (`a`'s, then `b`'s), a plane and a cylinder, touch exactly along a line:
+/// Whether `faces` (`a`'s, then `b`'s), on `surfaces`, a plane and a cylinder, touch exactly along a line:
 /// the cylinder's axis stands its radius off the plane within rounding at both ends of the
 /// cylinder face's extent along it (`PF3057`). The axis's distance from the plane is affine
 /// along it, so the two ends hold for every height between. A cylinder that stands off or
@@ -828,9 +838,9 @@ fn open_past_seam(
 /// PF5775).
 ///
 /// Its work is the cylinder face's box and two plane distances, or four for a torus.
-fn exact_line_touch(faces: [Face<'_>; 2]) -> bool {
+pub(crate) fn exact_line_touch(faces: [Face<'_>; 2], surfaces: [&Surface; 2]) -> bool {
     let [a, b] = faces;
-    let (plane, (cylinder, face)) = match (a.surface(), b.surface()) {
+    let (plane, (cylinder, face)) = match (surfaces[0], surfaces[1]) {
         (Surface::Plane(p), Surface::Cylinder(c)) => (p, (c, b)),
         (Surface::Cylinder(c), Surface::Plane(p)) => (p, (c, a)),
         (Surface::Plane(p), Surface::Torus(k)) | (Surface::Torus(k), Surface::Plane(p)) => {
@@ -923,6 +933,206 @@ fn exact_circle_touch(
     })
 }
 
+/// Whether this arc of the touch of a plane and a round (a torus, a cylinder or a cone) is the
+/// edge where the round runs into its own flat on that plane (#3935, #4718). The middle of the
+/// analytic curve can lie elsewhere, so the arc itself is read: of the two fins on the round's
+/// side one is the round's, the other its flat's. That flat lies on the other body, and it, or the
+/// face it was found on, is the plane ([`same_surface`]): a flat with a record of its own (a
+/// spline copy) is told by the face below it.
+fn round_edge(
+    ops: Operands<'_>,
+    cls: &Classes,
+    [a, b]: [FaceId; 2],
+    on: &[(FaceId, Owner)],
+) -> bool {
+    let (Some(fa), Some(fb)) = (ops.a.face(a), ops.b.face(b)) else {
+        return false;
+    };
+    let (side, round, plane) = match (fa.surface(), fb.surface()) {
+        (_, Surface::Plane(_)) => (Side::A, fa, fb),
+        (Surface::Plane(_), _) => (Side::B, fb, fa),
+        _ => return false,
+    };
+    let one = |f: Option<Face<'_>>| {
+        f.is_some_and(|f| one_surface(f, plane, round.bounding_box(), ops.a.resolution()))
+    };
+    let mut own = on.iter().filter(|(_, (s, _))| *s == side);
+    own.clone().count() == 2
+        && own.any(|&(piece, (_, of))| {
+            matches!(cls.class.get(&piece), Some(Class::On { .. }))
+                && of != round.id()
+                && (one(ops.of(side).face(of))
+                    || one(cls
+                        .hosts
+                        .get(&piece)
+                        .and_then(|&h| ops.of(side.other()).face(h))))
+        })
+}
+
+/// Whether `f` and `g` lie on one surface ([`same_surface`]) over their boxes and `over`.
+fn one_surface(f: Face<'_>, g: Face<'_>, over: Option<Extent3d>, res: Resolution) -> bool {
+    f.surface() == g.surface()
+        || f.bounding_box()
+            .zip(g.bounding_box())
+            .is_some_and(|(x, y)| {
+                let both = x.union(y);
+                let over = over.map_or(both, |o| both.union(o));
+                same_surface(f.surface(), g.surface(), &over, res)
+            })
+}
+
+/// One pair of faces on an arc of its touch, and whether the arc is the round's own rim there
+/// ([`round_edge`]).
+type OnArc = ([FaceId; 2], bool);
+
+/// The held pairs on each arc of a touch: of the pieces at each draft edge (`fins`), the pairs of
+/// `ff.touching` and `ff.at_edge` with a piece of both faces there.
+///
+/// Its work is a look at each pair of pieces of the two operands at one edge, charged.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`].
+fn arcs(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    cls: &Classes,
+    fins: &BTreeMap<EdgeId, Vec<(FaceId, Owner)>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<EdgeId, Vec<OnArc>>, BooleanError> {
+    let mut out = BTreeMap::new();
+    for (&e, on) in fins {
+        let mut pairs: Vec<OnArc> = Vec::new();
+        for &(_, (sa, fa)) in on {
+            for &(_, (sb, fb)) in on {
+                stop.check()?;
+                budget.charge(1)?;
+                let pair = [fa, fb];
+                if (sa, sb) == (Side::A, Side::B)
+                    && (ff.touching.contains(&pair) || ff.at_edge.contains(&pair))
+                    && !pairs.iter().any(|&(p, _)| p == pair)
+                {
+                    pairs.push((pair, round_edge(ops, cls, pair, on)));
+                }
+            }
+        }
+        if !pairs.is_empty() {
+            out.insert(e, pairs);
+        }
+    }
+    Ok(out)
+}
+
+/// The pairs of `ff.touching` whose touch is in some stretch the round's own rim, the edge into
+/// its flat on the plane ([`round_edge`]): on one of their own arcs, or on one of a pair
+/// the same touch runs on into, over an edge that splits either surface. They keep the tangent
+/// answer. A mouth's lines run beside the whole touch: along the rim the plane is the round's own
+/// flat on one side, and there is no wall there to open (#4718: a tube with a level plate over
+/// half of it, a rod with one over part of its length).
+///
+/// Two pairs hold one touch where arcs of theirs meet in a vertex and their surfaces are the same
+/// on both sides ([`same_surface`]).
+///
+/// Its work is one look at each arc, at each section and lying edge where there is a rim, and at
+/// each two pairs with arcs that meet, charged.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`].
+fn rimmed(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    m: &crate::imprint::Imprint,
+    arcs: &BTreeMap<EdgeId, Vec<OnArc>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<[FaceId; 2]>, BooleanError> {
+    let mut rim: BTreeMap<[FaceId; 2], bool> = BTreeMap::new();
+    for &(pair, r) in arcs.values().flatten() {
+        stop.check()?;
+        budget.charge(1)?;
+        *rim.entry(pair).or_default() |= r;
+    }
+    if !rim.values().any(|&r| r) {
+        return Ok(BTreeSet::new());
+    }
+    // The arcs of each pair: besides those some piece has for its edge, the sections and lying
+    // edges that end inside a face, which no piece has yet (the build slits it later, BO31b).
+    let mut on: Vec<(EdgeId, [FaceId; 2])> = arcs
+        .iter()
+        .flat_map(|(&e, on)| on.iter().map(move |&(pair, _)| (e, pair)))
+        .collect();
+    for (s, &e) in ff.sections.iter().zip(&m.sections) {
+        stop.check()?;
+        budget.charge(1)?;
+        if s.contact == Contact::Tangent {
+            on.push((e, s.faces));
+        }
+    }
+    for (l, e) in ff.lying.iter().zip(&m.lying) {
+        stop.check()?;
+        budget.charge(1)?;
+        let (Some(e), Some(own)) = (*e, ops.of(l.side).edge(l.edge)) else {
+            continue;
+        };
+        on.extend(own.fins().map(|f| match l.side {
+            Side::A => (e, [f.face, l.face]),
+            Side::B => (e, [l.face, f.face]),
+        }));
+    }
+    on.retain(|(_, pair)| ff.touching.contains(pair) || ff.at_edge.contains(pair));
+    let pairs: Vec<[FaceId; 2]> = on
+        .iter()
+        .map(|&(_, pair)| pair)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut at: BTreeMap<VertexId, BTreeSet<usize>> = BTreeMap::new();
+    for (e, pair) in on {
+        stop.check()?;
+        budget.charge(1)?;
+        // An edge merged into another has the other's ends, which that one brings.
+        let Some(edge) = m.draft.edge(e) else {
+            continue;
+        };
+        for v in [edge.start(), edge.end()].into_iter().flatten() {
+            if let Ok(i) = pairs.binary_search(&pair) {
+                at.entry(v.id()).or_default().insert(i);
+            }
+        }
+    }
+    let one = |body: &scx_brep::Brep, f: FaceId, g: FaceId| {
+        f == g
+            || (body.face(f).zip(body.face(g)))
+                .is_some_and(|(f, g)| one_surface(f, g, None, body.resolution()))
+    };
+    let mut up: Vec<usize> = (0..pairs.len()).collect();
+    for here in at.values() {
+        for &i in here {
+            for &j in here.range(..i) {
+                stop.check()?;
+                budget.charge(1)?;
+                if let (Some(&[a, b]), Some(&[c, d])) = (pairs.get(i), pairs.get(j))
+                    && one(ops.a, a, c)
+                    && one(ops.b, b, d)
+                {
+                    scx_base::union_find::join(&mut up, i, j);
+                }
+            }
+        }
+    }
+    let mut named = BTreeSet::new();
+    let items = pairs.iter().copied().enumerate();
+    for group in scx_base::union_find::groups(&mut up, items) {
+        stop.check()?;
+        if group.iter().any(|p| rim.get(p) == Some(&true)) {
+            named.extend(group.into_iter().filter(|p| ff.touching.contains(p)));
+        }
+    }
+    Ok(named)
+}
+
 /// The pairs of `ff.touching` (exact line touches kept at their tangent answer, [`open`])
 /// whose line is the sole link between the material either side of it, read on the first
 /// pass's arrangement `m`, `cls` (`PF3057`, ruling B of 12-12). The pieces the selection
@@ -935,7 +1145,8 @@ fn exact_circle_touch(
 /// along that line, each material sector between one post's fins). Its wall is
 /// no wall of the result: the two solids share the line, the edge of four fins (D5). A line
 /// with the material joined round it elsewhere (a hole at a wall's end) is not named, and its
-/// wall is opened (PF2786).
+/// wall is opened (PF2786). Also kept is a touch that runs in some stretch along the edge of a
+/// round and its flat ([`rimmed`]), wherever the middle of its curve lies.
 ///
 /// Every touch line is left out at once, so two lines that only together part the material
 /// (a ring touched at two places) are each named. A piece a coincident pair's copy stands for
@@ -944,11 +1155,13 @@ fn exact_circle_touch(
 /// With them, the proof they owe where an order they were read by rests on an estimate
 /// ([`scx_brep::RadialOrder::owed`]).
 ///
-/// Its work is one pass over the draft's faces and their uses, and where a line parts the
-/// pieces across edges, the radial order of each touch line's fins.
+/// Its work is one pass over the draft's faces and their uses, the looks of [`arcs`] and
+/// [`rimmed`], and where a line parts the pieces across edges, the radial order of each touch
+/// line's fins.
 ///
 /// # Errors
 ///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`];
 /// [`BooleanError::Defect`] for a piece whose operand face is missing;
 /// [`crate::pinch::radial_order`]'s errors at a touch line (as the build's own order there).
 pub(crate) fn sole_links(
@@ -963,7 +1176,7 @@ pub(crate) fn sole_links(
     // Each draft edge's pieces, with their operand faces; a touch's line is the edges between
     // a piece of its `a` face and one of its `b` face (a section's edge, or the cylinder's
     // seam where it lies on the line).
-    let mut fins: BTreeMap<scx_brep::EdgeId, Vec<(FaceId, Owner)>> = BTreeMap::new();
+    let mut fins: BTreeMap<EdgeId, Vec<(FaceId, Owner)>> = BTreeMap::new();
     for (&f, &owner) in &cls.owner {
         for u in m.draft.face(f).into_iter().flat_map(Face::uses) {
             fins.entry(u.record().edge).or_default().push((f, owner));
@@ -1013,17 +1226,17 @@ pub(crate) fn sole_links(
         }
     }
     // A line may be held by two pairs: a plane split along it by the user, each piece paired
-    // with the cylinder (PF3561); every pair on a line is named with it.
-    let lines: BTreeMap<scx_brep::EdgeId, Vec<[FaceId; 2]>> = fins
-        .iter()
-        .filter_map(|(&e, on)| {
-            let has = |o: Owner| on.iter().any(|&(_, w)| w == o);
-            let pairs: Vec<[FaceId; 2]> = ff
-                .touching
-                .iter()
-                .filter(|&&[fa, fb]| has((Side::A, fa)) && has((Side::B, fb)))
-                .copied()
-                .collect();
+    // with the cylinder (PF3561); every pair on a line is named with it. An arc that is the
+    // round's own rim is an ordinary join, no line.
+    let arcs = arcs(ops, ff, cls, &fins, budget, stop)?;
+    let mut rims = rimmed(ops, ff, m, &arcs, budget, stop)?;
+    let lines: BTreeMap<EdgeId, Vec<[FaceId; 2]>> = arcs
+        .into_iter()
+        .filter_map(|(e, on)| {
+            let held = on
+                .into_iter()
+                .filter(|(p, rim)| !rim && ff.touching.contains(p));
+            let pairs: Vec<_> = held.map(|(p, _)| p).collect();
             (!pairs.is_empty()).then_some((e, pairs))
         })
         .collect();
@@ -1040,7 +1253,7 @@ pub(crate) fn sole_links(
             kept.insert(f, usize::from(pinch.solid(behind)));
         }
     }
-    let at: BTreeMap<scx_brep::EdgeId, Vec<FaceId>> = fins
+    let at: BTreeMap<EdgeId, Vec<FaceId>> = fins
         .into_iter()
         .map(|(e, on)| {
             let mine = on
@@ -1055,7 +1268,7 @@ pub(crate) fn sole_links(
     // material sectors about it (below), as a touch's line's are (PF3407, crevice-review-2
     // FIX 1: a pin hanging below a block, touching two pins that stand in it, keeps both
     // lines in every order).
-    let own_lines: BTreeSet<scx_brep::EdgeId> = at
+    let own_lines: BTreeSet<EdgeId> = at
         .keys()
         .copied()
         .filter(|e| !lines.contains_key(e) && own_line(ops, &cls.owner, m, *e))
@@ -1088,7 +1301,7 @@ pub(crate) fn sole_links(
     };
     let named = parted(&mut parts);
     if named.is_empty() {
-        return Ok((named, None));
+        return Ok((rims, None));
     }
     // The parts so far are pieces joined across edges: shells, not material. Two closed
     // voids inside one solid that meet along a line (a rod touching a cavity's face along
@@ -1137,7 +1350,8 @@ pub(crate) fn sole_links(
             }
         }
     }
-    Ok((parted(&mut parts), owed))
+    rims.extend(parted(&mut parts));
+    Ok((rims, owed))
 }
 
 /// Whether the draft edge `e` is one operand's own line between two of its solid regions:
@@ -1148,7 +1362,7 @@ fn own_line(
     ops: Operands<'_>,
     owner: &BTreeMap<FaceId, Owner>,
     m: &crate::imprint::Imprint,
-    e: scx_brep::EdgeId,
+    e: EdgeId,
 ) -> bool {
     let Some(edge) = m.draft.edge(e) else {
         return false;
@@ -1237,7 +1451,7 @@ pub(crate) fn opened_piece(
             if flat_side(pa.surface(), pb.surface()) != Some(side) {
                 return false;
             }
-            let edges: Vec<scx_brep::EdgeId> = ff
+            let edges: Vec<EdgeId> = ff
                 .sections
                 .iter()
                 .zip(&m.sections)

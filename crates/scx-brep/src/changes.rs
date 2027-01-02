@@ -31,14 +31,13 @@
 //! `#[non_exhaustive]`.
 
 use core::cmp::Ordering;
-use core::convert::Infallible;
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_num::error::ErrorKind;
 
-use crate::content::{Pay, in_blocks};
+use crate::content::{BLOCK, Pay, in_blocks};
 use crate::id::{EdgeId, Entity, FaceId, IdMap, VertexId};
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, UseGeom, VertexRecord};
 use crate::table::{Id, Table};
@@ -381,6 +380,14 @@ impl<I: Tracked> EntityChanges<I> {
         let made = created.filter_map(move |(c, os)| os.contains(origin).then_some(*c));
         let merged = self.merged.iter();
         made.chain(merged.filter_map(move |m| m.taken.contains(&origin).then_some(m.survivor)))
+    }
+
+    /// What a search through the new, the merged and the coincident entities goes through.
+    pub(crate) fn searched(&self) -> usize {
+        let new = self.created.iter().map(|(_, o)| 1 + o.as_slice().len());
+        let merged = self.merged.iter();
+        let merged = merged.map(|m| 1 + m.taken.len() + m.absorbed.len());
+        new.chain(merged).sum::<usize>() + self.coincident.len()
     }
 
     /// [`EntityChanges::kept`] for many entities: the records read once, where `kept` searches them
@@ -878,12 +885,10 @@ impl<I: Id + Ord, S> Snaps<I, S> {
             self.list.push((id, was()));
         }
     }
-
-    /// Into id order.
-    fn sort(&mut self) {
-        self.list.sort_unstable_by_key(|(id, _)| *id);
-    }
 }
+
+/// The entities gone through between two looks at a stop, where each is but a few words.
+const HEARD: usize = 64;
 
 /// What a draft records as it edits, for [`Changes`].
 #[derive(Debug, Clone)]
@@ -936,11 +941,6 @@ impl Log {
     }
 
     /// The records, as they were, of the faces the draft started with that it wrote.
-    pub(crate) fn written_faces(&self) -> Vec<(FaceId, Arc<FaceRecord>)> {
-        self.faces.list.clone()
-    }
-
-    /// [`Log::written_faces`], borrowed.
     pub(crate) fn faces_were(&self) -> &[(FaceId, Arc<FaceRecord>)] {
         &self.faces.list
     }
@@ -1057,81 +1057,114 @@ impl Log {
         self.coincident.push((operand, entity, onto));
     }
 
-    /// The changes from the draft's start to `t`.
-    pub(crate) fn changes(mut self, t: &Tables) -> Changes {
-        self.faces.sort();
-        self.edges.sort();
-        self.vertices.sort();
-        let vertices = self.lineage(&t.vertices, self.start.vertices, |v| PieceKey {
-            bound: Vec::new(),
-            at: t
-                .vertices
-                .get(v)
-                .map_or_default(|r| vec![r.point.x, r.point.y, r.point.z]),
-            sides: Vec::new(),
-        });
-        let vertices = with_touches(vertices, &self.vertices, &t.vertices, vertex_touch);
-        // A face's lineage as declared: the faces' own lineage is found after the edges'.
-        let face = |f: FaceId| {
-            if f.index() < self.start.faces {
-                vec![Origin::Face(f)]
-            } else {
-                self.origins
-                    .get(&f.into())
-                    .cloned()
-                    .unwrap_or_else(|| vec![Origin::Free])
-            }
+    /// The records kept and the entities named, without going through them.
+    pub(crate) fn records(&self) -> usize {
+        self.faces.list.len()
+            + self.edges.list.len()
+            + self.vertices.list.len()
+            + self.removed.len()
+            + self.heirs.len()
+            + self.coincident.len()
+            + self.origins.len()
+            + self.held.len()
+    }
+
+    /// What one pass over the history goes through: the records kept, and the entities and origins named.
+    pub(crate) fn entries(&self) -> usize {
+        let named = |m: &BTreeMap<Entity, Vec<Origin>>| m.values().map(Vec::len).sum::<usize>();
+        self.records() + named(&self.origins) + named(&self.held)
+    }
+
+    /// The edges the draft started with that it wrote, as they were.
+    pub(crate) fn edges_were(&self) -> &[(EdgeId, EdgeGeom)] {
+        &self.edges.list
+    }
+
+    /// How many merges took an entity in.
+    pub(crate) fn merges(&self) -> usize {
+        self.heirs.len()
+    }
+
+    /// The changes from the draft's start to `t`. `pay` is told of the entries read on top of a few
+    /// passes over the tables and [`Log::entries`]: the steps from merge to merge, and what the order
+    /// of the pieces is read from; and of none, to hear a stop, in the course of those passes.
+    ///
+    /// # Errors
+    ///
+    /// Of `pay` alone.
+    pub(crate) fn changes<E>(&self, t: &Tables, pay: &mut Pay<'_, E>) -> Result<Changes, E> {
+        let vertex = |v: VertexId, _: &mut Pay<'_, E>| {
+            Ok(PieceKey {
+                bound: Vec::new(),
+                at: t
+                    .vertices
+                    .get(v)
+                    .map_or_default(|r| vec![r.point.x, r.point.y, r.point.z]),
+                sides: Vec::new(),
+            })
         };
-        let edges = self.lineage(&t.edges, self.start.edges, |e| {
-            let face = |f: FaceId, _: &mut Pay<'_, Infallible>| Ok(face(f));
-            then::unpaid(edge_key(
-                t,
-                self.start.vertices,
-                &vertices,
-                &face,
-                e,
-                &mut then::free,
-            ))
-        });
-        let edges = with_touches(edges, &self.edges, &t.edges, edge_touch);
-        let faces = self.lineage(&t.faces, self.start.faces, |f| {
-            then::unpaid(face_key(t, self.start.edges, &edges, f, &mut then::free))
-        });
-        let faces = with_touches(faces, &self.faces, &t.faces, face_touch);
-        Changes {
+        let vertices = self.lineage(&t.vertices, self.start.vertices, vertex, pay)?;
+        let vertices = with_touches(vertices, &self.vertices, &t.vertices, vertex_touch, pay)?;
+        // A face's lineage as declared: the faces' own lineage is found after the edges'.
+        let face = |f: FaceId, pay: &mut Pay<'_, E>| {
+            if f.index() < self.start.faces {
+                return Ok(vec![Origin::Face(f)]);
+            }
+            let Some(from) = self.origins.get(&f.into()) else {
+                return Ok(vec![Origin::Free]);
+            };
+            in_blocks(from.len(), pay)?;
+            Ok(from.clone())
+        };
+        let edge = |e: EdgeId, pay: &mut Pay<'_, E>| {
+            edge_key(t, self.start.vertices, &vertices, &face, e, pay)
+        };
+        let edges = self.lineage(&t.edges, self.start.edges, edge, pay)?;
+        let edges = with_touches(edges, &self.edges, &t.edges, edge_touch, pay)?;
+        let key = |f: FaceId, pay: &mut Pay<'_, E>| face_key(t, self.start.edges, &edges, f, pay);
+        let faces = self.lineage(&t.faces, self.start.faces, key, pay)?;
+        let faces = with_touches(faces, &self.faces, &t.faces, face_touch, pay)?;
+        Ok(Changes {
             faces,
             edges,
             vertices,
-        }
+        })
     }
 
     /// Everything but the touches, for one kind.
-    fn lineage<I: Tracked + Id, R>(
+    fn lineage<I: Tracked + Id, R, E>(
         &self,
         table: &Table<I, R>,
         start: usize,
-        key: impl Fn(I) -> PieceKey,
-    ) -> EntityChanges<I> {
+        key: impl Fn(I, &mut Pay<'_, E>) -> Result<PieceKey, E>,
+        pay: &mut Pay<'_, E>,
+    ) -> Result<EntityChanges<I>, E> {
         let live = |id: I| table.get(id).is_some();
         let before = |id: I| id.slot() < start;
-        let mut origins: BTreeMap<I, Vec<Origin>> = self
-            .origins
-            .iter()
-            .filter_map(|(&e, o)| Some((I::of(e)?, o.clone())))
-            .collect();
-        let heir = |mut id: I| {
+        let mut origins: BTreeMap<I, Vec<Origin>> = BTreeMap::new();
+        for (n, (&e, o)) in self.origins.iter().enumerate() {
+            if n % HEARD == 0 {
+                pay(0)?;
+            }
+            if let Some(id) = I::of(e) {
+                origins.insert(id, o.clone());
+            }
+        }
+        let heir = |mut id: I, pay: &mut Pay<'_, E>| {
             while let Some(next) = self.heirs.get(&id.into()).and_then(|&e| I::of(e)) {
+                pay(1)?;
                 id = next;
             }
-            id
+            Ok(id)
         };
         let mut removed: Vec<I> = self.removed.iter().filter_map(|&e| I::of(e)).collect();
         let mut merged: BTreeMap<I, Vec<I>> = BTreeMap::new();
         for &a in self.heirs.keys() {
+            pay(0)?;
             let Some(a) = I::of(a).filter(|&a| before(a)) else {
                 continue;
             };
-            let t = heir(a);
+            let t = heir(a, pay)?;
             if !live(t) {
                 removed.push(a);
             } else if before(t) {
@@ -1143,37 +1176,50 @@ impl Log {
             }
         }
         removed.sort_unstable();
-        let created: Vec<(I, Origins)> = (start..table.slots())
-            .filter_map(|slot| {
-                let id = I::from_slot(u32::try_from(slot).ok()?);
-                live(id).then(|| {
-                    let o = if origins.is_empty() {
-                        Origins::FREE
-                    } else {
-                        origins.remove(&id).map_or(Origins::FREE, Origins::normal)
-                    };
-                    (id, o)
-                })
-            })
-            .collect();
+        let mut created: Vec<(I, Origins)> =
+            Vec::with_capacity(table.slots().saturating_sub(start));
+        for slot in start..table.slots() {
+            if slot % HEARD == 0 {
+                pay(0)?;
+            }
+            let Some((id, _)) = table.at(slot) else {
+                continue;
+            };
+            let o = if origins.is_empty() {
+                Origins::FREE
+            } else {
+                origins.remove(&id).map_or(Origins::FREE, Origins::normal)
+            };
+            created.push((id, o));
+        }
+        // Each list in order, so that whether it holds an entity is found without going through it.
+        for absorbed in merged.values_mut() {
+            pay(0)?;
+            absorbed.sort_unstable();
+        }
         // What new entities merged into a kept survivor came from: its holdings less the
         // old entities it absorbed, which `absorbed` lists.
         let mut taken: BTreeMap<I, Vec<Origin>> = BTreeMap::new();
         for (&s, held) in &self.held {
+            pay(0)?;
             let Some(s) = I::of(s).filter(|&s| live(s) && !self.heirs.contains_key(&s.into()))
             else {
                 continue;
             };
-            let absorbed = merged.get(&s);
-            let mut new: Vec<Origin> = held
-                .iter()
-                .filter(|&&o| {
-                    o != Origin::Free
-                        && o != s.origin()
-                        && !absorbed.is_some_and(|a| a.iter().any(|a| a.origin() == o))
-                })
-                .copied()
-                .collect();
+            let absorbed = merged.get(&s).map_or(&[][..], Vec::as_slice);
+            let mut new: Vec<Origin> = Vec::new();
+            // Each origin is looked for among the absorbed ones, and a stop heard between blocks.
+            for some in held.chunks(BLOCK) {
+                pay(some.len())?;
+                new.extend(some.iter().copied().filter(|&o| {
+                    let old = || {
+                        o.part_of()
+                            .and_then(I::of)
+                            .is_some_and(|o| absorbed.binary_search(&o).is_ok())
+                    };
+                    o != Origin::Free && o != s.origin() && !old()
+                }));
+            }
             new.sort_unstable();
             new.dedup();
             if !new.is_empty() {
@@ -1183,27 +1229,27 @@ impl Log {
         }
         let merged: Vec<Merge<I>> = merged
             .into_iter()
-            .map(|(survivor, mut absorbed)| {
-                absorbed.sort_unstable();
-                Merge {
-                    survivor,
-                    absorbed,
-                    taken: taken.remove(&survivor).unwrap_or_default(),
-                }
+            .map(|(survivor, absorbed)| Merge {
+                survivor,
+                absorbed,
+                taken: taken.remove(&survivor).unwrap_or_default(),
             })
             .collect();
-        let mut coincident: Vec<Coincidence<I>> = self
-            .coincident
-            .iter()
-            .filter_map(|&(operand, entity, onto)| {
-                let onto = heir(I::of(onto)?);
-                live(onto).then_some(Coincidence {
+        let mut coincident: Vec<Coincidence<I>> = Vec::new();
+        for &(operand, entity, onto) in &self.coincident {
+            pay(0)?;
+            let (Some(entity), Some(onto)) = (I::of(entity), I::of(onto)) else {
+                continue;
+            };
+            let onto = heir(onto, pay)?;
+            if live(onto) {
+                coincident.push(Coincidence {
                     operand,
-                    entity: I::of(entity)?,
+                    entity,
                     onto,
-                })
-            })
-            .collect();
+                });
+            }
+        }
         coincident.sort_unstable();
         coincident.dedup();
         // The pieces of each entity cut: created entities naming it as a part, and kept
@@ -1213,54 +1259,66 @@ impl Log {
             .iter()
             .map(|(id, o)| (*id, o.as_slice()))
             .chain(merged.iter().map(|m| (m.survivor, m.taken.as_slice())));
-        for (id, o) in named {
-            for f in o.iter().filter_map(|o| I::of(o.part_of()?)) {
-                if f != id {
+        for (n, (id, o)) in named.enumerate() {
+            if n % HEARD == 0 {
+                pay(0)?;
+            }
+            for (n, o) in o.iter().enumerate() {
+                if n % HEARD == HEARD - 1 {
+                    pay(0)?;
+                }
+                if let Some(f) = o.part_of().and_then(I::of).filter(|&f| f != id) {
                     pieces.entry(f).or_default().push(id);
                 }
             }
         }
-        let split = pieces
-            .into_iter()
-            .filter_map(|(from, mut pieces)| {
-                if live(from) {
-                    pieces.push(from);
-                }
-                (pieces.len() > 1).then(|| {
-                    let mut keyed: Vec<(PieceKey, I)> =
-                        pieces.into_iter().map(|p| (key(p), p)).collect();
-                    keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-                    Split {
-                        from,
-                        pieces: keyed.into_iter().map(|(_, p)| p).collect(),
-                    }
-                })
-            })
-            .collect();
-        EntityChanges {
+        let mut split: Vec<Split<I>> = Vec::new();
+        for (from, mut pieces) in pieces {
+            if live(from) {
+                pieces.push(from);
+            }
+            if pieces.len() < 2 {
+                continue;
+            }
+            let mut keyed: Vec<(PieceKey, I)> = Vec::with_capacity(pieces.len());
+            for p in pieces {
+                keyed.push((key(p, pay)?, p));
+            }
+            keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+            split.push(Split {
+                from,
+                pieces: keyed.into_iter().map(|(_, p)| p).collect(),
+            });
+        }
+        Ok(EntityChanges {
             replaced: Vec::new(),
             created,
             merged,
             coincident,
             removed,
             split,
-        }
+        })
     }
 }
 
 /// `changes` with the touches of the kept entities written, from their records as they were.
-fn with_touches<I: Tracked + Id, R, S>(
+fn with_touches<I: Tracked + Id, R, S, E>(
     mut changes: EntityChanges<I>,
     before: &Snaps<I, S>,
     table: &Table<I, R>,
     touch: impl Fn(&S, &R) -> Option<Touch>,
-) -> EntityChanges<I> {
-    changes.replaced = before
-        .list
-        .iter()
-        .filter_map(|(id, was)| Some((*id, touch(was, table.get(*id)?)?)))
-        .collect();
-    changes
+    pay: &mut Pay<'_, E>,
+) -> Result<EntityChanges<I>, E> {
+    changes.replaced = Vec::new();
+    for (id, was) in &before.list {
+        pay(0)?;
+        if let Some(how) = table.get(*id).and_then(|now| touch(was, now)) {
+            changes.replaced.push((*id, how));
+        }
+    }
+    // In id order: each entity was kept once, in the order first written.
+    changes.replaced.sort_unstable_by_key(|&(id, _)| id);
+    Ok(changes)
 }
 
 fn face_touch(was: &Arc<FaceRecord>, now: &Arc<FaceRecord>) -> Option<Touch> {

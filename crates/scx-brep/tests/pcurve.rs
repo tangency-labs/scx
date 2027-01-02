@@ -42,9 +42,9 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, section_by_plane};
 use scx_surface::{
-    Aim, Closed, Cone, Cylinder, Definition, Extrusion, GapRoute, Offset, PcurveError, Plane,
-    Procedural, Sphere, Surface, Torus, curve_surface_gap, pcurve_gap_route, pcurve_of,
-    pcurve_standing, standing_rounding,
+    Aim, Closed, Cone, Cylinder, Definition, Extrusion, GapError, GapRoute, Offset, PcurveError,
+    Plane, Procedural, Short, Sphere, Surface, Torus, curve_surface_gap, pcurve_gap_route,
+    pcurve_of, pcurve_standing, standing_rounding,
 };
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::topology::{dog_leg, jumps, passes_pole};
@@ -2769,10 +2769,10 @@ fn a_given_exact_form_keeps_its_certified_record() {
 
 /// A circle off a cone square to its axis (coaxial, radius `1 + d` at the reference height of
 /// a 45 degree cone of radius 1) is off the surface (`NotOnSurface`, its normal distance
-/// `d cos 45`): the fitting writer takes PF46's route, the projection's exact form or else a
-/// fit, never the cone's parallel at that height, whose gap is the radial `d`, `1 / cos 45`
-/// more than the normal distance (near-review-1's repro of PF2899's first build, where the
-/// parallel came in after the chart's projection read `Inexact`). The near circle is picked
+/// `d cos 45`): the fitting writer takes PF46's route, the projection's exact form, which is the
+/// parallel at the circle's feet, never the cone's parallel at the circle's own height, whose gap
+/// is the radial `d`, `1 / cos 45` times the normal distance (near-review-1's repro of PF2899's
+/// first build, where the parallel came in after the chart's projection read `Inexact`). The near circle is picked
 /// only for a circle with no closed form on the surface, from that cause up front.
 #[test]
 fn a_circle_off_a_cone_is_not_taken_for_its_parallel() {
@@ -2819,12 +2819,13 @@ fn a_circle_off_a_cone_is_not_taken_for_its_parallel() {
             .iter()
             .find(|f| f.edge == e)
             .unwrap_or_else(|| panic!("{d}: {fitted:?}"));
-        // Fitted (the parallel is an exact form, no fits: the first build took it at the
-        // radial gap, 9.05e-6 at d 9e-6), no closer than the normal distance, within the sum.
-        assert!(f.fits > 0, "{d}: {f:?}");
+        // The parallel at the circle's feet, in closed form (PF13126): off by the normal distance, to
+        // the width its gap is read to, a 64th of the zone. At the circle's own height (the first
+        // build) it was the radial gap, 9.05e-6 at d 9e-6; a fit was up to half a zone past it.
+        assert_eq!(f.fits, 0, "{d}: {f:?}");
         let normal = d * core::f64::consts::FRAC_1_SQRT_2;
         assert!(f.bound >= normal * (1.0 - 1e-6), "{d}: {f:?}");
-        assert!(f.bound <= 2e-5, "{d}: {f:?}");
+        assert!(f.bound <= normal + 1e-5 / 64.0, "{d}: {f:?}");
     }
 }
 
@@ -5057,6 +5058,173 @@ fn a_kept_loop_records_the_step_at_a_net_s_cut() {
                     assert!(far > 2.9e-6, "{far:e}");
                 }
             }
+        }
+    }
+}
+
+/// [`cap`] with the seam of its ball's face `off` round from where its rim starts, as a stitch
+/// leaves it that took the rim of the face beside. The face spans more than a turn, so the writer
+/// straightens the seam's two uses and turns the uses beside them, the pole's too. With the face,
+/// its rim, its seam, the pole's edge and the pole's vertex.
+fn seam_off_its_rim(off: f64) -> (Draft, FaceId, [EdgeId; 3], VertexId) {
+    let mut d = cap(Frame::WORLD, 1.0, 0.3);
+    let face = d.faces().next().unwrap();
+    let f = face.id();
+    let edges: Vec<EdgeId> = face.uses().map(|u| u.edge().unwrap().id()).collect();
+    let pole = d.edge(edges[2]).unwrap().start().unwrap().id();
+    let seam = d.edge(edges[1]).unwrap();
+    let Some(EdgeShape::Curve { interval, .. }) = seam.shape() else {
+        panic!("the seam has a curve")
+    };
+    let (sin, cos) = (fmath::sin(off), fmath::cos(off));
+    let (x, z) = (Vec3::new(cos, sin, 0.0), Vec3::new(sin, -cos, 0.0));
+    let at = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+    let meridian = Curve::Circle(Circle::new(at, mm(1.0), FWD).unwrap());
+    let interval = *interval;
+    d.attach_curve(edges[1], meridian, interval).unwrap();
+    (d, f, [edges[0], edges[1], edges[2]], pole)
+}
+
+/// A seam that ends `h` short of the pole leaves the pole's use on a circle of radius `h` about it,
+/// and its collapsed edge's vertex may lie anywhere beside that end. The use is turned only where the
+/// whole circle is proved within what the check allows, 1e-5 each for the use, the edge and the
+/// vertex: its far side is up to `2 h` from the vertex. Past that the write is refused, and changes
+/// nothing (#4631).
+#[test]
+fn a_pole_use_that_runs_round_a_circle_is_turned_only_within_its_vertexs_reach() {
+    let uses = |d: &Draft, f: FaceId| -> Vec<(EdgeId, UseGeom)> {
+        let face = d.face(f).unwrap();
+        let uses = face.record().loops.iter().flat_map(|l| &l.uses);
+        uses.map(|u| (u.edge, u.geom.clone())).collect()
+    };
+    // The fixture, its vertex `round` from the seam's end about the axis.
+    let short_of = |off: f64, h: f64, round: f64| {
+        let (mut d, f, edges, north) = seam_off_its_rim(off);
+        let Some(EdgeShape::Curve { curve, interval }) = d.edge(edges[1]).unwrap().shape() else {
+            panic!("the seam has a curve")
+        };
+        let (curve, to) = (curve.clone(), span(interval.min(), interval.max() - h));
+        d.attach_curve(edges[1], curve, to).unwrap();
+        let (r, z) = (fmath::sin(h), fmath::cos(h));
+        let at = off + round;
+        let p = Point3::new(r * fmath::cos(at), r * fmath::sin(at), z);
+        d.vertex_mut(north).unwrap().point = p;
+        (d, f, edges[2], p)
+    };
+    let (eighth, stop) = (core::f64::consts::FRAC_PI_8, Stop::new());
+    for off in [3e-6, -3e-6] {
+        for round in [eighth, -eighth, 0.0] {
+            for (h, held) in [(1.49e-5, true), (1.51e-5, false), (1.54e-5, false)] {
+                let (mut d, f, pole, p) = short_of(off, h, round);
+                let given = uses(&d, f);
+                let write = |d: &mut Draft, limit: u64, stop: &Stop| {
+                    let mut work = Budget::new(limit);
+                    let out = d.write_pcurves_projecting(f, &doc(), mm(1e-5), &mut work, stop);
+                    (out.map(|o| o.len()), work.used())
+                };
+                let what = format!("seam {off}, {h} short, vertex {round} round");
+                let (out, work) = write(&mut d, u64::MAX, &stop);
+                if !held {
+                    assert_eq!(out, Err(PcurveWriteError::Pending { edge: pole }), "{what}");
+                    assert_eq!(
+                        uses(&d, f),
+                        given,
+                        "{what}: a refused write changes nothing"
+                    );
+                    continue;
+                }
+                out.unwrap_or_else(|e| panic!("{what}: {e}"));
+                let face = d.face(f).unwrap();
+                let turned = face.uses().nth(2).unwrap();
+                let UseGeom::Pcurve { curve, interval } = turned.geom() else {
+                    panic!("{what}: a point")
+                };
+                let far = (0..=1000)
+                    .map(|k| interval.min() + interval.length() * f64::from(k) / 1000.0)
+                    .map(|t| face.surface().point(curve.point(t)).distance(p))
+                    .fold(0.0, f64::max);
+                assert!((1.99 * h..3e-5).contains(&far), "{what}: {far}");
+                // A grant the proof of the circle takes more than, and a stop, end as themselves.
+                assert!(work > 10, "{what}: {work}");
+                let (mut d, f2, ..) = short_of(off, h, round);
+                assert_eq!(f2, f);
+                let cut = write(&mut d, 10, &stop).0.unwrap_err();
+                assert!(
+                    matches!(cut, PcurveWriteError::Gap { edge, cause: GapError::Undecided {
+                        why: Short::Exhausted(_), .. } } if edge == pole),
+                    "{what}: {cut:?}"
+                );
+                let set = Stop::new();
+                set.set();
+                let cut = write(&mut d, u64::MAX, &set).0.unwrap_err();
+                assert!(
+                    matches!(cut, PcurveWriteError::Gap { edge, cause: GapError::Undecided {
+                        why: Short::Stopped, .. } } if edge == pole),
+                    "{what}: {cut:?}"
+                );
+                assert_eq!(uses(&d, f), given, "{what}: neither changes anything");
+            }
+        }
+    }
+}
+
+/// The writer that puts a seam on one pair of lines turns the pole's edge beside it along, and
+/// that edge has no curve to be measured against (#4631). Only the pole's own edge is let
+/// through: one that has a length and no curve stops the write and changes nothing, whether its
+/// curve is still to come or it is called collapsed between two vertices.
+#[test]
+fn an_edge_with_a_length_and_no_curve_beside_a_seam_stops_the_writer() {
+    let (stop, within) = (Stop::new(), mm(1e-5));
+    let written = |d: &mut Draft, f: FaceId| {
+        d.write_pcurves_projecting(f, &doc(), within, &mut Budget::unlimited(), &stop)
+    };
+    let uses = |d: &Draft, f: FaceId| -> Vec<(EdgeId, UseGeom)> {
+        let face = d.face(f).unwrap();
+        let uses = face.record().loops.iter().flat_map(|l| &l.uses);
+        uses.map(|u| (u.edge, u.geom.clone())).collect()
+    };
+    for off in [3e-6, -3e-6, 6e-6] {
+        // The pole's own edge: the seam and the pole's use are moved, and the body is whole.
+        let (mut d, f, [rim, seam, pole], _) = seam_off_its_rim(off);
+        let given = uses(&d, f);
+        let out = written(&mut d, f).unwrap();
+        assert!(out.iter().all(|p| [rim, seam].contains(&p.edge)));
+        let now = uses(&d, f);
+        assert_eq!(now[2].0, pole);
+        for k in [1, 2, 3] {
+            assert_ne!(now[k].1, given[k].1, "use {k} is turned");
+        }
+        d.finish(&doc()).unwrap_or_else(|e| panic!("{}", e.cause));
+
+        // In its place an edge to a vertex beside the pole, its curve not there yet, or never.
+        for (to_come, beside) in [
+            (true, 1.0),
+            (true, 1e-3),
+            (true, 2e-5),
+            (false, 1.0),
+            (false, 1e-3),
+            (false, 2e-5),
+        ] {
+            let (mut d, f, [_, _, pole], north) = seam_off_its_rim(off);
+            let w = vertex(&mut d, Point3::new(beside, 0.0, 1.0));
+            let long = if to_come {
+                d.add_edge_pending([north, w]).unwrap()
+            } else {
+                d.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [north, w]))
+                    .unwrap()
+            };
+            d.edit_face(f, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if u.edge == pole {
+                        u.edge = long;
+                    }
+                }
+            })
+            .unwrap();
+            let given = uses(&d, f);
+            let refused = written(&mut d, f).unwrap_err();
+            assert_eq!(refused, PcurveWriteError::Pending { edge: long });
+            assert_eq!(uses(&d, f), given, "a refused write changes nothing");
         }
     }
 }

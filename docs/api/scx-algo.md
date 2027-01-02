@@ -642,7 +642,7 @@
 | `Bounds::lo` | `fn lo(&self, axis: Self::Axis) -> f64` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The lower bound on `axis`. |
 | `Bounds::hi` | `fn hi(&self, axis: Self::Axis) -> f64` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The upper bound on `axis`. |
 | `Bounds::union` | `fn union(&self, other: &Self) -> Self` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The smallest box holding both. |
-| `Bounds::are_disjoint` | `fn are_disjoint(&self, other: &Self, tol: f64) -> bool` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | Separated by more than `tol` on some axis (the extents' `are_disjoint`). |
+| `Bounds::are_disjoint` | `fn are_disjoint(&self, other: &Self, tol: f64) -> bool` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | Separated by more than `tol` on some axis, as `Extent2d::are_disjoint` and `Extent3d::are_disjoint` read it. `Extent1d::are_disjoint` itself takes `tol` with the other sign. |
 | `scx_algo::error::EvalError` | `trait EvalError: fmt::Debug + fmt::Display` | [error.rs](../../crates/scx-algo/src/error.rs) | What a solver needs to know about an evaluator's error. |
 | `EvalError::ends_solve` | `fn ends_solve(&self) -> bool` | [error.rs](../../crates/scx-algo/src/error.rs) | The solve stops here, even where it would otherwise retry or skip the sample (solidcore: unported, cancelled, out of fuel). |
 | `EvalError::passes_through` | `fn passes_through(&self) -> bool` | [error.rs](../../crates/scx-algo/src/error.rs) | Returned unchanged where the solver would report a failed call with this as its cause: everything `EvalError::ends_solve` holds for, and an evaluation that needs a prepared body (solidcore `SolidError::geom_call`). |

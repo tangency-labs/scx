@@ -11,6 +11,7 @@
 mod at;
 mod cubic;
 mod quadratic;
+pub(crate) mod way;
 
 pub(crate) use cubic::Cubic;
 pub(crate) use quadratic::Quadratic;
@@ -77,6 +78,16 @@ impl Stretch {
         }
     }
 
+    /// Whether a wall has to be fitted along it: it is neither straight nor an arc within `zone`.
+    pub(crate) fn is_free(&self, zone: f64) -> bool {
+        let CurvePiece { curve, range } = &self.piece;
+        match curve {
+            Curve::Line(_) | Curve::Circle(_) => false,
+            Curve::Nurbs(n) if n.degree() == 1 => false,
+            _ => curve.as_arc(*range, zone).is_none(),
+        }
+    }
+
     /// The open cubic that it is, which a wall is fitted along.
     pub(crate) fn cubic(&self) -> Option<Cubic> {
         Cubic::of(&self.piece)
@@ -120,8 +131,8 @@ impl Stretch {
     /// where that is not known.
     ///
     /// On a circle the disc turns about the centre, so its rim goes farther than the curve.
-    /// On a parabola the turn is counted too, and the curve past its ends, which may run faster
-    /// there. Other splines have to stand for circular arcs to be swept along.
+    /// On a parabola or a spline the turn is counted too, and the curve past its ends, which may run
+    /// faster there.
     fn reaches(&self, part: f64, last: bool, [radius, zone]: [f64; 2]) -> Option<f64> {
         let CurvePiece { curve, range: r } = &self.piece;
         let of = r.length() * part;
@@ -132,6 +143,12 @@ impl Stretch {
             }
             if let Some(cubic) = self.cubic() {
                 return cubic.reach(part, radius);
+            }
+            if let Curve::Nurbs(n) = curve
+                && n.degree() != 1
+            {
+                let at = if last { r.max() } else { r.min() };
+                return way::reach(n, at, of, radius);
             }
             if let Some(pace) = pace(&self.piece, radius) {
                 return Some(of * pace);
@@ -463,7 +480,8 @@ impl Directrix<'_> {
             let Some(rate) = rate else { return whole };
             whole.within(rounded(r)).over(rate)
         };
-        // A rational spline runs at a pace of its own, but for one whose weights are all the same.
+        // One that is made a line or a polyline runs at another pace than that, but for one whose weights
+        // are all the same.
         let weighted = |w: &[f64]| {
             w.windows(2)
                 .any(|w| matches!(w, [a, b] if a.total_cmp(b).is_ne()))
@@ -514,12 +532,14 @@ impl Directrix<'_> {
                     curve: piece.curve.clone(),
                     range,
                 };
+                // One that is still a spline of its own runs as that does.
+                let own = matches!(&piece.curve, Curve::Nurbs(n) if n.degree() != 1);
                 let mut s = Stretch {
                     entity: id,
                     piece,
                     rounded: written.rounded,
                     over: [from, end],
-                    even,
+                    even: even || own,
                     strays: [0.0; 2],
                     stated: false,
                 };
@@ -835,9 +855,7 @@ fn cut(
     // uncertainty in the interior cuts as well as a snap to a curve end.
     let by = off.into_iter().zip(is_ends).filter(|(_, end)| *end);
     let mut most = by.map(|(by, _)| by).fold(0.0, f64::max);
-    if let [s] = out.as_slice()
-        && (s.quadratic(zone).is_some() || s.cubic().is_some())
-    {
+    if out.iter().any(|s| s.is_free(zone)) {
         most = most.max(off[0]).max(off[1]);
     }
     Ok((out, most))

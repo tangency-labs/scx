@@ -51,6 +51,7 @@ use scx_num::trig::Trig;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
 use scx_nurbs::{Approach, NurbsCurve, less_point};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -4832,7 +4833,6 @@ fn band_left(ring: &Ring, [(near, from), (away, to)]: [(Point3, Point3); 2], mid
     );
     let angle = |p: Point3| fmath::atan2((p - o).dot(y), (p - o).dot(x));
     let turn = |d: f64| d.rem_euclid(TAU);
-    let wrap = |d: f64| (d + core::f64::consts::PI).rem_euclid(TAU) - core::f64::consts::PI;
     let (a0, a1) = (angle(near), angle(away));
     // the edge's sense about the axis from `near`, and its sweep
     let (sense, sweep) = if turn(angle(mid) - a0) < turn(a1 - a0) {
@@ -4840,8 +4840,8 @@ fn band_left(ring: &Ring, [(near, from), (away, to)]: [(Point3, Point3); 2], mid
     } else {
         (-1.0, turn(a0 - a1))
     };
-    let from = wrap(sense * (angle(from) - a0));
-    let to = sweep + wrap(sense * (angle(to) - a1));
+    let from = wrap_angle(sense * (angle(from) - a0));
+    let to = sweep + wrap_angle(sense * (angle(to) - a1));
     (to - from) * ring.major
 }
 
