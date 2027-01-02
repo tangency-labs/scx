@@ -322,8 +322,9 @@ fn a_search_out_of_budget_names_nothing() {
     let c = case(40.0, false);
     for (asked, blend, limits) in [
         (2.5, ErrorKind::Exhausted, &[4_400, 6_100, 16_000][..]),
-        // refused on 24,733 units, and a build that the search needs then takes more than these
-        (2.4, ErrorKind::Unsupported, &[25_000, 29_000]),
+        // refused on about 85,400 units since a blend pays for the splits at its flat corner (PF14262),
+        // and a search from there builds from about 93,200
+        (2.4, ErrorKind::Unsupported, &[87_000, 91_000]),
         // the fills tried pay by their size: 264,421 units before 2.3 is refused, 307,307 for 2.2. Each
         // build has the whole budget, so with that much the search finds its setbacks
         (2.3, ErrorKind::Exhausted, &[50_000, 80_000]),
