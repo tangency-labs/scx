@@ -613,7 +613,7 @@ fn a_ring_that_goes_over_its_top_is_not_cut_off() {
     let slant = (Vec3::new(0.48, 0.64, 0.6), Vec3::new(0.8, -0.6, 0.0));
     let all = |b: &Brep| on(b, |_| true);
     let ring = |b: &Brep| on(b, |s| matches!(s, Surface::Torus(_)));
-    for past in [-0.5, -0.01, -0.002, -0.001, -1e-5, 0.0] {
+    for past in [-0.5_f64, -0.01, -0.002, -0.001, -1e-5, 0.0] {
         let h = (4.0 - past * past).sqrt();
         // discs of radius 5 - sqrt(4 - z^2) for z from 0 to h
         let under = h * past.abs() / 2.0 + 2.0 * (h / 2.0).asin();
@@ -660,8 +660,8 @@ fn a_ring_that_goes_over_its_top_is_not_cut_off() {
 /// of the rim. It lies past it, as high as the flat, and stays.
 #[test]
 fn a_pin_that_touches_the_pin_stays() {
-    for turn in [0.0, 1.2] {
-        let out = 7.0 + 1e-5;
+    for turn in [0.0, 1.2_f64] {
+        let out = 7.0 + 1e-5_f64;
         let (x, y) = (20.0 + out * f64::cos(turn), 15.0 + out * f64::sin(turn));
         let domed = join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X));
         let b = join(&domed, &rod(&at(x, y, 5.0, UP, X), 2.0, 10.0));
