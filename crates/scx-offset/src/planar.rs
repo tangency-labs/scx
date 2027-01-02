@@ -81,6 +81,7 @@ pub(crate) mod folds;
 mod idle;
 mod shown;
 mod stages;
+pub(crate) mod walled;
 
 use cells::Cells;
 pub(crate) use stages::BETWEEN;

@@ -790,6 +790,7 @@ fn a_shell_short_of_work_or_stopped_says_so() {
 
 /// A slot that leans: where its floor's middle is, its length and width, how far it is turned in degrees, and how
 /// far its way up leans along x and y for 1 along z.
+#[derive(Clone)]
 struct Leaning([f64; 3], [f64; 2], f64, [f64; 2]);
 
 impl Leaning {
@@ -812,6 +813,16 @@ impl Leaning {
 /// made. The hollow is the block moved in by the wall, but for its top, less each slot made larger by it, drawn
 /// here with Booleans.
 fn leaning_shell(slots: &[Leaning]) -> (f64, Result<f64, OffsetError>) {
+    let (hand, [flat, _]) = leaning_shells(WIDE, 1.0, slots);
+    (hand, flat)
+}
+
+/// [`leaning_shell`] of a block of any size with any wall: of its flat faces, and of their spline copies.
+fn leaning_shells(
+    block: [f64; 3],
+    wall: f64,
+    slots: &[Leaning],
+) -> (f64, [Result<f64, OffsetError>; 2]) {
     let cut = |low: f64, size: [f64; 3], by: f64, cx: &mut Cx<'_>| {
         let on = Frame::new(Point3::new(low, low, low), Vec3::Z, Vec3::X).unwrap();
         let block = scx_make::block(&on, size.map(Length::from_mm), cx).unwrap();
@@ -821,17 +832,21 @@ fn leaning_shell(slots: &[Leaning]) -> (f64, Result<f64, OffsetError>) {
         })
     };
     with_cx(|cx| {
-        let body = cut(0.0, WIDE, 0.0, cx);
-        let inside = cut(1.0, [58.0, 48.0, 19.0], 1.0, cx);
+        let [x, y, z] = block;
+        let body = cut(0.0, block, 0.0, cx);
+        let inside = cut(wall, [x - 2.0 * wall, y - 2.0 * wall, z - wall], wall, cx);
         let top = |f: &scx_brep::Face<'_>| {
             scx_local::flat_face(*f, 1e-6)
-                .is_some_and(|(o, n)| n.dot(Vec3::Z) > 1.0 - 1e-9 && (o.z - 20.0).abs() < 1e-6)
+                .is_some_and(|(o, n)| n.dot(Vec3::Z) > 1.0 - 1e-9 && (o.z - z).abs() < 1e-6)
         };
         let open: Vec<FaceId> = body.faces().filter(top).map(scx_brep::Face::id).collect();
-        let made = shell(&body, &open, Length::from_mm(-1.0), Join::Extend, cx).map(|d| {
-            let checked = scx_check::check(&d.body, cx, Scope::Full).unwrap();
-            assert!(checked.is_clean() && checked.class == Class::Solid);
-            vol(&d.body)
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let made = [&body, &twin].map(|b| {
+            shell(b, &open, Length::from_mm(-wall), Join::Extend, cx).map(|d| {
+                let checked = scx_check::check(&d.body, cx, Scope::Full).unwrap();
+                assert!(checked.is_clean() && checked.class == Class::Solid);
+                vol(&d.body)
+            })
         });
         (vol(&body) - vol(&inside), made)
     })
@@ -1095,15 +1110,62 @@ fn a_strip_beside_a_leaning_side_is_refused() {
     }
 }
 
-/// A KNOWN FAULT, pinned as it is. A side that leans by more than 1e-9 rad is none that stands upright
-/// (`planar::upright`), and the strip beside it is not read: this shell comes out 3.825 mm^3 too thin, with a clean
-/// check. By a little less than that the wall is whole.
+/// A hollow that ends on no wall is refused by name: in the first block a pocket beside the slots was filled up to the
+/// plane of a face that only closed a slot off, 48 mm^3 with a wall of 2 and 101 with one of 2.5. With a wall of 1.3 it is made.
+/// In the second a strip of floor that the body shows was missing under a wall of 0.95 where 1 was asked.
 #[test]
-fn a_side_that_leans_just_too_much_still_comes_out_too_thin() {
-    for (lean, want) in [(0.9e-9, 8_429.879_260), (1.1e-9, 8_426.053_941)] {
-        for swap in [false, true] {
-            let v = beside_a_leaning_side(lean, swap).unwrap();
-            assert!((v - want).abs() < 1e-5, "{lean}: {v}, wanted {want}");
+fn a_hollow_that_ends_on_no_wall_is_refused() {
+    let pair = [
+        Leaning([64.0, 30.0, 22.0], [20.0, 5.0], 5.0, [0.2, 0.0]),
+        Leaning([58.0, 35.0, 20.0], [20.0, 6.0], 90.0, [-0.2, 0.0]),
+    ];
+    let strip = [
+        Leaning([38.0, 27.0, 6.5], [25.0, 3.0], 119.0, [-0.02, 0.16]),
+        Leaning([35.5, 22.5, 7.0], [24.5, 5.5], 133.0, [-0.06, 0.12]),
+    ];
+    let long = [120.0, 60.0, 40.0];
+    for (block, wall, mut slots, want) in [
+        (long, 1.3, pair.clone(), Some(29_964.064_588)),
+        (long, 2.0, pair.clone(), None),
+        (long, 2.5, pair, None),
+        (WIDE, 1.0, strip, None),
+    ] {
+        for _ in 0..2 {
+            slots.reverse();
+            let (hand, made) = leaning_shells(block, wall, &slots);
+            for made in made {
+                match (want, made) {
+                    (Some(want), Ok(v)) => {
+                        assert!((hand - want).abs() < 1e-5, "{hand}");
+                        assert!((v - want).abs() < 1e-5, "{wall}: {v}, wanted {want}");
+                    }
+                    (None, Err(OffsetError::Unsupported(why))) => assert!(
+                        matches!(why, OffsetUnsupported::TopologyChanges { .. }),
+                        "{wall}: {why:?}"
+                    ),
+                    (_, made) => panic!("{wall}: {made:?}, by hand {hand}"),
+                }
+            }
         }
+    }
+}
+
+/// A side that leans by more than 1e-9 rad is none that stands upright (`planar::upright`), and the strip beside it is not
+/// read: the shell would be 3.825 mm^3 too thin, and is refused by name. By a little less than that the wall is whole.
+#[test]
+fn a_side_that_leans_just_too_much_is_refused() {
+    for swap in [false, true] {
+        let v = beside_a_leaning_side(0.9e-9, swap).unwrap();
+        assert!((v - 8_429.879_260).abs() < 1e-5, "{v}");
+        let made = beside_a_leaning_side(1.1e-9, swap);
+        assert!(
+            matches!(
+                made,
+                Err(OffsetError::Unsupported(
+                    OffsetUnsupported::TopologyChanges { .. }
+                ))
+            ),
+            "{made:?}"
+        );
     }
 }

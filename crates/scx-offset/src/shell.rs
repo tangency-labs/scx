@@ -137,6 +137,7 @@ use crate::error::{
 use crate::join::{Join, Offset, Passed, gate_new, offset_body_by};
 use crate::landing::{Choose, landed};
 use crate::pinch::Pinched;
+use crate::planar::walled::ends_on_walls;
 use crate::regions::{Route, by_regions};
 use crate::terms::{by_more_terms, by_terms};
 use crate::thin::shell_without_pins;
@@ -326,7 +327,7 @@ pub fn shell(
 /// # Errors
 ///
 /// `f`'s; [`OffsetError::Exhausted`], [`OffsetError::Stopped`]. The work is noted in the scratch then.
-fn on_balance<T>(
+pub(crate) fn on_balance<T>(
     mut done: Done<Shelled>,
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Done<Shelled>, &mut Budget, &Cx<'_>) -> Result<T, OffsetError>,
@@ -500,7 +501,14 @@ fn shelled(
             }
             return Ok(done);
         }
-        made => made.map(|(done, _)| done),
+        // With a covered pick it is another shell that is given, and asked there.
+        made => made.and_then(|(done, _)| {
+            if t < 0.0 && join == Join::Extend {
+                ends_on_walls(body, open, thickness, done, cx)
+            } else {
+                Ok(done)
+            }
+        }),
     }
     .and_then(|done| {
         on_balance(done, cx, |done, budget, cx| {

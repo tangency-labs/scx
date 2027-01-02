@@ -73,6 +73,11 @@ pub(crate) struct Ledge {
 }
 
 impl Ledge {
+    /// The ledge itself.
+    pub(crate) const fn face(&self) -> FaceId {
+        self.face
+    }
+
     /// It and its side, where what can be lacking of the wall behind that is between planes alone, and so is told for all of it.
     pub(crate) fn told(&self) -> Option<[FaceId; 2]> {
         self.piece.as_ref().map(|_| [self.face, self.beside[0]])

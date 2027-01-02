@@ -399,7 +399,9 @@ fn a_shell_refused_for_a_covered_pick_is_paid_for_with_the_one_made_after_it() {
     // the second's.
     // The look for a hole across a round bar takes a unit for each place of a face, 13 in all, and so does the one
     // for bores that meet.
-    assert_eq!(told, [(1.25, 1714, 2320), (2.25, 1319, 1586)]);
+    // The look whether the hollow ends where a wall is asked for takes 120 and 115 in the first and 122 and 117 in the second,
+    // once each: the shell refused for its pick is not asked.
+    assert_eq!(told, [(1.25, 1834, 2435), (2.25, 1441, 1703)]);
 }
 
 /// Shells made by a route taken after the faces' offset was refused: the refused work is paid for with them. A pin that the wall
