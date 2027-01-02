@@ -51,9 +51,11 @@ use crate::stitch::{Build, Index, Seam};
 pub(crate) mod bodies;
 mod nearer;
 mod one_sided;
+mod stretches;
 mod wide;
 
 pub(crate) use one_sided::Apart;
+pub(crate) use stretches::CutEdge;
 use wide::{Meter, Wide, WideCut, choose};
 
 /// Work charged per box candidate.
@@ -1459,6 +1461,11 @@ impl<'a> Build<'a> {
                 });
             }
             self.cut_uses(e.at, &ids, &ts)?;
+            let cut = CutEdge {
+                pieces: ids.clone(),
+                cuts: cs.iter().map(|c| (c.at, c.vertex)).collect(),
+            };
+            self.cut_edges.insert((e.operand(), e.id), cut);
             for (c, id) in cs.iter().zip(&ids) {
                 split.push(Split {
                     edge: *id,

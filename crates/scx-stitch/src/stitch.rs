@@ -16,7 +16,7 @@ use scx_num::vector3d::Point3;
 
 use crate::edges::bodies::Flush;
 use crate::edges::{
-    Apart, Edges, Met, joined_ends, keep_open, match_ends_at_limit, met_seams, set_joined,
+    Apart, CutEdge, Edges, Met, joined_ends, keep_open, match_ends_at_limit, met_seams, set_joined,
 };
 use crate::error::{StitchDefect, StitchError, StitchUnsupported, draft_defect, too_large};
 use crate::orient::Fill;
@@ -646,6 +646,7 @@ fn pass(
                 &mut left,
                 &mut warnings,
                 &mut raised,
+                (zone, budget, cx.stop),
             )?;
         }
     }
@@ -933,6 +934,8 @@ pub(crate) struct Build<'a> {
     pub(crate) edge_at: Vec<BTreeMap<EdgeId, EdgeId>>,
     /// Each draft curve edge's sheet edge, once cut (a piece names the edge it came from).
     pub(crate) edge_name: BTreeMap<EdgeId, (Operand, EdgeId)>,
+    /// The sheet edges that were cut, each with its pieces.
+    pub(crate) cut_edges: BTreeMap<(Operand, EdgeId), CutEdge>,
     /// Each copied face's sheet face; sheet 0's faces keep their ids and are not listed.
     pub(crate) face_name: BTreeMap<FaceId, (Operand, FaceId)>,
     /// Each copied sheet's regions' draft regions; sheet 0's keep their ids and are not listed.
@@ -993,6 +996,7 @@ impl<'a> Build<'a> {
             group_at: vec![None; groups.len()],
             edge_at: vec![BTreeMap::new(); sheets.len()],
             edge_name: BTreeMap::new(),
+            cut_edges: BTreeMap::new(),
             face_name: BTreeMap::new(),
             region_at: BTreeMap::new(),
             given_rims: Vec::new(),

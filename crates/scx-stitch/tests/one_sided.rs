@@ -813,6 +813,204 @@ fn a_rib_that_comes_later_leaves_every_part_of_the_joint_named() {
     }
 }
 
+/// A sheet from the segment `a` to the segment `b`, along which it runs at an uneven speed: a cubic with
+/// its controls at the fractions 0, `u`, 2 `u` and 1 of each.
+fn uneven(a: Rung, b: Rung, u: f64) -> Brep {
+    let net = [0.0, u, 2.0 * u, 1.0]
+        .into_iter()
+        .flat_map(|t| [a, b].map(|r| r[0] + (r[1] - r[0]) * t))
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    let along = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let s = NurbsSurface::new(along, across, Net::new(4, 2, net).unwrap(), None).unwrap();
+    let loops = box_loops(&s.domain()).unwrap();
+    let on = Surface::Nurbs(Arc::new(s.clone()));
+    let all = &mut Budget::unlimited();
+    iso_sheet(&on, &s, loops, true, all, Document::default())
+        .unwrap()
+        .0
+}
+
+/// The uneven band whose joint at rung 0 stays open: its two edges there run against each other, so at
+/// speeds of their own at every place but the middle. Its rungs too.
+fn uneven_band(u: f64, proofs: Proofs) -> (Brep, Vec<Rung>) {
+    let ring = rungs(10, 1.0, |k| if k == 0 { 3.0 } else { 4.0 });
+    let all: Vec<Brep> = ring.windows(2).map(|r| uneven(r[0], r[1], u)).collect();
+    let refs: Vec<&Brep> = all.iter().collect();
+    let s = under(proofs, u64::MAX, &Stop::new(), |cx| stitch(&refs, OPEN, cx)).unwrap();
+    assert!(one(&left_at(&s)).distance(middle(ring[0])) < 1e-9, "{u}");
+    (s.done.body, ring)
+}
+
+/// A joint left open before is named again when a sheet far away comes to it, whatever the speeds of its
+/// edges are: nothing was cut.
+#[test]
+fn a_second_stitch_names_the_same_joint_at_any_speed() {
+    for u in [0.02, 0.1, 0.12, 1.0 / 3.0, 0.45] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (band, ring) = uneven_band(u, proofs);
+            let [a, b] = [ring[2], ring[3]].map(|r| r.map(|p| p + Vec3::X * 100.0));
+            let far = patch(a, b);
+            for order in [[&band, &far], [&far, &band]] {
+                let s = under(proofs, u64::MAX, &Stop::new(), |cx| {
+                    stitch(&order, OPEN, cx)
+                });
+                let place = one(&left_at(&s.unwrap()));
+                assert!(place.distance(middle(ring[0])) < 1e-9, "{u} {proofs:?}");
+            }
+        }
+    }
+}
+
+/// A rib that comes later cuts both edges of such a joint, and each part is named once, with the part
+/// beside it.
+#[test]
+fn a_later_cut_of_edges_at_uneven_speeds_names_every_part() {
+    for (u, proofs) in [
+        (0.02, Proofs::Prove),
+        (0.1, Proofs::Prove),
+        (0.1, Proofs::Sample),
+        (0.45, Proofs::Prove),
+    ] {
+        let (band, ring) = uneven_band(u, proofs);
+        let on = |t: f64| ring[0][0] + (ring[0][1] - ring[0][0]) * t;
+        for (from, to) in [(0.0, 0.5), (0.5, 1.0), (0.1, 0.3), (0.05, 0.9), (0.0, 1.0)] {
+            let foot = [on(from), on(to)];
+            let rib = patch(foot, foot.map(|p| p + Vec3::new(1.0, 2.0, 3.0)));
+            for order in [[&band, &rib], [&rib, &band]] {
+                let what = format!("{u} {proofs:?}: {from} to {to}");
+                let s = under(proofs, u64::MAX, &Stop::new(), |cx| {
+                    stitch(&order, OPEN, cx)
+                })
+                .unwrap();
+                let named = |l: &&Left| matches!(l, Left::OneSided { .. });
+                let named: Vec<Left> = s.report.left.iter().filter(named).cloned().collect();
+                let mut got = places(&s.done.body, &named);
+                got.sort_by(|p, q| p.distance(on(0.0)).total_cmp(&q.distance(on(0.0))));
+                let want: Vec<Point3> = [(0.0, from), (from, to), (to, 1.0)]
+                    .into_iter()
+                    .filter(|(a, b)| a < b)
+                    .map(|(a, b)| on(0.5 * (a + b)))
+                    .collect();
+                assert_eq!(got.len(), want.len(), "{what}: {:?}", s.report.left);
+                for (got, want) in got.iter().zip(&want) {
+                    assert!(got.distance(*want) < 1e-6, "{what}: {got:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Two sheets come later, each with a corner within the resolution of one edge of the joint alone, at
+/// places of their own: three stretches are left, and each pair of parts along one is named.
+#[test]
+fn edges_cut_at_different_places_are_named_by_what_lies_beside() {
+    let ring = rungs(10, 1.0, |_| 4.0);
+    // The first and the last sheet are 0.000008 apart at rung 0, along z, which runs across it.
+    let up = Vec3::Z * 4e-6;
+    for u in [0.1, 1.0 / 3.0] {
+        let mut all: Vec<Brep> = ring.windows(2).map(|r| uneven(r[0], r[1], u)).collect();
+        all[0] = uneven(ring[0].map(|p| p + up), ring[1], u);
+        all[9] = uneven(ring[9], ring[10].map(|p| p - up), u);
+        let band = run(&all, OPEN).unwrap();
+        assert!(one(&left_at(&band)).distance(middle(ring[0])) < 1e-5);
+        let band = band.done.body;
+        for (high, low) in [(0.3, 0.6), (0.7, 0.2), (0.5, 0.45)] {
+            let corner = |t: f64, way: f64| {
+                let p = ring[0][0] + (ring[0][1] - ring[0][0]) * t + Vec3::Z * (9e-6 * way);
+                let top = Vec3::new(0.5, 1.0, 2.0 * way);
+                patch(
+                    [p, p + top],
+                    [p + Vec3::new(-0.5, 1.0, 2.0 * way), p + top * 2.0],
+                )
+            };
+            let (a, b) = (corner(high, 1.0), corner(low, -1.0));
+            for order in [[&band, &a, &b], [&b, &band, &a], [&a, &b, &band]] {
+                let s = with_cx(|cx| stitch(&order, OPEN, cx)).unwrap();
+                let body = &s.done.body;
+                assert_eq!(s.report.split.len(), 2, "{u}: {high} {low}");
+                let open = open_edges(body);
+                // where an edge lies along the rung, as fractions of it
+                let span = |e: EdgeId| {
+                    let far = body.edge(e).unwrap().ends().map(|v| {
+                        let p = body.vertex(v).unwrap().point();
+                        p.distance(ring[0][0]) / 4.0
+                    });
+                    [far[0].min(far[1]), far[0].max(far[1])]
+                };
+                let mut got: Vec<[f64; 2]> = Vec::new();
+                for l in &s.report.left {
+                    let Left::OneSided { edge, with } = *l else {
+                        panic!("{l:?}")
+                    };
+                    assert!(edge < with && open.contains(&edge) && open.contains(&with));
+                    let (p, q) = (span(edge), span(with));
+                    got.push([p[0].max(q[0]), p[1].min(q[1])]);
+                }
+                got.sort_by(|p, q| p[0].total_cmp(&q[0]));
+                let (x, y) = (high.min(low), high.max(low));
+                let want = [[0.0, x], [x, y], [y, 1.0]];
+                assert_eq!(got.len(), 3, "{u}: {high} {low}: {got:?}");
+                for (got, want) in got.iter().flatten().zip(want.iter().flatten()) {
+                    assert!((got - want).abs() < 1e-4, "{u}: {high} {low}: {got}");
+                }
+            }
+        }
+    }
+}
+
+/// A stitch of a joint left open before that is short of work never leaves the joint out without a word:
+/// it says so itself, or an edge whose search ran out of its share is named. A stop at any time is a stop.
+#[test]
+fn a_second_stitch_short_of_work_says_so() {
+    let (band, ring) = uneven_band(0.1, Proofs::Prove);
+    let on = |t: f64| ring[0][0] + (ring[0][1] - ring[0][0]) * t;
+    let foot = [on(0.1), on(0.3)];
+    let rib = patch(foot, foot.map(|p| p + Vec3::new(1.0, 2.0, 3.0)));
+    let order = [&band, &rib];
+    let first = with_cx(|cx| stitch(&order, OPEN, cx)).unwrap();
+    let named = |s: &Stitched| -> Vec<Left> {
+        let one = |l: &&Left| matches!(l, Left::OneSided { .. });
+        s.report.left.iter().filter(one).cloned().collect()
+    };
+    assert_eq!(named(&first).len(), 3);
+    let work = first.done.report.work;
+    for grant in (0..64).map(|k| work * k / 64).chain([work - 1, work]) {
+        match within(grant, &Stop::new(), |cx| stitch(&order, OPEN, cx)) {
+            Err(StitchError::Exhausted { .. }) => {}
+            Ok(s) => {
+                let spent = |l: &Left| matches!(l, Left::Undecided { spent: Some(_), .. });
+                let told = s.report.left.iter().any(spent);
+                assert!(
+                    told || named(&s) == named(&first),
+                    "{grant}: {:?}",
+                    s.report.left
+                );
+            }
+            Err(e) => panic!("{grant}: {e:?}"),
+        }
+    }
+    let stop = Stop::new();
+    stop.set();
+    let stopped = within(u64::MAX, &stop, |cx| stitch(&order, OPEN, cx));
+    assert!(matches!(stopped, Err(StitchError::Cancelled)));
+    for wait in 0..40 {
+        let stop = Stop::new();
+        let made = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_micros(50 * wait));
+                stop.set();
+            });
+            within(u64::MAX, &stop, |cx| stitch(&order, OPEN, cx))
+        });
+        match made {
+            Ok(s) => assert_eq!(s.report.left, first.report.left),
+            Err(e) => assert!(matches!(e, StitchError::Cancelled), "{e:?}"),
+        }
+    }
+}
+
 /// Beside a closed one-sided set that is asked for, every other set that closes is a solid: beside a
 /// solid that was given, and with [`Want::EachClosed`]. [`Want::Closed`] takes all or none.
 #[test]
