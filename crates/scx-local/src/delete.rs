@@ -2011,6 +2011,9 @@ fn plan(
             let clear = chord::clear_of_rounds(body, &near, &faces, held, zone, work.tol);
             near.retain(|f| !clear.contains(f));
             meets.retain(|f| !clear.contains(f));
+            let clear = chord::clear_by_pieces(work, &near, &faces, &plan.wide)?;
+            near.retain(|f| !clear.contains(f));
+            meets.retain(|f| !clear.contains(f));
         }
         // A band round a corner of a bored body boxes in the corner's inside, and the bore with it:
         // read again square to the way from the bore to the band (PF7689).

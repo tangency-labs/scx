@@ -27563,7 +27563,8 @@ fn once_on_one(
 }
 
 /// Whether the end section of `overflow` meets a convex edge of its end face: a hollow lies
-/// behind it, which the blend would open.
+/// behind it, which the blend would open. The chamfer at a hole's mouth is none: whether the blend
+/// keeps to it the crease trim tells ([`crate::mouth_strip`]).
 fn meets_hollow(
     body: &Brep,
     plan: &Plan,
@@ -27575,6 +27576,7 @@ fn meets_hollow(
     let Overflow::End {
         chain,
         met: Some(edge),
+        ref face,
         ..
     } = *overflow
     else {
@@ -27584,10 +27586,16 @@ fn meets_hollow(
         return Ok(false);
     };
     match crate::plan::convex(body, edge, ask.size.scale().mm(), budget, cx.stop) {
-        Ok(convex) => Ok(convex),
+        Ok(true) => {
+            let met = body.edge(edge).into_iter().flat_map(scx_brep::Edge::fins);
+            let met: Vec<FaceId> = met.map(|f| f.face).filter(|f| f != face).collect();
+            Ok(!crate::mouth_strip::alone(
+                body, plan, &met, budget, cx.stop,
+            )?)
+        }
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
-        Err(_) => Ok(false),
+        Ok(false) | Err(_) => Ok(false),
     }
 }
 

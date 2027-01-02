@@ -90,7 +90,8 @@
 //! region is the same, cut at the end face's plane, so what stands on the corner stays over
 //! it, its foot a face of its own where it hung over the part cut off. Refused where the
 //! round would share an edge with a face that is not its own or at its ends (a pocket it
-//! opens, [`RollWhy::Blocked`]).
+//! opens, [`RollWhy::Blocked`]), but for the chamfer or round at a hole's mouth
+//! ([`crate::mouth_strip`], row PF14096).
 //!
 //! **An end that runs out beside another round** (rows `PF899`, `PF984`, pin #12342). A wall
 //! stands on a ledge, and the round of the ledge's edge is wide enough to pass under the wall:
@@ -5499,7 +5500,10 @@ fn taken(
                 walls.extend(rest);
             }
         }
-        if let Some(face) = opened(body, &at, (&rounds, &ledges_of), walls, &changes, &made) {
+        let met = opened(body, &at, (&rounds, &ledges_of), walls, &changes, &made);
+        if let Some(&face) = met.first()
+            && !crate::mouth_strip::alone(body, plan, &met, budget, cx.stop)?
+        {
             return Err(refuse(RollWhy::Blocked { face }));
         }
     }
@@ -5849,11 +5853,11 @@ pub(crate) fn tangent_ring(
     Ok(Some((done.body, changes, made, Vec::new())))
 }
 
-/// A face of `body` that a made face of `out` shares an edge with and that is not one of a
+/// The faces of `body`, ascending, that a made face of `out` shares an edge with and that are not one of a
 /// round's faces, at one of its ends, one of `walls` (its region is kept behind it, or its end wall goes on in
 /// it), or one its rail ends on ([`ends_on_rail`]): the round opened a pocket or a cavity there (row
 /// `PF819`), which the room check ([`crate::room`]) refuses of a round trimmed on its own
-/// faces.
+/// faces, or it runs over the chamfer or round at a hole's mouth ([`crate::mouth_strip`]).
 ///
 /// Where a round is cut on a ledge ([`Ledged`]), what stands in that corner, a slot's or a
 /// pocket's walls, is cut with it: the contacts of that round there are its end's own
@@ -5865,7 +5869,7 @@ fn opened(
     walls: BTreeSet<FaceId>,
     changes: &Changes,
     made: &[MadeFace],
-) -> Option<FaceId> {
+) -> Vec<FaceId> {
     let ends = rounds
         .iter()
         .flat_map(|r| r.ends)
@@ -5909,8 +5913,9 @@ fn opened(
         }
     }
     met.into_iter()
-        .find(|(g, contacts)| !ends_on_rail(body, rounds, *g, contacts))
+        .filter(|(g, contacts)| !ends_on_rail(body, rounds, *g, contacts))
         .map(|(g, _)| g)
+        .collect()
 }
 
 /// The end of a round on the cylinder a net end face stands for ([`held_surface`]), kept only where

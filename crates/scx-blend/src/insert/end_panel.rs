@@ -104,6 +104,9 @@ impl Panel {
     }
 }
 
+/// The most work the meetings of two sections are given ([`crossings`]).
+const WORK: u64 = 2048;
+
 /// The two places where the sections `old` and `new`, on one plane of unit normal `n`, change
 /// sides, each by its parameter on either; `None` where they do not cross just twice, clear of
 /// every end by `reach`.
@@ -122,7 +125,7 @@ fn crossings(
     stop.check()?;
     // The search has a share of its own. One that runs out leaves the end to the ordinary trim;
     // the caller's own budget running out is an error, from the charge.
-    let mut share = Budget::new(crate::end_fits::WORK.min(budget.remaining()));
+    let mut share = Budget::new(WORK.min(budget.remaining()));
     let met = old.meetings(on, new, over, zone, &mut share, stop);
     budget.charge(share.used())?;
     let found = match met {
