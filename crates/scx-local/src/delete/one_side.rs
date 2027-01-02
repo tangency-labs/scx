@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 
 use scx_brep::{Edge, EdgeId, EdgeShape, Face, UseGeom, UvSide, VertexId};
 use scx_curve::{CurveError, enclosure_units};
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -180,7 +181,7 @@ impl OneSide<'_> {
         f.read_region_within(work.budget, work.stop)?;
         // the whole box reads the uses' stored numbers once more
         interrupted::pay_face(work, f)?;
-        let Some(whole) = f.uv_whole() else {
+        let Some(whole) = f.uv_whole().and_then(|uv| one_turn(f.surface(), uv)) else {
             return Ok(false);
         };
         let low = rim.at - self.need;
@@ -381,6 +382,19 @@ fn rim_sides(
         }
     }
     Ok(sides)
+}
+
+/// `uv` with a side that holds a turn of `s` or more as the one turn `s` tells it by: the same places, and
+/// no part of it a rounding past the cut.
+fn one_turn(s: &Surface, uv: Extent2d) -> Option<Extent2d> {
+    let domain = s.domain();
+    let side = |d: ParamDomain, lo: f64, hi: f64| match d {
+        ParamDomain::Periodic { period, base, .. } if hi - lo >= period => (base, base + period),
+        _ => (lo, hi),
+    };
+    let (u0, u1) = side(domain.u, uv.x_min(), uv.x_max());
+    let (v0, v1) = side(domain.v, uv.y_min(), uv.y_max());
+    Extent2d::from_bounds(u0, v0, u1, v1)
 }
 
 fn along(b: Extent2d, axis: ParamAxis) -> (f64, f64) {
