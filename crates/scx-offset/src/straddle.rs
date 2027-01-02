@@ -42,12 +42,18 @@
 //! **A round face over the edge.** A pin's one side meets both `T` and `W`. Where it reaches no more than
 //! twice the wall past `W`, its moved side does not come to the moved `W`. If the piece of `W` that the pin
 //! covers is wider than twice the wall both ways, a hollow would still run through it from the pin into the
-//! body, and the moved faces say nothing of how it would end beside the pin. Such a shell is declined. The
-//! reach is read at both ends of the covered piece, along the pin's axis and the wall further, so a pin that
+//! body, and the moved faces say nothing of how it would end beside the pin. Along a round pin it is made
+//! (**The way through**); any other such shell is declined. The reach is read at both ends of the covered piece, along the pin's axis and the wall further, so a pin that
 //! leans and would meet the moved `W` only far away does not count as meeting it, and neither does one
 //! that meets it for a part of the way. Of the planes a round side meets, the one that lies most
 //! across its axis is not asked, if the boss passes through it whole: the way through that one is the
 //! others' too. This is a rule on extents, no proof that nothing else runs through.
+//!
+//! **The way through.** Beside the pin the way is rounded about the two lines where the pin's side leaves `W`,
+//! so that the full wall stands there and nothing more ([`way`]). It is made for a cylinder with both
+//! ends square to its axis and `W` along the axis, over one wall or over the corner of two; `T` may lie at
+//! any other angle that the pin goes through whole beside the way. Where the pin's seam lies on one of the
+//! two lines the way is declined ([`way::seam_on_corner`]).
 //!
 //! **Several bosses** are taken off one after another until what is left can be moved in, then put back in
 //! turn. One whose parts cannot be made is passed over for the next; once one is off, no other order is tried.
@@ -77,6 +83,10 @@ use crate::join::{Join, Offset, counted, offset_faces_opened};
 use crate::shell::{collapses, offset_origins, operands_as};
 use crate::terms::{pay, pay_trims};
 use crate::thin::{outward_plane, thin_pins};
+
+use way::{Site, Way, seam_on_corner, upright};
+
+mod way;
 
 /// The most faces of a boss along its foot of which every choice is read (`2^6` terms at most).
 const MAX_SIDES: usize = 6;
@@ -136,6 +146,23 @@ fn split_off(
     }
 }
 
+/// Whether the seam of the upright `boss` lies on a corner line of its foot where a way may be needed beside it:
+/// where a hollow runs through, where the moved side touches the moved wall but for rounding, and over
+/// a corner, which the look beforehand does not read.
+fn seam_in_the_way(
+    body: &Brep,
+    boss: &Boss,
+    through: bool,
+    wall: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let near = wall + body.resolution().zone().mm();
+    let asked =
+        through || boss.edges.len() > 2 || runs_through_beforehand(body, boss, near, budget, stop)?;
+    Ok(asked && seam_on_corner(body, boss, budget, stop)?)
+}
+
 /// What was taken off a body: a boss, or thin pins, which hold nothing.
 struct Level {
     /// What is left.
@@ -169,7 +196,7 @@ fn taken_apart(
                 continue;
             }
         }
-        let Some(next) = parted(at, wall, budget, cx)? else {
+        let Some(next) = parted(at, opened, wall, budget, cx)? else {
             return Ok(None);
         };
         levels.push(next);
@@ -209,12 +236,13 @@ fn taken_apart(
 /// The first boss of `body` over an edge that can be told apart, taken off.
 fn parted(
     body: &Brep,
+    opened: &BTreeSet<FaceId>,
     wall: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Level>, OffsetError> {
     for boss in bosses(body, budget, cx.stop)? {
-        let level = match apart(body, boss, wall, budget, cx) {
+        let level = match apart(body, boss, opened, wall, budget, cx) {
             Err(e) => kept(e)?,
             Ok(level) => level,
         };
@@ -469,6 +497,8 @@ struct Parted {
     alone: Brep,
     /// The [`hollows`] of the rest.
     hollow_of: BTreeMap<FaceId, usize>,
+    /// The way between its hollow and the rest's, where the moved faces do not say how it ends.
+    way: Option<Way>,
     /// What the steps said.
     read: Report<Offset>,
 }
@@ -482,6 +512,7 @@ struct Parted {
 fn apart(
     body: &Brep,
     boss: Boss,
+    opened: &BTreeSet<FaceId>,
     wall: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -489,7 +520,12 @@ fn apart(
     let Some(terms) = mixed(&boss.foot, budget, cx.stop)? else {
         return Ok(None);
     };
-    if runs_through_beforehand(body, &boss, wall, budget, cx.stop)? {
+    let through = runs_through_beforehand(body, &boss, wall, budget, cx.stop)?;
+    let upright = upright(body, &boss, budget, cx.stop)?;
+    if through && !upright {
+        return Ok(None);
+    }
+    if upright && seam_in_the_way(body, &boss, through, wall, budget, cx.stop)? {
         return Ok(None);
     }
     let rest = without(body, &boss.faces, budget, cx)?;
@@ -545,7 +581,17 @@ fn apart(
         hollow_of: Some(&hollow_of),
         wall,
     };
-    if sides.runs_through(&seen, budget, cx.stop)? {
+    // Over a corner of the body each window alone may be narrow and the two together wide, so a way is looked for first.
+    let site = Site {
+        body,
+        boss: &boss,
+        alone: &alone.body,
+        rest: &rest.body,
+        opened,
+        wall,
+    };
+    let way = site.way(budget, cx.stop)?;
+    if way.is_none() && sides.runs_through(&seen, budget, cx.stop)? {
         return Ok(None);
     }
     Ok(Some(Level {
@@ -556,6 +602,7 @@ fn apart(
             terms,
             alone: alone.body,
             hollow_of,
+            way,
             read,
         }),
     }))
@@ -586,6 +633,7 @@ impl Parted {
             terms,
             alone,
             hollow_of,
+            way,
             mut read,
         } = self;
         let part = Part {
@@ -596,6 +644,13 @@ impl Parted {
         };
         let none = BTreeSet::new();
         let mut made = whole;
+        // The way first: a moved side that only touches the moved wall touches it inside the way.
+        if let Some(way) = way {
+            let Some(both) = way.joined_to(&made.body, budget, cx)? else {
+                return Ok(None);
+            };
+            made = made.then(both);
+        }
         // A narrow boss holds nothing of its own. A mixed term still may: each is asked below.
         let left = part.narrow(&alone, budget, cx.stop)?;
         if let (Left::Film(film), Some(&f)) = (left, boss.faces.first()) {
@@ -1075,15 +1130,114 @@ impl Sides<'_> {
             let across = self.most_across(round, on, budget, stop)?;
             for w in windows {
                 pay(budget, stop, 1)?;
-                if on.contains(&w.on)
-                    && across != Some(w.on)
-                    && !self.told(round, w, budget, stop)?
-                {
+                if !on.contains(&w.on) || across == Some(w.on) {
+                    continue;
+                }
+                let walls = |x: &Window<'_>| on.contains(&x.on) && across != Some(x.on);
+                let piece = self.piece(w, windows, walls, budget, stop)?;
+                if !self.told(round, w, &piece, budget, stop)? {
                     return Ok(true);
                 }
             }
         }
         Ok(false)
+    }
+
+    /// The windows in one piece with `w` round corners of the rest, itself first, of those that are `walls`. Before the
+    /// boss is by itself they are not known, and it is `w` alone.
+    fn piece<'w, 'e>(
+        &self,
+        w: &'w Window<'e>,
+        windows: &'w [Window<'e>],
+        walls: impl Fn(&Window<'e>) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<&'w Window<'e>>, OffsetError> {
+        let mut piece = vec![w];
+        if self.hollow_of.is_none() {
+            return Ok(piece);
+        }
+        let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut left = Vec::new();
+        pay(budget, stop, windows.len() + w.edges.len())?;
+        edges.extend(w.edges.iter().map(|e| e.id()));
+        for x in windows {
+            if !std::ptr::eq(x, w) && walls(x) {
+                left.push(x);
+            }
+        }
+        loop {
+            let mut apart = Vec::with_capacity(left.len());
+            let before = piece.len();
+            for x in left {
+                pay(budget, stop, 1 + x.edges.len())?;
+                if x.edges.iter().any(|e| edges.contains(&e.id())) {
+                    edges.extend(x.edges.iter().map(|e| e.id()));
+                    piece.push(x);
+                } else {
+                    apart.push(x);
+                }
+            }
+            left = apart;
+            if piece.len() == before {
+                return Ok(piece);
+            }
+        }
+    }
+
+    /// Whether `piece` is no wider across the axis than `two`, straight from one of its places to another.
+    fn neck(
+        round: &Round,
+        piece: &[&Window<'_>],
+        two: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let mut at: Vec<Vec3> = Vec::new();
+        for e in piece.iter().flat_map(|w| &w.edges) {
+            pay(budget, stop, 1)?;
+            for v in [e.start(), e.end()] {
+                let off = v.point() - round.at;
+                at.push(off - round.axis * off.dot(round.axis));
+            }
+        }
+        pay(budget, stop, at.len().saturating_mul(at.len()))?;
+        let mut most = Vec3::new(0.0, 0.0, 0.0);
+        for (i, &p) in at.iter().enumerate() {
+            for &q in at.iter().skip(i + 1) {
+                if (q - p).length() > most.length() {
+                    most = q - p;
+                }
+            }
+        }
+        let Some(u) = most.normalized() else {
+            return Ok(true);
+        };
+        let edges = piece.iter().flat_map(|w| w.edges.iter().copied());
+        Ok(ends(edges, u.as_vec(), budget, stop)?.is_some_and(|s| s.wide() <= two + s.off))
+    }
+
+    /// Whether the moved side meets the moved `plane` all along `window`, and whether its two ends agree on that.
+    /// `None` where the window is not read.
+    fn meets(
+        &self,
+        round: &Round,
+        plane: (Point3, Vec3),
+        window: &Window<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(bool, bool)>, OffsetError> {
+        // The gap between the moved ends is as long as the window and at most the wall more either way.
+        let edges = window.edges.iter().copied();
+        let Some(run) = ends(edges, round.axis, budget, stop)? else {
+            return Ok(None);
+        };
+        let [low, high] = run.about(round.at);
+        let [a, b] = [low - self.wall, high + self.wall].map(|s| round.inside(plane, s)[1]);
+        let need = round.need(self.wall);
+        let zone = self.rest.resolution().zone().mm();
+        let one_way = (a > need) == (b > need) || (a - b).abs() < zone;
+        Ok(Some((a.min(b) > need, one_way)))
     }
 
     /// Of the planes `on` that `round` meets, the one most across its axis, if there is one and the boss
@@ -1131,11 +1285,13 @@ impl Sides<'_> {
 
     /// Whether no hollow runs through `window` beside `round`, or the moved faces say how it does: it is no
     /// wider than twice the wall, along the axis or across it, or the moved side meets the moved face
-    /// all along it.
+    /// all along it. Where it goes round a corner of the body, its `piece` is asked as a whole: how wide it is
+    /// straight across, and whether the moved side meets every moved face of it.
     fn told(
         &self,
         round: &Round,
         window: &Window<'_>,
+        piece: &[&Window<'_>],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
@@ -1157,7 +1313,12 @@ impl Sides<'_> {
             }
         }
         let n = plane.1;
+        let alone = piece.len() < 2;
+        if single && !alone && Self::neck(round, piece, two, budget, stop)? {
+            return Ok(true);
+        }
         if single
+            && alone
             && let Some(across) = n.cross(round.axis).normalized()
             && shut(ends(edges(), across.as_vec(), budget, stop)?)
         {
@@ -1168,17 +1329,20 @@ impl Sides<'_> {
             Some(way) => shut(ends(edges(), way.as_vec(), budget, stop)?),
             None => false,
         };
-        // The gap between the moved ends is as long as the window and at most the wall more either way.
-        let Some(run) = ends(edges(), round.axis, budget, stop)? else {
+        // Meeting for a part of the way only is told by neither.
+        let Some((mut meets, one_way)) = self.meets(round, plane, window, budget, stop)? else {
             return Ok(false);
         };
-        let [low, high] = run.about(round.at);
-        let [a, b] = [low - self.wall, high + self.wall].map(|s| round.inside(plane, s)[1]);
-        let need = round.need(self.wall);
-        let meets = a.min(b) > need;
-        let zone = self.rest.resolution().zone().mm();
-        // Meeting for a part of the way only is told by neither.
-        let one_way = (a > need) == (b > need) || (a - b).abs() < zone;
+        for other in piece.iter().filter(|x| x.on != window.on) {
+            pay(budget, stop, 1)?;
+            let plane = self.rest.face(other.on).and_then(outward_plane);
+            let Some(plane) = plane.filter(|_| meets) else {
+                meets = false;
+                break;
+            };
+            let met = self.meets(round, plane, other, budget, stop)?;
+            meets = met.is_some_and(|(all, _)| all);
+        }
         Ok(single && meets || short && one_way)
     }
 }
