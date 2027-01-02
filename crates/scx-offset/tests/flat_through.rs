@@ -506,7 +506,13 @@ fn no_offset_reports_more_work_than_its_limit() {
         let look = if entry == "move" { 14 } else { 4 };
         // The reading of the ends that the flat goes past (D211).
         let ends = if name == "pocket past a bore" { 31 } else { 52 };
-        (name, entry, work + shelf + look + ends, extra)
+        // Before a flat is swept the faces near its new place are looked at for a step of the resolution (row PF12159).
+        let steps = match name {
+            "slot past a bore" => 84,
+            "pocket past a bore" => 82,
+            _ => 0,
+        };
+        (name, entry, work + shelf + look + ends + steps, extra)
     });
     assert_eq!(costs, pinned);
 }

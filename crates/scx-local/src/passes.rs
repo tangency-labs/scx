@@ -739,6 +739,10 @@ fn landing(
             return Ok(None);
         };
         let mut meets = false;
+        // Where the walls beside it that it has come to the end of by then lead to faces that stay: the heights,
+        // least and most. Faces at two heights are no one plane to land on, and what the deletion ran over the
+        // moved face's place would meet only one of them: the space swept makes that move.
+        let mut ends: Option<(f64, f64)> = None;
         let mut closing_here = Vec::new();
         let (mut stays, mut left, mut warned) = (None, 0.0_f64, Vec::new());
         // the faces that stay that the moved plane joins
@@ -758,7 +762,14 @@ fn landing(
                 // Strictly under the tolerance across the face, to what the inputs tell apart:
                 // a step of the zone itself stands (12-12 sub-resolution rule, at the zone it
                 // stays; [`Closing::under`]).
-                let at = closing.height * distance > 0.0 && closing.under(gap);
+                let ahead = closing.height * distance > 0.0;
+                let at = ahead && closing.under(gap);
+                if closing.meets_staying() && (at || ahead && closing.height.abs() < distance.abs())
+                {
+                    let (h, told) = (closing.height.abs(), closing.told);
+                    let (least, most) = ends.unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
+                    ends = Some((least.min(h + told), most.max(h - told)));
+                }
                 if at {
                     // A face that stays facing the moved plane (a block's top lowered onto
                     // its bottom) is no landing: the solid between closes, the winding
@@ -788,7 +799,8 @@ fn landing(
                 }
             }
         }
-        if meets && !closes_in_part(body, f, &into, &closing_here, meter)? {
+        let parted = ends.is_some_and(|(least, most)| most > least);
+        if meets && !parted && !closes_in_part(body, f, &into, &closing_here, meter)? {
             landed.push(f);
             joins.push((f, into));
             gone.push(f);

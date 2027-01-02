@@ -1929,8 +1929,16 @@ fn runs_past_on(
     Ok(scx_local::only_a_lip(b, &goes, meter)? && crate::planar::all_flat(b, meter)?)
 }
 
+/// Whether two places that lie `off` apart along `out`, read from `p` and `q`, are a step as the inputs tell them:
+/// one exactly the resolution high stays (D190), whichever side of it the rounding puts it ([`scx_local::least_step`]).
+pub(super) fn a_step(b: &Brep, (p, q): (Point3, Point3), out: Vec3, off: f64) -> bool {
+    let size = [(p.x, q.x), (p.y, q.y), (p.z, q.z)].map(|(a, b)| a.abs().max(b.abs()));
+    off.abs() >= scx_local::least_step(b.resolution(), out, size).mm()
+}
+
 /// `travel`, or the level within the zone of it that the end lands on: a
-/// face it becomes flush with, or the far end of its walls.
+/// face it becomes flush with, or the far end of its walls. A face that looks the way the end does and lies
+/// [`a_step`] off is not come to.
 pub(super) fn landed(b: &Brep, id: FaceId, travel: f64, foot: Option<&Foot>) -> f64 {
     let zone = b.resolution().zone().mm();
     let Some((end, (p, out))) = b.face(id).and_then(|f| Some((f, outward_plane(f)?))) else {
@@ -1943,7 +1951,9 @@ pub(super) fn landed(b: &Brep, id: FaceId, travel: f64, foot: Option<&Foot>) -> 
         .filter(|&g| g != id)
         .filter_map(|g| outward_plane(b.face(g)?))
         .filter(|(_, n)| n.cross(out).length() <= 64. * f64::EPSILON)
-        .map(|(q, _)| (p - q).dot(out))
+        .map(|(q, n)| ((p - q).dot(out), q, n))
+        .filter(|&(z, q, n)| n.dot(out) < 0. || !a_step(b, (p, q), out, z - travel))
+        .map(|(z, ..)| z)
         .chain(foot.map(Foot::to))
         .filter(|z| (z - travel).abs() <= zone)
         .min_by(|x, y| (x - travel).abs().total_cmp(&(y - travel).abs()))

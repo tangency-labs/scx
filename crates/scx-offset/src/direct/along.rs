@@ -44,7 +44,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, RegionOp};
 use scx_surface::Surface;
 
-use super::pull::{Look, carried, foot, landed, on_planes, past_flush};
+use super::pull::{Look, a_step, carried, foot, landed, on_planes, past_flush};
 use super::shoulder::{
     Beside, Walls, advance, advance_over, heights, level, lump, neighbours, over_all, own_faces,
     passed, passes_end, pieces, profile,
@@ -372,7 +372,9 @@ fn snapped(b: &Brep, end: Face<'_>, (p, out): (Point3, Vec3), d: f64) -> f64 {
         .filter(|&g| g != end.id())
         .filter_map(|g| outward_plane(b.face(g)?))
         .filter(|(_, n)| n.cross(out).length() <= 64. * f64::EPSILON)
-        .map(|(q, _)| (q - p).dot(out));
+        .map(|(q, n)| ((q - p).dot(out), q, n))
+        .filter(|&(z, q, n)| n.dot(out) < 0. || !a_step(b, (p, q), out, z - d))
+        .map(|(z, ..)| z);
     far.filter(|z| (z - d).abs() <= zone)
         .min_by(|x, y| (x - d).abs().total_cmp(&(y - d).abs()))
         .unwrap_or(d)
