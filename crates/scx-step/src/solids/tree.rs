@@ -1186,12 +1186,13 @@ mod tests {
             Space::Body(primitive(Primitive::Sphere(at, 3.0), &mut cx).unwrap())
         };
         let (one, other) = (ball(0.0), ball(2.0));
-        // what was spent before, of both
-        let before = 5;
-        let mut done = |all: u64, operations: u64| {
-            let (mut all, mut operations) = (Budget::new(all), Budget::new(operations));
-            all.record(before);
-            operations.record(before);
+        // each limit, and what was spent of it before
+        let mut done_after = |[all, operations]: [(u64, u64); 2]| {
+            let [mut all, operations] = [all, operations].map(|(limit, before)| {
+                let mut budget = Budget::new(limit);
+                budget.record(before);
+                budget
+            });
             let mut left = Left {
                 all: &mut all,
                 operations,
@@ -1200,6 +1201,8 @@ mod tests {
             let made = operate(SolidOperator::Difference, &one, &rest, &mut cx, &mut left);
             (made.map(|_| ()), left.all.used())
         };
+        let before = 5;
+        let mut done = |all, operations| done_after([(all, before), (operations, before)]);
         let (made, used) = done(u64::MAX, u64::MAX);
         assert_eq!(made, Ok(()));
         assert_eq!(done(used, used).0, Ok(()));
@@ -1209,6 +1212,14 @@ mod tests {
                 let want = BuildError::tree(7, TreeFault::Boolean(cause));
                 assert_eq!(done(all, operations).0, Err(want), "{all}, {operations}");
             }
+        }
+        // the larger limit has less left where more of it was spent
+        let (cost, more) = (used - before, 1000);
+        let (larger, whole) = ((cost - 1 + more, more), (cost, 0));
+        for limits in [[larger, whole], [whole, larger]] {
+            let cause = Box::new(BooleanError::Exhausted { limit: larger.0 });
+            let want = BuildError::tree(7, TreeFault::Boolean(cause));
+            assert_eq!(done_after(limits).0, Err(want), "{limits:?}");
         }
     }
 
