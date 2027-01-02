@@ -164,3 +164,57 @@ fn a_curve_of_several_spans_is_raised_and_refined_in_one_pass() {
     let other = kv(3, &[0., 0., 0., 0., 0.4, 2., 2., 2., 2.]);
     assert_eq!(c.embed(&other), Err(NurbsError::NotContained));
 }
+
+/// A short row on the knots of a long one: all its missing knots are inserted in one pass, to the
+/// bit the points that inserting them one after another gives, and each is paid before it is made.
+#[test]
+fn a_short_curve_on_many_knots_is_paid_knot_by_knot() {
+    let bits = |c: &NurbsCurve<2>| -> Vec<u64> {
+        let all = c
+            .points()
+            .iter()
+            .chain(c.weighted_points().unwrap_or_default());
+        all.flatten().map(|x| x.to_bits()).collect()
+    };
+    for weights in [None, Some(vec![1.0, 0.7, 2.0])] {
+        let row = NurbsCurve::<2>::new(
+            kv(2, &[0., 0., 0., 1., 1., 1.]),
+            vec![[0., 0.], [0.5, 0.], [1., 1.]],
+            weights,
+        )
+        .unwrap();
+        let used = [64_u32, 256].map(|n| {
+            let inner = (1..n).flat_map(|i| [f64::from(i) / f64::from(n); 3]);
+            let knots: Vec<f64> = [0.0; 4].into_iter().chain(inner).chain([1.0; 4]).collect();
+            let to = kv(3, &knots);
+            let mut asked = Vec::new();
+            let on = row.embed_paid(&to, &mut |k| {
+                asked.push(k);
+                Ok::<_, ()>(())
+            });
+            let on = on.unwrap().unwrap();
+            let mut one = row.elevate(1).unwrap();
+            for i in 1..n {
+                one = one
+                    .insert_knot_direct(f64::from(i) / f64::from(n), 3)
+                    .unwrap();
+            }
+            assert_eq!(bits(&on), bits(&one), "{n}");
+            assert_eq!(on, one);
+            assert_eq!(row.embed(&to).unwrap(), on);
+            // the curve's and the target's numbers, then a degree and one for each knot
+            assert_eq!(asked[0], 6 + 3 + knots.len());
+            assert_eq!(asked[1..], vec![4; n as usize - 1]);
+            for end in [0, 1, asked.len() / 2, asked.len() - 1] {
+                let mut left = end;
+                let ended = row.embed_paid(&to, &mut |_| {
+                    left = left.checked_sub(1).ok_or(end)?;
+                    Ok(())
+                });
+                assert_eq!(ended, Err(end));
+            }
+            asked.iter().sum::<usize>()
+        });
+        assert!(used[1] < 4 * used[0] + 20, "{used:?}");
+    }
+}

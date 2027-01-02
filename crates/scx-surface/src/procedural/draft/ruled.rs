@@ -99,6 +99,7 @@ pub(super) fn polynomial(g: &NurbsCurve<3>) -> bool {
 /// heights), its rows fitted within `within` (module docs): the net, its certified bound and
 /// [`Ended::Within`]. Within `budget` ([`pay`]): one for each piece a row's fit tries and each span
 /// or half a turn proof reads, and one for each number of a curve or a net before it is walked.
+/// A knot inserted into a row takes the row's degree and one ([`NurbsCurve::embed_paid`]).
 /// `stop` is asked at each of these and before each span of a row is proved.
 ///
 /// # Errors
@@ -188,9 +189,9 @@ pub(super) fn fit(
             laid.push(row);
             continue;
         }
-        // the points the row has on `knots`
-        pay(knots.knots().len().saturating_sub(knots.degree() + 1))?;
-        let mut on = row.embed(&knots).map_err(|e| row_err(e.into()))?;
+        let mut on = row
+            .embed_paid(&knots, &mut pay)?
+            .map_err(|e| row_err(e.into()))?;
         if closing {
             on = closed_row(&on).ok_or_else(|| refused(offset_hermite::Refusal::Profile))?;
         }

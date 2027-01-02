@@ -1362,3 +1362,47 @@ fn a_piece_one_unit_wide_is_read_on_its_own_formula() {
     let across = w.partials_over_piece::<2>((k1, 1.5), Ivl::from(k1), Ivl::from(0.0));
     assert!(across.is_none());
 }
+
+/// A wall whose foot is its generator, one span, and whose top is fitted in many: the foot is
+/// written on the top's knots in one pass, each knot paid before it is inserted.
+#[test]
+fn a_short_row_beside_a_long_one_is_paid_knot_by_knot() {
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]];
+    let g = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let work = [1e-5, 1e-11].map(|aim| {
+        let aim = Length::from_mm(aim);
+        let w = DraftWall::new(&g, ext(0.0, 1.0), UP, 0.3, ext(0.0, 1.0), aim).unwrap();
+        let s = Procedural::new(w.clone()).unwrap();
+        net_within(&s);
+        let within = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let s = Procedural::new_within(w.clone(), &mut budget, stop);
+            (s, budget.used())
+        };
+        let halted = |at: Option<usize>| {
+            let stop = Arc::new(Stop::new());
+            let at = at.map(|n| (n, stop.clone()));
+            crate::blend::seen::within(at, || within(u64::MAX, &stop))
+        };
+        let ((made, used), asked) = halted(None);
+        assert_eq!(made.unwrap(), s);
+        let go = Stop::new();
+        assert_eq!(within(used, &go).0.unwrap(), s);
+        for limit in [0, used / 4, used / 2, 3 * used / 4, used - 1] {
+            let e = within(limit, &go).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {used}: {e:?}");
+        }
+        // (the hook counts an asking once it is answered: a stop set at the last is set when all is done)
+        for at in (1..asked).step_by(asked / 200 + 1) {
+            let e = halted(Some(at)).0.0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Cancelled, "{at} of {asked}: {e:?}");
+        }
+        let breaks = s.net().knot_vector(ParamAxis::U).breakpoints().count();
+        assert!(asked > breaks, "{asked} for {breaks}");
+        (breaks, used)
+    });
+    let [(few, little), (many, much)] = work;
+    assert!(many >= 4 * few, "{work:?}");
+    assert!(much * few as u64 <= 2 * little * many as u64, "{work:?}");
+}
