@@ -91,3 +91,27 @@ fn a_geodesic_s_steps_are_paid_for_after_its_foot() {
     assert_eq!(way(foot + 10).unwrap_err(), out(foot + 10));
     assert!((way(u64::MAX).unwrap().ran - 6.0).abs() < 1e-9);
 }
+
+/// A box longer across than the limit by less than a rounding, in its diagonal or in one side, whose
+/// length reads as the limit itself: it is not proved within it. One shorter by 1e-14 of it is.
+#[test]
+fn a_box_a_rounding_longer_than_the_limit_is_not_within_it() {
+    let most = 1e-6;
+    let over = |lo: [f64; 3], hi: [f64; 3]| {
+        Extent3d::from_bounds(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]).unwrap()
+    };
+    for b in [
+        over([0.0; 3], [most, 1e-20, 0.0]),
+        over([0.0, -1e-30, 0.0], [0.0, most, 0.0]),
+    ] {
+        assert_eq!(b.size().length().to_bits(), most.to_bits());
+        assert!(!is_within(&b, most), "{b:?}");
+    }
+    let near = most * (1.0 - 1e-14);
+    assert!(is_within(&over([0.0; 3], [near, 0.0, 0.0]), most));
+    assert!(is_within(
+        &over([0.0; 3], [0.6 * near, 0.0, 0.8 * near]),
+        most
+    ));
+    assert!(is_within(&over([1.0; 3], [1.0; 3]), most));
+}
