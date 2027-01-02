@@ -15,7 +15,7 @@
 use std::collections::BTreeSet;
 
 use scx_blend::{Chamfer, MixedPatch, SquareEnd};
-use scx_brep::op::{Cx, Done, OwedMark};
+use scx_brep::op::{Cx, Done, OwedMark, Report};
 use scx_brep::{Brep, FaceId};
 use scx_local::Offsetting;
 use scx_local::blend::{Identified, Recognised};
@@ -113,6 +113,17 @@ impl Aside {
     /// The body without them.
     pub(crate) const fn body(&self) -> &Brep {
         &self.sharp.body
+    }
+
+    /// What it took to take them off, as [`Aside::back`] tells it.
+    pub(super) const fn report(&self) -> &Report<scx_local::Deleted> {
+        &self.sharp.report
+    }
+
+    /// Leaves that work out of what [`Aside::back`] tells, for a caller that has it on its own balance.
+    pub(super) const fn paid(&mut self) {
+        let Report { work, .. } = &mut self.sharp.report;
+        *work = 0;
     }
 
     /// The faces taken off, each blend with its supports.
@@ -336,8 +347,9 @@ fn setbacks(body: &Brep, end: &SquareEnd) -> Chamfer {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
+    use super::super::{aside_of, beside_aside, on_ledges};
     use super::*;
     use scx_blend::{BlendAsk, BlendOptions, EndStyle, Size, blend_with};
     use scx_brep::Document;
@@ -347,10 +359,8 @@ mod tests {
     use scx_planar::{Region, Segment};
     use scx_testkit::bodies::made;
 
-    /// Row `PF10409`: the round of a plate's top edge that stops square where the front turns. On one unit of
-    /// work its reading is not finished, which is `Exhausted` and never "no blend of its own".
-    #[test]
-    fn a_round_not_read_on_a_short_budget_is_not_none() {
+    /// A plate whose front turns, the round of its top edge before the turn stopping square there.
+    fn stopped(cx: &mut Cx<'_>) -> Brep {
         let mm = Length::from_mm;
         let ring = [
             [0.0, 0.0],
@@ -383,9 +393,52 @@ mod tests {
             ends: EndStyle::Square,
             ..BlendOptions::default()
         };
+        blend_with(&plate, &[ask], &opts, cx).unwrap().done.body
+    }
+
+    /// The round comes off on the balance of the offset, and is made again on it: what it took to take it off is
+    /// charged once, though the second step would tell it too. That step tells all it charged, its last check with it.
+    #[test]
+    fn a_round_taken_off_is_paid_once() {
+        let doc = Document::default();
+        let (body, own) = (stopped(&mut PlainCx::new().cx(&doc)), OwnSurfaces::new());
+        // the plate's front beyond the turn, on which the round's flat end stands
+        let beyond = body
+            .faces()
+            .filter(|f| {
+                f.outward_flat()
+                    .is_some_and(|(_, n)| n.y < -0.5 && n.x > 1e-3)
+            })
+            .map(scx_brep::Face::id)
+            .collect::<Vec<_>>();
+        let [beyond] = beyond.as_slice() else {
+            panic!("{beyond:?}");
+        };
+        for d in [0.7, -0.7] {
+            let asks = [(*beyond, Length::from_mm(d))];
+            let [mut first, mut second, mut whole] = [(); 3].map(|()| PlainCx::new());
+            let off = aside_of(&body, &own, &asks, Offsetting::Faces, &mut first.cx(&doc));
+            let off = off.unwrap().unwrap();
+            let Report { work: told, .. } = *off.report();
+            let cx = &mut second.cx(&doc);
+            let none = &mut Vec::new();
+            let made = beside_aside(&off, &body, &own, &asks, Offsetting::Faces, none, cx).unwrap();
+            let Report { work: said, .. } = made.done.report;
+            assert!(told > 0);
+            assert_eq!(said, told + second.charged());
+            on_ledges(&body, &own, &asks, none, &mut whole.cx(&doc)).unwrap();
+            assert_eq!(whole.charged(), first.charged() + second.charged());
+        }
+    }
+
+    /// Row `PF10409`: the round of a plate's top edge that stops square where the front turns. On one unit of
+    /// work its reading is not finished, which is `Exhausted` and never "no blend of its own".
+    #[test]
+    fn a_round_not_read_on_a_short_budget_is_not_none() {
+        let doc = Document::default();
         let mut ample = PlainCx::new();
         let cx = &mut ample.cx(&doc);
-        let b = blend_with(&plate, &[ask], &opts, cx).unwrap().done.body;
+        let b = stopped(cx);
         let end = b
             .faces()
             .find_map(|f| scx_blend::square_end_at(&b, f.id(), &mut cx.budget(), cx.stop).unwrap())

@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, SurfaceExtension, Voids, blend_step};
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, KeptIndex, Use};
 use scx_curve::{AxialRange, Curve};
 use scx_local::{Offsetting, Replaced, TANGENT_ANGLE};
@@ -646,7 +646,9 @@ impl Resting {
             Ok(())
         })?;
         let mut last = made.done;
+        let spent = budget.used();
         cx.metered(&mut budget, |cx| gate_as(&mut last.body, offsetting, cx))?;
+        last.report.extend(Report::empty(budget.used() - spent));
         let mut out = self.laid.clone().kind().then(done).then(last.kind());
         let carried: Vec<Carried> = charged(cx, &mut budget, |budget, stop| {
             let went = Went::read(&out.body, &out.changes, budget, stop)?;

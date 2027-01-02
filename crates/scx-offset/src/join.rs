@@ -1013,8 +1013,10 @@ fn joined_or_smooth(
             }
         }
         // the carry's work is on the caller's balance
-        Ok(Some(mut c)) if c.rest.is_empty() => gate_as(&mut c.body, offsetting, cx)
-            .map(|()| Gated::passed(Done::new(c.body, c.changes, Report::empty(0)))),
+        Ok(Some(c)) if c.rest.is_empty() => {
+            let mut done = Done::new(c.body, c.changes, Report::empty(0));
+            gate_told(&mut done, offsetting, cx).map(|()| Gated::passed(done))
+        }
         Ok(Some(c)) => joined(&c.body, own, &c.rest, offsetting, join, cx)
             .map(|g| g.after(|done| Done::new(c.body, c.changes, Report::empty(0)).then(done))),
     };
@@ -1076,16 +1078,13 @@ fn smoothed(
     left.record(charged.max(cx.scratch.unreported().saturating_sub(since.1)));
     within(&mut left)?;
     cx.metered(&mut left, |cx| {
-        let Some(mut c) = crate::smooth::carry(body, asks, cx)? else {
+        let Some(c) = crate::smooth::carry(body, asks, cx)? else {
             return Err(refused);
         };
-        gate_as(&mut c.body, offsetting, cx)?;
+        let mut done = Done::new(c.body, c.changes, Report::empty(c.work));
+        gate_told(&mut done, offsetting, cx)?;
         cx.scratch.owe(Owed::ScxRetry, None);
-        Ok(Gated::passed(Done::new(
-            c.body,
-            c.changes,
-            Report::empty(c.work),
-        )))
+        Ok(Gated::passed(done))
     })
 }
 
@@ -1595,7 +1594,7 @@ fn one_go(
     // joined (`crate::passes::landing`).
     match crate::passes::squeezed(body, asks, cx)? {
         Some(crate::passes::Squeezed::Landed(mut done)) => {
-            gate_as(&mut done.body, offsetting, cx)?;
+            gate_told(&mut done, offsetting, cx)?;
             Ok(Gated::passed(done))
         }
         Some(crate::passes::Squeezed::Closed(pre)) => {
@@ -3184,6 +3183,29 @@ pub(crate) fn gate_as(
     }
 }
 
+/// [`gate_as`] of the body of `done`, on what the work it reports left of the limit, and told in its report.
+///
+/// # Errors
+///
+/// The gate's; [`OffsetError::Exhausted`] where the work before and the gate's are past the limit. The gate's is
+/// noted in the scratch then, as no report carries it.
+pub(crate) fn gate_told<K>(
+    done: &mut Done<K>,
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    let Report { work: before, .. } = done.report;
+    let mut left = cx.budget();
+    left.record(before);
+    let held = cx
+        .metered(&mut left, |cx| gate_as(&mut done.body, offsetting, cx))
+        .and_then(|()| within(&mut left));
+    let asked = left.used().saturating_sub(before);
+    held.inspect_err(|_| cx.scratch.note_unreported(asked))?;
+    done.report.extend(Report::empty(asked));
+    Ok(())
+}
+
 /// [`gate`] on the faces' offset `body` of `input`, where a crossing the search finds between
 /// two faces is a change of topology unless it is a contact `input` already records between
 /// them, kept as it was ([`contact_kept`], t2 1221zzPK on PF6232). The crossing candidates
@@ -4692,6 +4714,48 @@ mod tests {
                 let stopped = curved_loops_hold(&body, &left, &mut Budget::unlimited(), &stop);
                 assert_eq!(stopped, Err(OffsetError::Stopped));
             }
+        }
+    }
+
+    /// The last check goes on what the steps before it left of the limit and is told with them: every limit
+    /// short of both ends as spent, a stop as a stop, and neither as a body that passed.
+    #[test]
+    fn the_last_check_is_told_and_held_to_the_rest() {
+        use scx_brep::op::PlainCx;
+        const BEFORE: u64 = 10;
+        let doc = scx_brep::Document::default();
+        let side = Length::from_mm(10.0);
+        let at = scx_num::frame::Frame::WORLD;
+        let block = scx_make::block(&at, [side; 3], &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let open = BTreeSet::new();
+        let whole = Offsetting::Body {
+            open: &open,
+            inset: false,
+        };
+        for how in [Offsetting::Faces, whole] {
+            let ask = |limit: u64, stop: &Stop| {
+                let mut own = PlainCx::with_budget(limit);
+                let cx = &mut own.cx_stopping(&doc, stop);
+                let report = Report::<Offset>::empty(BEFORE);
+                let mut done = Done::new(block.clone(), scx_brep::Changes::default(), report);
+                let held = gate_told(&mut done, how, cx);
+                let Report { work, .. } = done.report;
+                (held.map(|()| work), cx.scratch.charged())
+            };
+            let (work, charged) = ask(u64::MAX, &Stop::new());
+            let work = work.unwrap();
+            assert!(charged > 0);
+            assert_eq!(work, BEFORE + charged);
+            for limit in 0..work {
+                let (held, _) = ask(limit, &Stop::new());
+                assert_eq!(held, Err(OffsetError::Exhausted), "{limit} of {work}");
+            }
+            assert_eq!(ask(work, &Stop::new()), (Ok(work), charged));
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(ask(u64::MAX, &stop).0, Err(OffsetError::Stopped));
         }
     }
 

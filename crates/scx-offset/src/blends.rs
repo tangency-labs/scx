@@ -99,7 +99,7 @@ use crate::error::{
     BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
 };
 use crate::faces::{offset_surfaces, offsets_by};
-use crate::join::{Gated, Offset, counted, extend_resolved, gate_as, settled};
+use crate::join::{Gated, Offset, counted, extend_resolved, gate_as, gate_told, settled};
 use crate::law_wall::{self, Piece, Stretch};
 use crate::read_nets::OwnSurfaces;
 use crate::round_left::Left;
@@ -3413,7 +3413,10 @@ fn on_ledges(
 ) -> Result<Gated, OffsetError> {
     let offsetting = Offsetting::Faces;
     let mut budget = cx.budget();
-    if let Some(off) = cx.metered(&mut budget, |cx| aside_of(body, own, asks, offsetting, cx))? {
+    let off = |cx: &mut Cx<'_>| aside_of(body, own, asks, offsetting, cx);
+    if let Some(mut off) = counted(&mut budget, cx, off, |off| off.as_ref().map(Aside::report))?? {
+        // on the budget by now, and not once more with what is made of it
+        off.paid();
         let back = |cx: &mut Cx<'_>| beside_aside(&off, body, own, asks, offsetting, noted, cx);
         return counted(&mut budget, cx, back, |g| Some(&g.done.report))?;
     }
@@ -3828,7 +3831,7 @@ fn carried_through(
             }
             let (mut put, left) = parted::put(from, &stays, &rest, cx)?;
             if left.is_empty() {
-                gate_as(&mut put.body, offsetting, cx)?;
+                gate_told(&mut put, offsetting, cx)?;
                 return Ok(Some(Gated::unpassed(put)));
             }
             let off = extend_resolved(&put.body, &left, &rounds, offsetting, cx)?;
@@ -4517,7 +4520,9 @@ fn rebuild<K>(
         }
     }
     let mut out = if blend_asks.is_empty() {
+        let spent = budget.used();
         cx.metered(&mut budget, |cx| gate_as(&mut moved, offsetting, cx))?;
+        styling += budget.used() - spent;
         Done::new(moved, changes, report)
     } else {
         // the reblend rolls past a face's far edge, as the pin's session nobody asks to keep
@@ -4578,7 +4583,9 @@ fn rebuild<K>(
             }
         }
         let mut done = made.done;
+        let spent = budget.used();
         cx.metered(&mut budget, |cx| gate_as(&mut done.body, offsetting, cx))?;
+        styling += budget.used() - spent;
         // Trimming a round at an oblique stop can replace a support
         // as well. Its new face still carries the old support, so only
         // exclude the blend patches themselves when restoring rails.

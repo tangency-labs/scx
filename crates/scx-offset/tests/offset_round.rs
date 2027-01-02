@@ -279,6 +279,30 @@ fn a_block_on_its_bottom_rounds_on_the_work_it_says() {
     assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
 }
 
+/// So it is with the last look at what was made, where no edge parts (a block or a cylinder made smaller) and where
+/// tubes go on the edges that do (an L made larger).
+#[test]
+fn a_rounded_offset_goes_on_the_work_it_says() {
+    let doc = doc();
+    let m = block(30.0, 20.0, 10.0);
+    let rod = scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    for (body, d) in [(m.body, -1.0), (rod, -1.0), (prism(&ELL, 8.0).0, 1.0)] {
+        let asks: Vec<_> = body.faces().map(|f| (f.id(), mm(d))).collect();
+        let run = |grant: u64| {
+            let mut own = PlainCx::with_budget(grant);
+            let made = offset_faces(&body, &asks, Join::Round, &mut own.cx(&doc));
+            // counted only: nothing is made of the report here
+            made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+                .map_err(|e| e.kind())
+        };
+        let (whole, work) = run(u64::MAX).unwrap();
+        assert_eq!(run(work), Ok((whole, work)));
+        assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
+    }
+}
+
 #[test]
 fn a_cylinders_rim_rounds_to_a_torus() {
     let (r, h) = (5.0, 10.0);
