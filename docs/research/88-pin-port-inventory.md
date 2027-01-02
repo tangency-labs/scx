@@ -182997,3 +182997,13 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 
 - sampled: as before (`SurfaceHealth`). retries: none. slow-downs: none seen. splits: none. solidcore bugs: none.
 - Tests: `thicken_loose_rim.rs` (`a_rim_with_joints_a_rounding_apart_gets_a_wall_without_tiny_spans`).
+
+## #3416 as built (2026-12-30): a rim's foot that is back on its face before the end
+
+- Case: the block, hole and boss of #2724, blended from `a - r`, where the foot first touches the round's edge, to `hypot(a, h) - r`, where it crosses that edge on the side: 2.0 to 2.6 at a hole r 2.5, `a` 4.5, `h` 2.4 beside R 10. The foot goes over the round and is back on the flat before the side. Every size between was refused, most as `CapNeedsFill` at the end.
+- **Cause.** The roll-on off a face and back onto it before the chain's end (row PF12016) left out every face that an end face meets, as the round does here at the side: such a face was taken to carry the ball on to the end.
+- **The rule** (`plan.rs`, `back_on`): the roll-on is asked for there too. Where it does not come back before the end the ball is rolled on to the end, as before. A face that stands at the end itself (`stands_at`) is still left out: the chain runs on into it, as the top edge of a block beside its rounded upright, and the ball goes on round it.
+- **A ball that turns away.** Round a face that curves away the ball's path can turn along the edge's planes before the end. The march over that face then creeps toward that point in ever shorter steps. It ends where the sections it has left cannot reach the end any more (`trace::Stretch::OffAndBack`, by the reading of row PF7460), and the ball counts as not given back. Without either, the first version of this took 65,536 sections (262,000 units, 8 s) for each round of an edge beside a rounded upright, and tests of `scx-offset` ran over half an hour.
+- **Limits.** Within 1e-5 of the upper end the piece from the second change to the side is no longer than a vertex, refused as `PartedEnd` (#2724). In the 3e-5 below that, a round is right by volume and the check leaves a pair of its faces untold. A foot over the whole round and down the wall past it is refused as before.
+- **Cost.** `perf:` where a rail runs over a smooth edge onto a face that an end face meets, and the ball does not come back, the march over that face up to where it is not back: about 600 sections at most where it turns away. The read of that face's edges against the end's faces is gone, the end's own edges are read as before.
+- Tests: `tests/rim_foot_back.rs`, the volumes integrated by hand, and the work beside a rounded upright. `plan/back_tests.rs`, the work where the ball turns away. sampled: none. retries: none.

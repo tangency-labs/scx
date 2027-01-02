@@ -33,22 +33,22 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 /// The block's height.
-const TOP: f64 = 30.0;
+pub(crate) const TOP: f64 = 30.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Of {
+pub(crate) enum Of {
     Hole,
     Boss,
 }
 
 /// A rim: the corner's round, and the hole's or boss's radius and place.
 #[derive(Debug, Clone, Copy)]
-struct Rim {
-    of: Of,
-    big: f64,
-    r: f64,
-    a: f64,
-    h: f64,
+pub(crate) struct Rim {
+    pub(crate) of: Of,
+    pub(crate) big: f64,
+    pub(crate) r: f64,
+    pub(crate) a: f64,
+    pub(crate) h: f64,
 }
 
 fn mm(x: f64) -> Length {
@@ -78,7 +78,7 @@ fn joined(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
 }
 
 /// The edges every sample of which `on` holds for.
-fn edges(body: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
+pub(crate) fn edges(body: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
     body.edges()
         .filter(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => (0..=4)
@@ -89,7 +89,7 @@ fn edges(body: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
         .collect()
 }
 
-fn blended(
+pub(crate) fn blended(
     body: &Brep,
     edges: Vec<EdgeId>,
     (size, section): (f64, Section),
@@ -131,7 +131,7 @@ fn under(
 
 /// The body with `rim`, the seam of its hole or boss turned `seam` degrees from `+x`, and the rim's
 /// edges: two where the seam is within the body.
-fn part(rim: Rim, seam: f64) -> (Brep, Vec<EdgeId>) {
+pub(crate) fn part(rim: Rim, seam: f64) -> (Brep, Vec<EdgeId>) {
     let big = rim.big;
     let raw = bx([0.0; 3], [60.0, 50.0, TOP]);
     let corner = edges(&raw, |q| q.x.abs() < 1e-9 && (q.z - TOP).abs() < 1e-9);
@@ -178,14 +178,14 @@ fn vol(b: &Brep) -> f64 {
 }
 
 /// What `made` has less than `body` at a hole's rim, or more at a boss's.
-fn moved(of: Of, body: &Brep, made: &Brep) -> f64 {
+pub(crate) fn moved(of: Of, body: &Brep, made: &Brep) -> f64 {
     match of {
         Of::Hole => vol(body) - vol(made),
         Of::Boss => vol(made) - vol(body),
     }
 }
 
-const SECTIONS: [Section; 2] = [Section::Chord, Section::Circle];
+pub(crate) const SECTIONS: [Section; 2] = [Section::Chord, Section::Circle];
 
 /// What the blend takes off a hole's rim, or fills in at a boss's, integrated without a kernel.
 /// The chamfer in the planes through the axis: its foot `size` along the flat and on along the
