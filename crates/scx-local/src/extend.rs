@@ -197,7 +197,7 @@ use crate::loops::{
 };
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
-use crate::replace::{NewCurve, Work, absent};
+use crate::replace::{NewCurve, Work, absent, closure, restarted};
 use crate::runs_on::Meter;
 use crate::seams::ball::{self, Lifted, Unlaid};
 use crate::turns::{before, cut_range, holds_step, past, trimmed, whole_turn};
@@ -2848,7 +2848,7 @@ impl Grow<'_, '_> {
                 .foot()
                 .at;
         }
-        let t1 = match curve.domain().period() {
+        let mut t1 = match curve.domain().period() {
             Some(per) if closed => t0 + per,
             Some(per) => {
                 let t1 = curve
@@ -2866,6 +2866,24 @@ impl Grow<'_, '_> {
         };
         if !closed && p0.distance(p1) <= tol {
             return Err(ExtendRefusal::Flips(e).into());
+        }
+        // A traced section that closes on itself may start anywhere, between the new ends too: the
+        // edge then runs on over that point, on the curve started again on its far side, as a
+        // replaced face's does. Only the shorter way is taken for it: an edge that has turned round
+        // is as good as the whole curve long that way.
+        if t1 < t0
+            && !closed
+            && new.is_some()
+            && let Some(d) = closure(&curve, tol)
+            && 2.0 * (t0 - t1) > d.length()
+        {
+            if let Curve::Nurbs(net) = &curve {
+                self.pay(net.points().len() as u64)?;
+            }
+            if let Some(again) = restarted(&curve, 0.5 * (t0 + t1), tol) {
+                curve = again;
+                t1 += d.length();
+            }
         }
         match Extent1d::new(t0, t1) {
             Some(ivl) if t1 > t0 => Ok((curve, ivl)),
@@ -5277,9 +5295,9 @@ pub(crate) fn uv_holds(f: FaceId, read: UvLoops, res: Resolution) -> Result<bool
     }
 }
 
-/// A piece of a mate's section: how far its own nearest point is from the picked edge's middle,
-/// that point, and the piece's curve.
-type Near = (f64, Point3, Curve);
+/// A piece of a mate's section: how far it is from the picked edge's middle, its nearest point, its
+/// two ends and the middle of its span, and its curve.
+type Near = (f64, [Point3; 4], Curve);
 
 /// The section's `pieces`, the nearest to `mid` (the picked edge's middle, for a mate) first:
 /// each by its own nearest point over its span, an analytic piece's foot past its span
@@ -5301,15 +5319,17 @@ fn by_nearness(
         let foot = piece
             .curve
             .foot_within_metered(&piece.span, mid, inv, budget, stop)?;
-        out.push((foot.distance, foot.point, piece.curve));
+        let [a, m, b] =
+            [piece.span.min(), piece.span.mid(), piece.span.max()].map(|t| piece.curve.point(t));
+        out.push((foot.distance, [foot.point, a, m, b], piece.curve));
     }
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok(out)
 }
 
-/// Whether another of `pieces` ([`by_nearness`]) is as near as the first, within `tol`, and its
-/// nearest point is not on the first one's curve too, as it is for two arcs of one circle and for
-/// curves that cross there.
+/// Whether another of `pieces` ([`by_nearness`]) is as near as the first, within `tol`, and runs
+/// on another curve: its nearest point, its ends or its middle are off the first one's. Two arcs of
+/// one circle are one curve.
 fn two_as_near(
     pieces: &[Near],
     tol: f64,
@@ -5319,12 +5339,14 @@ fn two_as_near(
     let Some(((least, _, first), rest)) = pieces.split_first() else {
         return Ok(false);
     };
-    for (_, at, _) in rest.iter().take_while(|(dist, ..)| dist - least <= tol) {
-        stop.check()?;
-        budget.charge(1)?;
-        let on = first.invert_within(*at, None, budget, stop)?;
-        if on.foot().distance > tol {
-            return Ok(true);
+    for (_, places, _) in rest.iter().take_while(|(dist, ..)| dist - least <= tol) {
+        for at in places {
+            stop.check()?;
+            budget.charge(1)?;
+            let on = first.invert_within(*at, None, budget, stop)?;
+            if on.foot().distance > tol {
+                return Ok(true);
+            }
         }
     }
     Ok(false)

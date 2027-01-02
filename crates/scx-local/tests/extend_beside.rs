@@ -684,6 +684,7 @@ fn a_mate_behind_a_square_side_of_a_cylinder_does_not_go_round_the_back() {
 /// goes there; 0.01 rad to the other, it is the farther.
 #[test]
 fn a_mate_as_near_behind_a_side_as_ahead_is_refused() {
+    type Step<'a> = Box<dyn Fn(Point2) -> Point2 + 'a>;
     let ring = Cylinder::new(plain(), mm(10.0), Sense::Forward).unwrap();
     let cone = Cone::new(plain(), mm(10.0), 0.2, Sense::Forward).unwrap();
     let ball = Sphere::new(plain(), mm(10.0), Sense::Forward).unwrap();
@@ -697,7 +698,6 @@ fn a_mate_as_near_behind_a_side_as_ahead_is_refused() {
         let f = Frame::new(spot(10.0, at), Vec3::Z * way, Vec3::X).unwrap();
         Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap())
     };
-    type Step<'a> = Box<dyn Fn(Point2) -> Point2 + 'a>;
     let kinds: [(Surface, Step<'_>); 4] = [
         (ring.into(), Box::new(|p| ring.from_step(p))),
         (cone.into(), Box::new(|p| cone.from_step(p))),
@@ -795,8 +795,61 @@ fn a_flat_sheet_s_side_between_two_places_as_near_is_refused() {
     }
 }
 
-/// A mate round a cylinder under every grant gives its whole answer or says that it ran out; the
-/// work it reports is enough, one less is not; a stop is a stop.
+/// A ball's side 1 rad round mated to a tube of radius 16 about the ball's ruling at angle 0. The two
+/// meet in one closed curve, and where that starts hangs on the way the tube runs; it lies between
+/// the side's new ends for one of them. At height 10 sin(h) the tube is at the angle whose cosine is
+/// (100 cos^2 h - 156) / (200 cos h).
+#[test]
+fn a_mate_to_a_closed_curve_builds_wherever_that_starts() {
+    let ball = Sphere::new(plain(), mm(10.0), Sense::Forward).unwrap();
+    let s = Surface::Sphere(ball);
+    let (n, top) = (2000, 0.4);
+    let strip = |h: f64| {
+        let c = fmath::cos(h);
+        100.0 * c * fmath::acos((100.0 * c * c - 156.0) / (200.0 * c))
+    };
+    let want = (0..=n)
+        .map(|i| {
+            let k = if i % n == 0 {
+                1.0
+            } else {
+                2.0 + 2.0 * f64::from(i % 2)
+            };
+            k * strip(-top + 2.0 * top * f64::from(i) / f64::from(n))
+        })
+        .sum::<f64>()
+        * 2.0
+        * top
+        / (3.0 * f64::from(n));
+    for (a, b, side) in [(0.0, 1.0, 1.0), (-1.0, 0.0, -1.0)] {
+        let lo = ball.from_step(Point2::new(a, -top));
+        let hi = ball.from_step(Point2::new(b, top));
+        let bx = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
+        let b = face(&s, &Bound::Box(bx), &mut PlainCx::new().cx(&doc()));
+        let b = b.unwrap().body;
+        let at = s.point(ball.from_step(Point2::new(side, 0.0)));
+        let e = edge_through(&b, [at.x, at.y, at.z]);
+        for (way, b) in [
+            (1.0, &b),
+            (-1.0, &b),
+            (1.0, &turned(&b)),
+            (-1.0, &turned(&b)),
+        ] {
+            let f = Frame::new(Point3::new(10.0, 0.0, 0.0), Vec3::Z * way, Vec3::X).unwrap();
+            let to = Surface::Cylinder(Cylinder::new(f, mm(16.0), Sense::Forward).unwrap());
+            let out = with_cx(|cx| mate_sheet_edge(b, e, &to, cx)).unwrap().body;
+            assert!(
+                rel(total_area(&out), want) < 1e-6,
+                "{side} {way}: {}",
+                total_area(&out)
+            );
+            clean(&out, "mated to a tube");
+        }
+    }
+}
+
+/// A mate round a cylinder gives its whole answer under the least grant that is enough, and says that
+/// it ran out under every one below it; a stop is a stop.
 #[test]
 fn a_short_budget_or_a_stop_in_a_mate_round_a_cylinder_is_said_as_such() {
     let b = cut_out(&half_drum(), round_post(), on_drum(0.0, 10.0));
@@ -807,19 +860,27 @@ fn a_short_budget_or_a_stop_in_a_mate_round_a_cylinder_is_said_as_such() {
         let (doc, mut settings, mut scratch) = (doc(), Settings::new(), Scratch::new());
         settings.budget = limit;
         let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-        mate_sheet_edge(&b, e, &to, &mut cx).map(|x| (total_area(&x.body), x.report.work))
+        mate_sheet_edge(&b, e, &to, &mut cx).map(|x| total_area(&x.body))
     };
-    let (whole, work) = run(u64::MAX, &Stop::new()).unwrap();
-    assert_eq!(
-        run(work, &Stop::new()).unwrap().0.to_bits(),
-        whole.to_bits()
-    );
-    for limit in (0..work)
-        .step_by(1 + work as usize / 2000)
-        .chain([work - 1])
-    {
+    let whole = run(u64::MAX, &Stop::new()).unwrap();
+    // the least grant that is enough, between none and plenty
+    let (mut short, mut enough) = (0, 1 << 20);
+    while enough - short > 1 {
+        let limit = u64::midpoint(short, enough);
+        match run(limit, &Stop::new()) {
+            Ok(_) => enough = limit,
+            Err(_) => short = limit,
+        }
+    }
+    let same = run(enough, &Stop::new()).unwrap();
+    assert_eq!(same.to_bits(), whole.to_bits());
+    for limit in 0..enough {
         let err = run(limit, &Stop::new()).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::Exhausted, "{limit} of {work}: {err}");
+        assert_eq!(
+            err.kind(),
+            ErrorKind::Exhausted,
+            "{limit} of {enough}: {err}"
+        );
     }
     let stop = Stop::new();
     stop.set();

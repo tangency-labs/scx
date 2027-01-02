@@ -20,9 +20,10 @@
 //!
 //! Against the pin: the pin takes the first section curve, in its intersector's order, that
 //! both extended neighbours hit; here the pieces are tried nearest the edge's middle first, an
-//! order that does not depend on the intersector's, and two as near are refused. The pin trims the extended surface to the
-//! new trims' uv box joined with the old box, or keeps the old surface where the new trims fit
-//! it; here the face takes the whole extension (the face itself is the same).
+//! order that does not depend on the intersector's, and two as near are refused. The pin trims
+//! the extended surface to the new trims' uv box joined with the old box, or keeps the old
+//! surface where the new trims fit it; here the face takes the whole extension (the face itself
+//! is the same).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
