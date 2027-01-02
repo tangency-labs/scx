@@ -41,6 +41,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::matrix::Matrix;
 use scx_num::qp::{DenseRows, QpError, QpOutcome, QpRows, dual_qp};
 use scx_num::vector2d::{Point2, Vec2};
@@ -99,6 +100,16 @@ pub struct GeneralHoleSheet {
     /// rational representation of `input.sides[k].curve`, `false` if approximated via quintic
     /// Hermite interpolation (requiring post-build continuous `C^0` gap verification).
     pub side_c0_exact: Vec<bool>,
+    /// The pre-world-shift corner-local normalized homogeneous nets (centred at `local_origin`
+    /// and scaled to `O(1)`), kept so the bulge proof runs with full `f64` precision regardless
+    /// of how far the corner sits from the world origin.
+    pub(crate) local_nets: Vec<HomNet>,
+    /// The shared corner-local origin subtracted before Stage 1/2 solving.
+    pub(crate) local_origin: Point3,
+    /// Outward-rounded interval upper bound (in mm) on the maximum surface displacement
+    /// `sup_{(u,v)} ||S_world(u,v) - (local_origin + local_scale * S_local(u,v))||` introduced
+    /// when shifting `local_nets` back into world coordinates.
+    pub(crate) world_shift_err: f64,
 }
 
 /// Outer tangency constraint kind for a side of the hole.
@@ -231,11 +242,11 @@ pub fn build_sheet(
 
     // 3. Solve all interior and first-interior-row control points via the 2-stage exact-G1
     //    thin-plate + same-sign convexity-QP solver (in shifted, normalized coordinates).
-    let hom_nets = solve_control_nets(input, &outer_kind, &wts, &pts, budget, stop)?;
+    let solved = solve_control_nets(input, &outer_kind, &wts, &pts, budget, stop)?;
 
     // 4. Construct the N rational single-span Bézier NurbsSurface<3> patches.
     let mut surfaces = Vec::with_capacity(n);
-    for (k, hnet) in hom_nets.iter().enumerate() {
+    for (k, hnet) in solved.world_nets.iter().enumerate() {
         stop.check()?;
         budget.charge(1)?;
         let mut knots_u = Vec::with_capacity(2 * (hnet.p + 1));
@@ -267,7 +278,16 @@ pub fn build_sheet(
     }
 
     // 5. Assemble the topological B-rep sheet.
-    assemble_sheet(surfaces, side_c0_exact, doc, budget, stop)
+    assemble_sheet(
+        surfaces,
+        side_c0_exact,
+        solved.local_nets,
+        solved.local_origin,
+        solved.world_shift_err,
+        doc,
+        budget,
+        stop,
+    )
 }
 
 /// Converts a single [`HoleSide`] into its left (`V_{k-1} \to M_k`) and right (`M_k \to V_k`)
@@ -1211,8 +1231,19 @@ fn elevate_hom_net_once(net: &HomNet) -> HomNet {
     }
 }
 
+/// Output of [`solve_control_nets`]: both the world-space nets stitched into the B-rep and the
+/// pre-shift corner-local normalized nets together with a certified interval bound on the
+/// displacement introduced by shifting back to world coordinates.
+struct SolvedNets {
+    world_nets: Vec<HomNet>,
+    local_nets: Vec<HomNet>,
+    local_origin: Point3,
+    world_shift_err: f64,
+}
+
 /// Solves all interior and first-interior-row control points of the `N` rational sector nets in
-/// shifted, normalized coordinates and returns the final world-space homogeneous [`HomNet`]s:
+/// shifted, normalized coordinates and returns both the final world-space homogeneous [`HomNet`]s
+/// and the full-precision pre-shift corner-local nets:
 /// - **Stage 1 (degree `(5, 5)`):** global exact-`G^1` 3D thin-plate + light membrane energy QP
 ///   (`dual_qp`), subject to positive cylinder steps and supporting face/cylinder half-spaces on
 ///   same-sign corners.
@@ -1229,7 +1260,7 @@ fn solve_control_nets(
     pts: &[[[Point3; 6]; 6]],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<HomNet>, GeneralHoleError> {
+) -> Result<SolvedNets, GeneralHoleError> {
     let n = pts.len();
     stop.check()?;
     budget.charge(n as u64)?;
@@ -1290,6 +1321,84 @@ fn solve_control_nets(
         }
         norm_row5.push(nr5);
         norm_col5.push(nc5);
+    }
+
+    // Snap normalized outer boundary points on Plane sides onto their exact plane in
+    // corner-local coordinates so world-origin rounding (e.g. ~5e-12 mm at 27 m) never
+    // introduces spurious out-of-plane curvature noise into `local_nets`. Step 6 restores
+    // exact unshifted `orig_row5_hom`/`orig_col5_hom` on `world_nets` and bounds the
+    // resulting displacement rigorously in `world_shift_err`.
+    let plane_of = |side_k: usize| -> Option<(Vec3, Vec3)> {
+        if let Some(OuterConstraint::Plane { point, normal }) = outer_kind.get(side_k) {
+            let n_u = normal.normalized()?.as_vec();
+            let qn = (*point - origin) * inv_scale;
+            Some((qn, n_u))
+        } else {
+            None
+        }
+    };
+    let snap_to_plane = |p: &mut Vec3, qn: Vec3, n_u: Vec3| {
+        let off = (*p - qn).dot(n_u);
+        if off.is_finite() && off.abs() <= 1.0e-9 {
+            *p -= n_u * off;
+        }
+    };
+    for k in 0..n {
+        let prev = (k + n - 1) % n;
+        if let Some((qn, n_u)) = plane_of(k) {
+            if let Some(r5) = norm_row5.get_mut(k) {
+                for p in r5.iter_mut().take(5) {
+                    snap_to_plane(p, qn, n_u);
+                }
+            }
+            if let Some(c5) = norm_col5.get_mut(prev) {
+                for p in c5.iter_mut().take(5) {
+                    snap_to_plane(p, qn, n_u);
+                }
+            }
+        }
+    }
+    for k in 0..n {
+        let next = (k + 1) % n;
+        let Some(mut v) = norm_row5.get(k).map(|r| r[5]) else {
+            continue;
+        };
+        match (plane_of(k), plane_of(next)) {
+            (Some((q1, n1)), Some((q2, n2))) => {
+                let d1 = (q1 - v).dot(n1);
+                let d2 = (q2 - v).dot(n2);
+                let dot12 = n1.dot(n2);
+                let det = 1.0 - dot12 * dot12;
+                if det > 1.0e-12 {
+                    let a1 = (d1 - dot12 * d2) / det;
+                    let a2 = (d2 - dot12 * d1) / det;
+                    let delta = n1 * a1 + n2 * a2;
+                    if delta.length() <= 1.0e-9 {
+                        v += delta;
+                    }
+                } else {
+                    snap_to_plane(&mut v, q1, n1);
+                }
+            }
+            (Some((q1, n1)), None) => snap_to_plane(&mut v, q1, n1),
+            (None, Some((q2, n2))) => snap_to_plane(&mut v, q2, n2),
+            (None, None) => {}
+        }
+        if let Some(r5) = norm_row5.get_mut(k) {
+            r5[5] = v;
+        }
+        if let Some(c5) = norm_col5.get_mut(k) {
+            c5[5] = v;
+        }
+    }
+    outer_pts_norm.clear();
+    for (r5, c5) in norm_row5.iter().zip(&norm_col5) {
+        for &v in r5 {
+            outer_pts_norm.push(v);
+        }
+        for &v in c5.iter().take(5) {
+            outer_pts_norm.push(v);
+        }
     }
 
     // 2. Build exact linear G1 control-net parameterization for Stage 1.
@@ -2022,9 +2131,17 @@ fn solve_control_nets(
         5
     };
 
-    // 6. Unscale to world space and restore exact unshifted (degree-elevated) outer boundaries.
+    // 6. Unscale to world space, restore exact unshifted (degree-elevated) outer boundaries,
+    //    and compute a certified outward-rounded interval bound on the maximum surface
+    //    displacement introduced by the world-coordinate shift.
     let m = final_deg + 1;
     let mut world_nets = Vec::with_capacity(n);
+    let mut world_shift_err = 0.0_f64;
+    let ox_ivl = Ivl::from(origin.x);
+    let oy_ivl = Ivl::from(origin.y);
+    let oz_ivl = Ivl::from(origin.z);
+    let scale_ivl = Ivl::from(scale);
+
     for (k, hnet) in norm_hom.iter().enumerate() {
         let (Some(r5_h), Some(c5_h)) = (orig_row5_hom.get(k), orig_col5_hom.get(k)) else {
             return Err(GeneralHoleError::TooFewSides { count: n });
@@ -2037,7 +2154,9 @@ fn solve_control_nets(
         }
 
         let mut wpts = Vec::with_capacity(m * m);
+        let mut w_min = f64::INFINITY;
         for &[wx, wy, wz, w] in &hnet.pts {
+            w_min = w_min.min(w);
             let p = Point3::new(
                 origin.x + (wx / w) * scale,
                 origin.y + (wy / w) * scale,
@@ -2055,6 +2174,44 @@ fn solve_control_nets(
                 *slot = ch;
             }
         }
+
+        // Certify `max_{i,j} ||P_world - (origin + scale * P_local)||` (plus any weight
+        // mismatch on restored outer rows) in outward-rounded interval arithmetic.
+        let mut max_local_rad = 1.0_f64;
+        for &[lx, ly, lz, lw] in &hnet.pts {
+            let pl = Vec3::new(lx / lw, ly / lw, lz / lw);
+            max_local_rad = max_local_rad.max(pl.length());
+        }
+        for (&[lx, ly, lz, lw], &[wx, wy, wz, ww]) in hnet.pts.iter().zip(&wpts) {
+            let pw_x = Ivl::from(wx) / Ivl::from(ww);
+            let pw_y = Ivl::from(wy) / Ivl::from(ww);
+            let pw_z = Ivl::from(wz) / Ivl::from(ww);
+            let pl_x = Ivl::from(lx) / Ivl::from(lw);
+            let pl_y = Ivl::from(ly) / Ivl::from(lw);
+            let pl_z = Ivl::from(lz) / Ivl::from(lw);
+            let dx = (pw_x - ox_ivl) - scale_ivl * pl_x;
+            let dy = (pw_y - oy_ivl) - scale_ivl * pl_y;
+            let dz = (pw_z - oz_ivl) - scale_ivl * pl_z;
+            let pos_err = (dx * dx + dy * dy + dz * dz).sqrt();
+            let dw = Ivl::from(ww) - Ivl::from(lw);
+            let dw_hi = dw.lo.abs().max(dw.hi.abs());
+            let w_err = if dw_hi > 0.0 && w_min.is_finite() && w_min > 0.0 {
+                // Rational Bézier perturbation from weight difference `|dw|` across unit-radius net.
+                let diam = Ivl::from(2.0) * scale_ivl * Ivl::from(max_local_rad);
+                (Ivl::from(dw_hi) * diam / Ivl::from(w_min)).hi
+            } else if dw_hi > 0.0 {
+                f64::INFINITY
+            } else {
+                0.0
+            };
+            let pt_err = (pos_err + Ivl::from(w_err)).hi;
+            if pt_err.is_finite() {
+                world_shift_err = world_shift_err.max(pt_err);
+            } else {
+                world_shift_err = f64::INFINITY;
+            }
+        }
+
         world_nets.push(HomNet {
             p: final_deg,
             q: final_deg,
@@ -2062,7 +2219,12 @@ fn solve_control_nets(
         });
     }
 
-    Ok(world_nets)
+    Ok(SolvedNets {
+        world_nets,
+        local_nets: norm_hom,
+        local_origin: origin,
+        world_shift_err,
+    })
 }
 
 /// Accumulates the dimensionless `G^1` normal-field tangency energy
@@ -3285,9 +3447,13 @@ fn build_point_convex_rows(
 }
 
 /// Assembles the `N` sector surfaces into a single manifold B-rep sheet.
+#[allow(clippy::too_many_arguments)]
 fn assemble_sheet(
     surfaces: Vec<NurbsSurface<3>>,
     side_c0_exact: Vec<bool>,
+    local_nets: Vec<HomNet>,
+    local_origin: Point3,
+    world_shift_err: f64,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -3407,6 +3573,9 @@ fn assemble_sheet(
         spokes,
         surfaces,
         side_c0_exact,
+        local_nets,
+        local_origin,
+        world_shift_err,
     })
 }
 

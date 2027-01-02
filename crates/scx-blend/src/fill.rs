@@ -90,7 +90,7 @@ use crate::corner::curved::{
 use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, Order2Fill, ask_of, room_and_cut, smooth_planar};
 use crate::general_hole::certify::{
-    certify_outer_seams, certify_sheet_bulge, certify_sheet_no_fold,
+    certify_outer_seams, certify_sheet_bulge_with_local, certify_sheet_no_fold,
 };
 use crate::general_hole::eval::HoleEvaluator;
 use crate::general_hole::sheet::build_sheet;
@@ -1060,7 +1060,16 @@ pub fn general_hole_fill(
         certify_outer_seams(&input, &built.surfaces, &built.side_c0_exact, budget, stop)?;
     let bulge = if let Some(bulge_axis) = input.bulge_away_from {
         let hollow_limit = input.hollow_limit.mm();
-        let bcert = certify_sheet_bulge(&built.surfaces, bulge_axis, hollow_limit, budget, stop)?;
+        let bcert = certify_sheet_bulge_with_local(
+            &built.surfaces,
+            &built.local_nets,
+            built.local_origin,
+            built.world_shift_err,
+            bulge_axis,
+            hollow_limit,
+            budget,
+            stop,
+        )?;
         match bcert.outcome {
             BulgeOutcome::Proved => Some(bcert),
             BulgeOutcome::Hollow => {
@@ -1087,12 +1096,37 @@ pub fn general_hole_fill(
     } else {
         None
     };
+    // Map the N built outer rims (one per GeneralHoleInput side) back into the `2 * m` slots
+    // expected by `add_fill` (even = section `i`, odd = spring `i`: empty for `Point`, both
+    // half-spring rims concatenated for `Crease`, single rim for all other spring forms).
+    let mut raw_rims = built.rims.into_iter();
+    let mut rims = Vec::with_capacity(2 * hole.sections.len());
+    for spring in &hole.springs {
+        let mut next_rim = || {
+            raw_rims.next().ok_or(FillError::Patch(PatchError::Defect {
+                why: "a general hole rim",
+            }))
+        };
+        rims.push(next_rim()?);
+        match spring.form {
+            SpringForm::Point => rims.push(Vec::new()),
+            SpringForm::Crease { .. } => {
+                let mut combined = next_rim()?;
+                combined.extend(next_rim()?);
+                rims.push(combined);
+            }
+            SpringForm::Parabola { .. }
+            | SpringForm::Cubic { .. }
+            | SpringForm::Arc { .. }
+            | SpringForm::Curved { .. } => rims.push(next_rim()?),
+        }
+    }
     Ok(SetbackFill {
         hole,
         sheet: built.body,
         made: FillMade::GeneralHole(GeneralHoleMade {
             faces: built.faces,
-            rims: built.rims,
+            rims,
             cert,
             bulge,
             outer_seams,
@@ -1130,34 +1164,32 @@ pub fn blend_with_general_hole(
     if body.resolution() != cx.doc.resolution() {
         return Err(crate::InsertError::OtherDocument);
     }
-    let mut budget = cx.budget();
-    let res = cx.doc.resolution();
-    let plan = crate::plan::plan_under(
-        body,
-        asks,
-        res.approx(),
-        &mut budget,
-        cx.stop,
-        opts.reads(cx.settings.proofs),
-    )
-    .map_err(crate::insert::asks_unread)?;
-    let mut routes = Vec::with_capacity(plan.corners().len());
-    for c in plan.corners() {
-        let route =
-            crate::corner::classify_within(body, &plan, asks, c, opts, &mut budget, cx.stop)?;
-        routes.push((c.vertex(), route));
-    }
-    let made =
-        *crate::insert::once_general_hole(body, &plan, asks, &routes, opts, &mut budget, cx)?;
-    crate::room::room(&made.0, &made.2, &made.3, &mut budget, cx)?;
-    let work = budget.uncounted();
-    cx.scratch.note_charged(work);
-    let report = scx_brep::op::Report::new(Vec::new(), Vec::new(), Vec::new(), work);
-    Ok(crate::Blended::new(
-        scx_brep::op::Done::new(made.0, made.1, report),
-        made.2,
-        made.3,
-    ))
+    crate::balance::route(cx, |budget, cx| {
+        let res = cx.doc.resolution();
+        let plan = crate::plan::plan_under(
+            body,
+            asks,
+            res.approx(),
+            budget,
+            cx.stop,
+            opts.reads(cx.settings.proofs),
+        )
+        .map_err(crate::insert::asks_unread)?;
+        let mut routes = Vec::with_capacity(plan.corners().len());
+        for c in plan.corners() {
+            let route =
+                crate::corner::classify_within(body, &plan, asks, c, opts, budget, cx.stop)?;
+            routes.push((c.vertex(), route));
+        }
+        let made = *crate::insert::once_general_hole(body, &plan, asks, &routes, opts, budget, cx)?;
+        crate::room::room(&made.0, &made.2, &made.3, budget, cx)?;
+        let report = scx_brep::op::Report::new(Vec::new(), Vec::new(), Vec::new(), 0);
+        Ok(crate::Blended::new(
+            scx_brep::op::Done::new(made.0, made.1, report),
+            made.2,
+            made.3,
+        ))
+    })
 }
 
 /// The fill a blend pass builds at a setback corner (rows `PT12`, PF901 group 16, PF911,

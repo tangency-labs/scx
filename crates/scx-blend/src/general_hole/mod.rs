@@ -19,6 +19,7 @@
 //! boundary geometry.
 
 use core::fmt;
+use std::sync::Arc;
 
 use scx_base::error::ErrorKind;
 use scx_brep::{Brep, Entity, FaceId, FaceSide, Located, Locus, VertexId};
@@ -30,7 +31,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::NurbsSurfaceError;
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, SurfaceError};
 
@@ -570,18 +571,15 @@ impl GeneralHoleInput {
                 count: hole.sections.len() + hole.springs.len(),
             });
         }
-        let n = 2 * m;
-        if n < 3 {
-            return Err(GeneralHoleError::TooFewSides { count: n });
-        }
-
-        let mut sides = Vec::with_capacity(n);
+        let mut sides = Vec::with_capacity(2 * m);
         let mut outward_sum = Vec3::ZERO;
-        let mut corners = Vec::with_capacity(n);
+        let mut corners = Vec::with_capacity(2 * m);
         let mut radii = Vec::with_capacity(m);
         let mut has_convex = false;
         let mut has_concave = false;
         let mut has_chord = false;
+        let mut has_inflected_cubic = false;
+        let mut crease_checks: Vec<(Vec3, Vec3)> = Vec::new();
 
         for k in 0..m {
             stop.check()?;
@@ -589,18 +587,18 @@ impl GeneralHoleInput {
             let section = hole
                 .sections
                 .get(k)
-                .ok_or(GeneralHoleError::TooFewSides { count: n })?;
+                .ok_or(GeneralHoleError::TooFewSides { count: sides.len() })?;
             let spring = hole
                 .springs
                 .get(k)
-                .ok_or(GeneralHoleError::TooFewSides { count: n })?;
+                .ok_or(GeneralHoleError::TooFewSides { count: sides.len() })?;
             let prev_spring = hole
                 .springs
                 .get((k + m - 1) % m)
-                .ok_or(GeneralHoleError::TooFewSides { count: n })?;
+                .ok_or(GeneralHoleError::TooFewSides { count: sides.len() })?;
 
-            // --- Side 2k: round end section ---
-            let side_idx = 2 * k;
+            // --- Round end section ---
+            let side_idx = sides.len();
             let (sec_surface, sec_flip, sec_order) = match section.form {
                 SectionForm::Arc { centre, radius } => {
                     let z = section
@@ -816,43 +814,119 @@ impl GeneralHoleInput {
             });
             corners.push(section.ends[1]);
 
-            // --- Side 2k + 1: spring curve on adjacent face ---
-            let sp_idx = 2 * k + 1;
+            // --- Spring curve(s) on adjacent face(s) ---
             match spring.form {
+                SpringForm::Point => {
+                    // No spring side: the two adjacent sections meet directly at `section.ends[1]`.
+                }
+                SpringForm::Crease {
+                    inner: [a, b], at, ..
+                } => {
+                    // Two quadratic Bézier half-springs meeting at the sharp edge cut `at`
+                    // (`PF5177`): `[p, a, at]` on `spring.faces[0]` and `[at, b, q]` on
+                    // `spring.faces[1]`, each G^1 to its own face up to `at`.
+                    let [p, q] = spring.ends;
+                    let half_specs = [
+                        ([p, a, at], spring.faces[0], spring.normals[0], at),
+                        ([at, b, q], spring.faces[1], spring.normals[1], q),
+                    ];
+                    let mut face0_out_vec = None;
+                    for (h_idx, (controls, face_id, proved_n, end_pt)) in
+                        half_specs.into_iter().enumerate()
+                    {
+                        let sp_idx = sides.len();
+                        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+                            .map_err(|_| GeneralHoleError::DegenerateBoundary { side: sp_idx })?;
+                        let crv = NurbsCurve::new(
+                            kv,
+                            controls.iter().map(|pt| pt.to_array()).collect(),
+                            None,
+                        )
+                        .map_err(|_| GeneralHoleError::DegenerateBoundary { side: sp_idx })?;
+                        let over = Extent1d::new(0.0, 1.0)
+                            .ok_or(GeneralHoleError::DegenerateBoundary { side: sp_idx })?;
+                        let face = body
+                            .face(face_id)
+                            .ok_or(GeneralHoleError::UnsupportedSide { side: sp_idx })?;
+                        let face_surface = face.surface().clone();
+                        let mid_pt = Point3::ORIGIN
+                            + (controls[0].to_vec()
+                                + controls[1].to_vec() * 2.0
+                                + controls[2].to_vec())
+                                * 0.25;
+                        let face_out =
+                            face_outward_at(body, face_id, mid_pt, proved_n, sp_idx, budget, stop)?;
+                        if h_idx == 0 {
+                            face0_out_vec = Some(face_out);
+                        }
+                        let sp_flip = face.shell(FaceSide::Front).region().is_solid();
+                        outward_sum += face_out;
+                        sides.push(HoleSide {
+                            curve: Curve::Nurbs(Arc::new(crv)),
+                            over,
+                            neighbour: face_surface,
+                            outward_flip: sp_flip,
+                            order: SideOrder::G1,
+                            face: Some(face_id),
+                            proved_normal: proved_n,
+                        });
+                        corners.push(end_pt);
+                    }
+                    if let Some(n0) = face0_out_vec {
+                        crease_checks.push((q - at, n0));
+                    }
+                }
                 SpringForm::Parabola { .. }
                 | SpringForm::Cubic { .. }
                 | SpringForm::Arc { .. }
-                | SpringForm::Curved { .. } => {}
-                _ => return Err(GeneralHoleError::UnsupportedSide { side: sp_idx }),
-            }
-            let face_id = spring.faces[0];
-            let face = body
-                .face(face_id)
-                .ok_or(GeneralHoleError::UnsupportedSide { side: sp_idx })?;
-            let face_surface = face.surface().clone();
-            let sp_mid = spring.curve.point(spring.over.mid());
-            let face_out = face_outward_at(
-                body,
-                face_id,
-                sp_mid,
-                spring.normals[0],
-                sp_idx,
-                budget,
-                stop,
-            )?;
-            let sp_flip = face.shell(FaceSide::Front).region().is_solid();
-            outward_sum += face_out;
+                | SpringForm::Curved { .. } => {
+                    let sp_idx = sides.len();
+                    let face_id = spring.faces[0];
+                    let face = body
+                        .face(face_id)
+                        .ok_or(GeneralHoleError::UnsupportedSide { side: sp_idx })?;
+                    let face_surface = face.surface().clone();
+                    let sp_mid = spring.curve.point(spring.over.mid());
+                    let face_out = face_outward_at(
+                        body,
+                        face_id,
+                        sp_mid,
+                        spring.normals[0],
+                        sp_idx,
+                        budget,
+                        stop,
+                    )?;
+                    let sp_flip = face.shell(FaceSide::Front).region().is_solid();
+                    outward_sum += face_out;
+                    if let SpringForm::Cubic { inner: [a, b] } = spring.form {
+                        // An S-shaped planar cubic join between unequal collinear rounds
+                        // (`join_setback`) has opposite-sign control-polygon turns, so no
+                        // G^1 surface can have one-signed Gaussian curvature everywhere.
+                        let [p, q] = spring.ends;
+                        let s0 = (a - p).cross(b - a).dot(face_out);
+                        let s1 = (b - a).cross(q - b).dot(face_out);
+                        if s0 * s1 < 0.0 {
+                            has_inflected_cubic = true;
+                        }
+                    }
 
-            sides.push(HoleSide {
-                curve: spring.curve.clone(),
-                over: spring.over,
-                neighbour: face_surface,
-                outward_flip: sp_flip,
-                order: SideOrder::G1,
-                face: Some(face_id),
-                proved_normal: spring.normals[0],
-            });
-            corners.push(spring.ends[1]);
+                    sides.push(HoleSide {
+                        curve: spring.curve.clone(),
+                        over: spring.over,
+                        neighbour: face_surface,
+                        outward_flip: sp_flip,
+                        order: SideOrder::G1,
+                        face: Some(face_id),
+                        proved_normal: spring.normals[0],
+                    });
+                    corners.push(spring.ends[1]);
+                }
+            }
+        }
+
+        let n = sides.len();
+        if n < 3 {
+            return Err(GeneralHoleError::TooFewSides { count: n });
         }
 
         let outward_axis = outward_sum
@@ -890,16 +964,29 @@ impl GeneralHoleInput {
 
         // Same-sign curved corners must bend away from `bulge_away_from` (into material at an
         // all-convex corner, out of material at an all-concave corner); mixed-sign corners,
-        // chamfers, and corners meeting a hollow/opposite-curving neighbour face (where no G^1
-        // surface can bend one way everywhere) leave `bulge_away_from = None` (no-fold + outer
-        // G^1/C^0 checks still apply).
-        let mut bulge_away_from = if has_convex && !has_concave && !has_chord {
-            (-outward_axis.as_vec()).normalized()
-        } else if has_concave && !has_convex && !has_chord {
-            Some(outward_axis)
-        } else {
-            None
-        };
+        // chamfers, S-curve joins, saddle creases, and corners meeting a hollow/opposite-curving
+        // neighbour face (where no G^1 surface can bend one way everywhere) leave
+        // `bulge_away_from = None` (no-fold + outer G^1/C^0 checks still apply).
+        let mut bulge_away_from =
+            if has_convex && !has_concave && !has_chord && !has_inflected_cubic {
+                (-outward_axis.as_vec()).normalized()
+            } else if has_concave && !has_convex && !has_chord && !has_inflected_cubic {
+                Some(outward_axis)
+            } else {
+                None
+            };
+        if bulge_away_from.is_some() {
+            let all_convex = has_convex && !has_concave;
+            for (dq, n0) in crease_checks {
+                // At a convex corner, face 1's end `q` lies inside face 0's outward half-space
+                // (`(q - at) . n0 < 0`); the opposite sign is a saddle where no surface bulges.
+                let side_dot = dq.dot(n0);
+                if (all_convex && side_dot >= 0.0) || (!all_convex && side_dot <= 0.0) {
+                    bulge_away_from = None;
+                    break;
+                }
+            }
+        }
         if bulge_away_from.is_some() {
             let all_convex = has_convex && !has_concave;
             for side in &sides {

@@ -3695,6 +3695,14 @@ fn review3_3_post_build_outer_c0_and_g1_refusals() {
         ),
         "expected side 0 OuterBoundaryGapExceeded, got {err_c0:?}"
     );
+    if let GeneralHoleError::OuterBoundaryGapExceeded { at, .. } = err_c0 {
+        // Bumps are at x ≈ 1.0 and x ≈ 3.0 while the midpoint is (2.0, 0.0, 0.0) with zero gap;
+        // the reported witness point must lie near a bump, not at the midpoint.
+        assert!(
+            (at.x - 2.0).abs() > 0.5 && (at.x - 1.0).abs().min((at.x - 3.0).abs()) < 0.35,
+            "OuterBoundaryGapExceeded.at must point near the actual bump, got {at:?}"
+        );
+    }
     eprintln!("[Review3 #3] Refusals verified: G1='{err_g1}', C0='{err_c0}'");
 }
 
@@ -3742,4 +3750,533 @@ fn review2_5_metered_bernstein_budget_and_stop() {
         matches!(err, GeneralHoleError::Exhausted(_)),
         "tight budget inside Bernstein subdivision must return Exhausted, got {err:?}"
     );
+}
+
+/// Computes the origin reference volume for a single radius triple.
+fn origin_ref_vol(radii: [f64; 3]) -> f64 {
+    let doc = Document::default();
+    let stop = Stop::new();
+    let setback_opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+    let acc = RelAccuracy::new(1.0e-7).unwrap();
+    let base_body = box_20();
+    let asks = corner_asks_20(&base_body, radii);
+    let mut b = Budget::unlimited();
+    let bl = PlainCx::metered(&mut b, &doc, &stop, |cx| {
+        blend_with_general_hole(&base_body, &asks, &setback_opts, cx)
+    })
+    .unwrap_or_else(|e| panic!("origin {radii:?} failed: {e}"));
+    volume(
+        &bl.done.body,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap()
+    .value
+}
+
+/// Shared helper for Review #4 Must-Fix #1: checks `triples` on a turned 20 mm cube shifted
+/// `dist_mm` from the world origin against the origin-centered reference volumes.
+fn check_far_from_origin(dist_mm: f64, triples: &[[f64; 3]]) {
+    let doc = Document::default();
+    let stop = Stop::new();
+    let setback_opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+    let acc = RelAccuracy::new(1.0e-7).unwrap();
+
+    let triple_key = |r: [f64; 3]| -> [i32; 3] {
+        let mut k = [
+            (r[0] * 10.0) as i32,
+            (r[1] * 10.0) as i32,
+            (r[2] * 10.0) as i32,
+        ];
+        k.sort_unstable();
+        k
+    };
+    let mut ref_map = std::collections::BTreeMap::new();
+    for &radii in triples {
+        let key = triple_key(radii);
+        ref_map.entry(key).or_insert_with(|| origin_ref_vol(radii));
+    }
+
+    // Turned frame (double rotation) shifted `dist_mm` out from the origin.
+    let (s1, c1) = fmath::sin_cos(0.61);
+    let (s2, c2) = fmath::sin_cos(0.93);
+    let rot = |v: Vec3| -> Vec3 {
+        let v1 = Vec3::new(v.x * c1 + v.z * s1, v.y, -v.x * s1 + v.z * c1);
+        Vec3::new(v1.x, v1.y * c2 - v1.z * s2, v1.y * s2 + v1.z * c2)
+    };
+    let x_dir = rot(Vec3::X);
+    let y_dir = rot(Vec3::Y);
+    let z_dir = rot(Vec3::Z);
+    let shift_dir = Vec3::new(1.0, 1.3, 0.7).normalized().unwrap().as_vec();
+
+    let origin = Point3::ORIGIN + shift_dir * dist_mm;
+    let frame = Frame::new(origin, z_dir, x_dir).unwrap();
+    let turned = made::block(&frame, [mm(20.0); 3], &doc).unwrap().body;
+    let to_world = |lx: f64, ly: f64, lz: f64| origin + x_dir * lx + y_dir * ly + z_dir * lz;
+    let mids = [
+        to_world(10.0, 20.0, 20.0),
+        to_world(20.0, 10.0, 20.0),
+        to_world(20.0, 20.0, 10.0),
+    ];
+
+    for &radii in triples {
+        let ref_v = ref_map[&triple_key(radii)];
+        let asks: Vec<BlendAsk> = mids
+            .iter()
+            .zip(radii)
+            .map(|(&q, r)| BlendAsk {
+                edges: vec![edge_at(&turned, q)],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            })
+            .collect();
+        let mut b = Budget::unlimited();
+        let bl = PlainCx::metered(&mut b, &doc, &stop, |cx| {
+            blend_with_general_hole(&turned, &asks, &setback_opts, cx)
+        })
+        .unwrap_or_else(|e| panic!("dist={dist_mm}mm {radii:?} failed: {e}"));
+        let work = bl.done.report.work;
+        let mut b_chk = Budget::unlimited();
+        let report = PlainCx::metered(&mut b_chk, &doc, &stop, |cx| {
+            scx_check::check(&bl.done.body, cx, Scope::Full)
+        })
+        .unwrap();
+        assert!(
+            report.list.is_empty() && report.class == Class::Solid,
+            "dist={dist_mm}mm {radii:?} Scope::Full faults: {:?}",
+            report.list
+        );
+        let vol = volume(
+            &bl.done.body,
+            acc,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap()
+        .value;
+        let vdiff = (vol - ref_v).abs();
+        eprintln!(
+            "[Review4 far] dist={dist_mm:7.0}mm radii={radii:?} work={work:5} vol_diff={vdiff:.3e}"
+        );
+        assert!(
+            work < 25_000,
+            "dist={dist_mm}mm {radii:?} must stay well below Pass-2 blowup, got work={work}"
+        );
+        assert!(
+            vdiff < 1.0e-4,
+            "dist={dist_mm}mm {radii:?} volume mismatch: {vol} vs {ref_v} (diff {vdiff:.3e})"
+        );
+    }
+}
+
+/// Review #4 Must-Fix #1: far-from-origin invariance at `2.7 m` — `(1,2,3)` and all 3 orders of
+/// `(1,1,4)`.
+#[test]
+fn review4_far_from_origin_2_7m_group1() {
+    check_far_from_origin(
+        2_700.0,
+        &[
+            [1.0, 2.0, 3.0],
+            [1.0, 1.0, 4.0],
+            [1.0, 4.0, 1.0],
+            [4.0, 1.0, 1.0],
+        ],
+    );
+}
+
+/// Review #4 Must-Fix #1: far-from-origin invariance at `2.7 m` — `(2,2,2)`, `(1,1,8)`, `(1,3,6)`.
+#[test]
+fn review4_far_from_origin_2_7m_group2() {
+    check_far_from_origin(
+        2_700.0,
+        &[[2.0, 2.0, 2.0], [1.0, 1.0, 8.0], [1.0, 3.0, 6.0]],
+    );
+}
+
+/// Review #4 Must-Fix #1: far-from-origin invariance at `27 m` — `(1,2,3)` and all 3 orders of
+/// `(1,1,4)`.
+#[test]
+fn review4_far_from_origin_27m_group1() {
+    check_far_from_origin(
+        27_000.0,
+        &[
+            [1.0, 2.0, 3.0],
+            [1.0, 1.0, 4.0],
+            [1.0, 4.0, 1.0],
+            [4.0, 1.0, 1.0],
+        ],
+    );
+}
+
+/// Review #4 Must-Fix #1: far-from-origin invariance at `27 m` — `(2,2,2)`, `(1,1,8)`, `(1,3,6)`.
+#[test]
+fn review4_far_from_origin_27m_group2() {
+    check_far_from_origin(
+        27_000.0,
+        &[[2.0, 2.0, 2.0], [1.0, 1.0, 8.0], [1.0, 3.0, 6.0]],
+    );
+}
+
+/// Review #4 Smaller items:
+/// 1. Turned `R = 20` convex disc with equal radii `(2, 2, 2)` builds cleanly with fast Pass-1 work.
+/// 2. `blend_with_general_hole` routes through `balance::route`, so an exhausted run still records
+///    all spent scratch work (`cx.scratch.charged() > 0`).
+#[test]
+fn review4_turned_disc_r20_2_2_2_and_balance_route_accounting() {
+    use scx_brep::op::{Cx, NoTrace, Settings};
+
+    let doc = Document::default();
+    let stop = Stop::new();
+    let setback_opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+
+    // 1. Turned R = 20 convex disc with equal radii (2, 2, 2).
+    let (s1, c1) = fmath::sin_cos(0.55);
+    let (s2, c2) = fmath::sin_cos(0.83);
+    let rot = |v: Vec3| -> Vec3 {
+        let v1 = Vec3::new(v.x * c1 + v.z * s1, v.y, -v.x * s1 + v.z * c1);
+        Vec3::new(v1.x, v1.y * c2 - v1.z * s2, v1.y * s2 + v1.z * c2)
+    };
+    let origin = Point3::new(15.0, -25.0, 40.0);
+    let x_dir = rot(Vec3::X);
+    let y_dir = rot(Vec3::Y);
+    let z_dir = rot(Vec3::Z);
+    let frame = Frame::new(origin, z_dir, x_dir).unwrap();
+    let wall_r = 20.0_f64;
+    let cyl = made::cylinder(&frame, mm(wall_r), mm(20.0), &doc)
+        .unwrap()
+        .body;
+    let oct = made::block(&frame, [mm(wall_r + 5.0), mm(wall_r + 5.0), mm(25.0)], &doc)
+        .unwrap()
+        .body;
+    let mut b_bool = Budget::unlimited();
+    let disc = PlainCx::metered(&mut b_bool, &doc, &stop, |cx| {
+        scx_boolean::boolean(&cyl, &oct, scx_boolean::BooleanOp::Intersect, cx)
+    })
+    .unwrap()
+    .body;
+    let (s45, c45) = fmath::sin_cos(45.0_f64.to_radians());
+    let to_world = |lx: f64, ly: f64, lz: f64| origin + x_dir * lx + y_dir * ly + z_dir * lz;
+    let disc_asks = vec![
+        BlendAsk {
+            edges: vec![edge_at(&disc, to_world(0.5 * wall_r, 0.0, 20.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&disc, to_world(wall_r * c45, wall_r * s45, 20.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&disc, to_world(wall_r, 0.0, 10.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        },
+    ];
+    let mut b_disc = Budget::unlimited();
+    let disc_bl = PlainCx::metered(&mut b_disc, &doc, &stop, |cx| {
+        blend_with_general_hole(&disc, &disc_asks, &setback_opts, cx)
+    })
+    .unwrap_or_else(|e| panic!("turned disc R=20 (2,2,2) failed: {e}"));
+    let mut b_chk = Budget::unlimited();
+    let report = PlainCx::metered(&mut b_chk, &doc, &stop, |cx| {
+        scx_check::check(&disc_bl.done.body, cx, Scope::Full)
+    })
+    .unwrap();
+    assert!(
+        report.list.is_empty() && report.class == Class::Solid,
+        "turned disc R=20 (2,2,2) Scope::Full faults: {:?}",
+        report.list
+    );
+    eprintln!(
+        "[Review4 turned disc R=20 (2,2,2)] work={}",
+        disc_bl.done.report.work
+    );
+
+    // 2. balance::route accounting on blend_with_general_hole when budget is 1 unit short.
+    let body = box_20();
+    let asks = corner_asks_20(&body, [1.0, 2.0, 3.0]);
+    let mut scratch_full = Scratch::new();
+    let settings_full = Settings::new();
+    let mut cx_full = Cx::new(&doc, &settings_full, &mut scratch_full, &stop, &NoTrace);
+    let ok = blend_with_general_hole(&body, &asks, &setback_opts, &mut cx_full).unwrap();
+    let needed = ok.done.report.work;
+    assert!(needed > 10, "expected positive work, got {needed}");
+    assert_eq!(scratch_full.charged(), needed);
+
+    let mut scratch_short = Scratch::new();
+    let settings_short = Settings::new().with_budget(needed - 1);
+    let mut cx_short = Cx::new(&doc, &settings_short, &mut scratch_short, &stop, &NoTrace);
+    let err = blend_with_general_hole(&body, &asks, &setback_opts, &mut cx_short).unwrap_err();
+    assert_eq!(
+        err.kind(),
+        scx_base::error::ErrorKind::Exhausted,
+        "budget 1 unit short must return Exhausted, got {err:?}"
+    );
+    assert!(
+        scratch_short.charged() > 0,
+        "exhausted blend_with_general_hole must note spent scratch work via balance::route"
+    );
+    eprintln!(
+        "[Review4 balance::route] needed={needed}, short_budget={}, charged_on_err={}",
+        needed - 1,
+        scratch_short.charged()
+    );
+}
+
+/// Review #4 Complete `SpringForm` coverage:
+/// 1. `SpringForm::Crease` on a 2-round convex turn beside a sharp upright edge (5-sided hole,
+///    `PF5177` no-crease corner, 0 `Scope::Full` faults).
+/// 2. `SpringForm::Crease` on a 3-concave-round saddle between 3 convex sharp edges (9-sided
+///    saddle hole, 0 `Scope::Full` faults).
+/// 3. `SpringForm::Cubic` on a 2-round unequal seam join `(1, 2)` (4-sided S-curve join,
+///    0 `Scope::Full` faults).
+/// 4. `SpringForm::Point` where adjacent sections meet directly with zero spring side (3-sided
+///    hole, `rims` keeps 0-edge spring slots).
+#[test]
+fn review4_crease_turn_saddle_point_and_cubic_join() {
+    use scx_curve::Line;
+    use scx_testkit::bodies::made::{Region, Segment, Span};
+
+    let doc = Document::default();
+    let stop = Stop::new();
+    let setback_opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+
+    // 1. 2-round convex turn on a 20 mm cube (two top edges rounded, upright edge left sharp ->
+    //    `SpringForm::Crease` across the sharp upright edge).
+    let cube = box_20();
+    let turn_asks = vec![
+        BlendAsk {
+            edges: vec![edge_at(&cube, pt(10.0, 20.0, 20.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&cube, pt(20.0, 10.0, 20.0))],
+            size: Size::Radius(mm(3.0)),
+            section: Section::Circle,
+        },
+    ];
+    let mut b_turn = Budget::unlimited();
+    let turn_bl = PlainCx::metered(&mut b_turn, &doc, &stop, |cx| {
+        blend_with_general_hole(&cube, &turn_asks, &setback_opts, cx)
+    })
+    .unwrap_or_else(|e| panic!("SpringForm::Crease convex turn failed: {e}"));
+    let mut b_chk = Budget::unlimited();
+    let turn_rep = PlainCx::metered(&mut b_chk, &doc, &stop, |cx| {
+        scx_check::check(&turn_bl.done.body, cx, Scope::Full)
+    })
+    .unwrap();
+    assert!(
+        turn_rep.list.is_empty() && turn_rep.class == Class::Solid,
+        "SpringForm::Crease convex turn Scope::Full faults: {:?}",
+        turn_rep.list
+    );
+    assert_eq!(turn_bl.fills().len(), 1);
+    assert_eq!(
+        turn_bl.fills()[0].faces.len(),
+        5,
+        "2-round turn + 1 crease has 5 sectors"
+    );
+    eprintln!(
+        "[Review4 Crease turn (2,3)] faces=5 work={}",
+        turn_bl.done.report.work
+    );
+
+    // 2. 3-concave-round saddle (`PF5177`): union of three boxes meeting at saddle vertex
+    //    `(25, 25, 20)` with three concave rounds separated by three convex sharp edges
+    //    (3 `SpringForm::Crease` springs -> 9-sided saddle fill, 0 `Scope::Full` faults).
+    let make_box = |lo: [f64; 3], hi: [f64; 3]| -> Brep {
+        let f = Frame::new(pt(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
+        made::block(
+            &f,
+            [mm(hi[0] - lo[0]), mm(hi[1] - lo[1]), mm(hi[2] - lo[2])],
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let ba = make_box([0.0, 0.0, 0.0], [25.0, 25.0, 20.0]);
+    let bb = make_box([25.0, 0.0, 0.0], [50.0, 25.0, 40.0]);
+    let bc = make_box([25.0, 25.0, 0.0], [50.0, 50.0, 20.0]);
+    let mut b_u1 = Budget::unlimited();
+    let ab = PlainCx::metered(&mut b_u1, &doc, &stop, |cx| {
+        scx_boolean::boolean(&ba, &bb, scx_boolean::BooleanOp::Union, cx)
+    })
+    .unwrap()
+    .body;
+    let mut b_u2 = Budget::unlimited();
+    let saddle_body = PlainCx::metered(&mut b_u2, &doc, &stop, |cx| {
+        scx_boolean::boolean(&ab, &bc, scx_boolean::BooleanOp::Union, cx)
+    })
+    .unwrap()
+    .body;
+    let saddle_asks = vec![
+        BlendAsk {
+            edges: vec![edge_at(&saddle_body, pt(25.0, 12.5, 20.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&saddle_body, pt(37.5, 25.0, 20.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&saddle_body, pt(25.0, 25.0, 10.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        },
+    ];
+    let mut b_sad = Budget::unlimited();
+    let sad_bl = PlainCx::metered(&mut b_sad, &doc, &stop, |cx| {
+        blend_with_general_hole(&saddle_body, &saddle_asks, &setback_opts, cx)
+    })
+    .unwrap_or_else(|e| panic!("3-crease saddle failed: {e}"));
+    let mut b_chk2 = Budget::unlimited();
+    let sad_rep = PlainCx::metered(&mut b_chk2, &doc, &stop, |cx| {
+        scx_check::check(&sad_bl.done.body, cx, Scope::Full)
+    })
+    .unwrap();
+    assert!(
+        sad_rep.list.is_empty() && sad_rep.class == Class::Solid,
+        "3-crease saddle Scope::Full faults: {:?}",
+        sad_rep.list
+    );
+    assert_eq!(sad_bl.fills().len(), 1);
+    assert_eq!(
+        sad_bl.fills()[0].faces.len(),
+        9,
+        "3 concave rounds + 3 creases has 9 sectors"
+    );
+    eprintln!(
+        "[Review4 3-crease saddle (2,2,2)] faces=9 work={}",
+        sad_bl.done.report.work
+    );
+
+    // 3. 2-round unequal seam join (`SpringForm::Cubic`, radii 1 and 2 on a split-front prism).
+    let q = |x, y| scx_num::vector2d::Point2::new(x, y);
+    let segs = vec![
+        Segment::line(q(0.0, 0.0), q(5.0, 0.0)),
+        Segment::line(q(5.0, 0.0), q(10.0, 0.0)),
+        Segment::line(q(10.0, 0.0), q(10.0, 10.0)),
+        Segment::line(q(10.0, 10.0), q(0.0, 10.0)),
+        Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+    ];
+    let reg = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let prism = made::extrude(&reg, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &doc)
+        .unwrap()
+        .body;
+    let join_asks = vec![
+        BlendAsk {
+            edges: vec![edge_at(&prism, pt(2.5, 0.0, 10.0))],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&prism, pt(7.5, 0.0, 10.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        },
+    ];
+    let mut b_join = Budget::unlimited();
+    let join_bl = PlainCx::metered(&mut b_join, &doc, &stop, |cx| {
+        blend_with_general_hole(&prism, &join_asks, &BlendOptions::default(), cx)
+    })
+    .unwrap_or_else(|e| panic!("SpringForm::Cubic join (1,2) failed: {e}"));
+    let mut b_chk3 = Budget::unlimited();
+    let join_rep = PlainCx::metered(&mut b_chk3, &doc, &stop, |cx| {
+        scx_check::check(&join_bl.done.body, cx, Scope::Full)
+    })
+    .unwrap();
+    assert!(
+        join_rep.list.is_empty() && join_rep.class == Class::Solid,
+        "SpringForm::Cubic join Scope::Full faults: {:?}",
+        join_rep.list
+    );
+    assert_eq!(join_bl.fills().len(), 1);
+    assert_eq!(join_bl.fills()[0].faces.len(), 4);
+    eprintln!(
+        "[Review4 Cubic join (1,2)] faces=4 work={}",
+        join_bl.done.report.work
+    );
+
+    // 4. `SpringForm::Point`: take a 3-section equal-radius cube corner hole whose sections meet
+    //    directly at their endpoints (setback == radius) with zero-length `SpringForm::Point`
+    //    springs, and verify `from_setback_hole` emits 3 sides and `general_hole_fill` produces
+    //    a certified 3-sector sheet with empty spring rim slots.
+    let (_, _, mut pt_hole, _) = box_corner_hole([2.0, 2.0, 2.0]);
+    // Build a 3-sided equilateral triangle of chord sections on the (1,1,1) corner plane
+    // joined by `SpringForm::Point` springs (tests `from_setback_hole` + `general_hole_fill`
+    // rim-slot mapping for `SpringForm::Point` directly).
+    let tri_pts = [
+        pt(20.0, 18.0, 18.0),
+        pt(18.0, 20.0, 18.0),
+        pt(18.0, 18.0, 20.0),
+    ];
+    let n_tri = Vec3::new(1.0, 1.0, 1.0).normalized().unwrap().as_vec();
+    for i in 0..3 {
+        let p0 = tri_pts[i];
+        let p1 = tri_pts[(i + 1) % 3];
+        let dir = (p1 - p0).normalized().unwrap().as_vec();
+        let len = (p1 - p0).length();
+        let line = Line::new(p0, dir).unwrap();
+        pt_hole.sections[i].curve = Curve::Line(line);
+        pt_hole.sections[i].over = Extent1d::new(0.0, len).unwrap();
+        pt_hole.sections[i].ends = [p0, p1];
+        pt_hole.sections[i].form = crate::setback::SectionForm::Chord { normal: n_tri };
+
+        let zero_line = Line::new(p1, Vec3::X).unwrap();
+        pt_hole.springs[i].curve = Curve::Line(zero_line);
+        pt_hole.springs[i].over = Extent1d::new(0.0, 0.0).unwrap();
+        pt_hole.springs[i].ends = [p1, p1];
+        pt_hole.springs[i].form = crate::setback::SpringForm::Point;
+        pt_hole.springs[i].base = p1;
+    }
+    let mut b_pt = Budget::unlimited();
+    let pt_input = GeneralHoleInput::from_setback_hole(&cube, &pt_hole, &mut b_pt, &stop).unwrap();
+    assert_eq!(
+        pt_input.sides.len(),
+        3,
+        "3 sections + 3 Point springs must yield 3 hole sides"
+    );
+    let pt_fill = general_hole_fill(&cube, pt_hole, &mut b_pt, &stop)
+        .unwrap_or_else(|e| panic!("SpringForm::Point fill failed: {e}"));
+    if let FillMade::GeneralHole(made) = &pt_fill.made {
+        assert_eq!(made.faces.len(), 3);
+        assert_eq!(made.rims.len(), 6, "rims must still have 2*m = 6 slots");
+        assert_eq!(made.rims[0].len(), 2);
+        assert!(
+            made.rims[1].is_empty(),
+            "Point spring rim slot must be empty"
+        );
+        assert_eq!(made.rims[2].len(), 2);
+        assert!(
+            made.rims[3].is_empty(),
+            "Point spring rim slot must be empty"
+        );
+        assert_eq!(made.rims[4].len(), 2);
+        assert!(
+            made.rims[5].is_empty(),
+            "Point spring rim slot must be empty"
+        );
+    } else {
+        panic!("expected FillMade::GeneralHole");
+    }
+    eprintln!("[Review4 Point spring] 3-sided fill + 6-slot rim map verified");
 }
