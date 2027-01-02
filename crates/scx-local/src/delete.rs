@@ -178,6 +178,7 @@ mod lone;
 pub use lone::one_band_alone;
 mod mouths;
 mod notch;
+mod one_side;
 mod pierced;
 mod prism;
 mod rail;

@@ -569,3 +569,88 @@ fn both_attempts_are_on_one_grant() {
         }
     }
 }
+
+/// A stem of radius 3 whose top widens by a quarter of a ring, tube 2 about radius 5 at z 15, and a
+/// ball on it that meets the ring `past` its highest circle, outward.
+fn on_a_ring(past: f64) -> Brep {
+    let p = Point2::new;
+    let (out, h) = (5.0 + past, 15.0 + (4.0 - past * past).sqrt());
+    let (low, joint) = (p(0.0, h - out), p(out, h));
+    let top = p(0.0, h - out + out * core::f64::consts::SQRT_2);
+    let sides = vec![
+        Segment::line(p(0.0, 2.0), p(3.0, 2.0)),
+        Segment::line(p(3.0, 2.0), p(3.0, 15.0)),
+        Segment::arc(p(5.0, 15.0), p(3.0, 15.0), joint, Sense::Reversed),
+        Segment::arc(low, joint, top, Sense::Forward),
+        Segment::line(top, p(0.0, 2.0)),
+    ];
+    let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
+    let f = at(0.0, 0.0, 0.0, X.cross(UP), X);
+    run(Proofs::Prove, |cx| {
+        scx_make::revolve(&region, &f, scx_make::Turn::Full, cx)
+    })
+    .unwrap()
+    .body
+}
+
+/// `b` with every face a spline, and the copies of `gone`.
+fn copied(b: &Brep, gone: &[FaceId]) -> (Brep, Vec<FaceId>) {
+    let twin = nurbs_twin_of(b, &on(b, |_| true)).unwrap().body;
+    let gone = (twin.faces().zip(b.faces()))
+        .filter(|(_, f)| gone.contains(&f.id()))
+        .map(|(t, _)| t.id())
+        .collect();
+    (twin, gone)
+}
+
+/// A ring that ends before its highest circle, or on it, stays under the flat. One that goes over it
+/// comes up through the flat on a second circle, `2 past` inside the rim, and the ball stays.
+#[test]
+fn a_ring_that_goes_over_its_top_is_not_cut_off() {
+    for past in [-0.5, -0.01, -0.002, -0.001, -1e-5, 0.0] {
+        let b = on_a_ring(past);
+        let h = (4.0 - past * past).sqrt();
+        // discs of radius 5 - sqrt(4 - z^2) for z from 0 to h
+        let under = h * past.abs() / 2.0 + 2.0 * (h / 2.0).asin();
+        let want = PI * (9.0 * 13.0 + 29.0 * h - 10.0 * under - h.powi(3) / 3.0);
+        let why = format!("a ring {past} past its top");
+        holds(&b, &balls(&b), want, 4, &why);
+        let (twin, gone) = copied(&b, &balls(&b));
+        holds(&twin, &gone, want, 4, &format!("{why}, a copy"));
+    }
+    for past in [1e-5, 0.001, 0.002, 0.004, 0.5] {
+        let b = on_a_ring(past);
+        let why = format!("a ring {past} past its top");
+        refused(&b, &balls(&b), &why);
+        let (twin, gone) = copied(&b, &balls(&b));
+        for mode in MODES {
+            let e = run(mode, |cx| delete(&twin, &gone, cx)).unwrap_err();
+            assert!(!e.spent(), "{why}, a copy, {mode:?}: {e:?}");
+        }
+    }
+}
+
+/// Exactly the resolution stays between the flat and a bore under it. What is thinner goes, by however
+/// little more than the rounding of its coordinates.
+#[test]
+fn a_hair_less_than_the_resolution_is_refused() {
+    for gap in [9.98e-6, 9.991e-6, 9.995e-6, 9.999e-6, 9.999_99e-6] {
+        let b = domed_less(&round_bore(20.0, 14.0 - gap));
+        refused(&b, &balls_of(&b, 5.0), &format!("a bore {gap} under"));
+    }
+}
+
+/// A dome on the bottom of a hole, as wide as the hole: the wall rises from the flat and stays over it,
+/// a spline copy of it too.
+#[test]
+fn a_dome_on_the_bottom_of_a_hole_is_cut_off() {
+    let f = at(20.0, 15.0, 0.0, UP, X);
+    let thick = rod(&f, 20.0, 30.0);
+    let drill = rod(&at(20.0, 15.0, 15.0, UP, X), 5.0, 20.0);
+    let holed = both(&thick, &drill, BooleanOp::Subtract);
+    let b = join(&holed, &ball(20.0, 15.0, 15.0, 5.0, UP, X));
+    let want = PI * (400.0 * 30.0 - 25.0 * 15.0);
+    holds(&b, &balls(&b), want, 5, "a dome in a hole");
+    let (twin, gone) = copied(&b, &balls(&b));
+    holds(&twin, &gone, want, 5, "a dome in a hole, a copy");
+}

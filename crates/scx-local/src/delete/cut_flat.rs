@@ -25,7 +25,9 @@
 //! **Clearance.** The gate every cap passes takes an overlap of a few zones for a touch, as two faces
 //! that end on each other have one. Here the flat is new inside the material, where such an overlap is
 //! a crossing. So once it is built, every other face of the result, of any lump or void, is shown by
-//! enclosures to keep the resolution or more from it. Exactly the resolution stays (D190).
+//! enclosures to keep the resolution from it. Exactly the resolution stays (D190), and what is thinner
+//! by more than the rounding of its coordinates is refused. A face that ends on the flat is shown to
+//! stay on one side of it and to meet it at the rim only ([`one_side`](super::one_side)).
 //!
 //! The pin cuts with a box over the rim, so it refuses where the deleted faces reach more than a
 //! hundredth of the rim past it. Nothing is cut here, so a ball wider than its pin goes too. And it
@@ -46,13 +48,10 @@ use scx_surface::Surface;
 use super::{
     Bound, DeleteUnsupported, Deleted, Distances, Facing, Held, Rebuild, Work, bound_use, bounds,
     counted, cycles, delete_facing, edges_box, face_points, gap_face, interrupted, misses_boxes,
-    net_apart, nth, pieces, planning, ruled, underside,
+    net_apart, nth, one_side::OneSide, pieces, planning, ruled, underside,
 };
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::replace::absent;
-
-/// The share of the resolution that rounding may take off a distance of exactly the resolution.
-const EXACT: f64 = 1.0 / 1024.0;
 
 /// One closed rim some of the picks stand on, and the way from it to them.
 struct Rim {
@@ -299,10 +298,8 @@ impl<'a> Cut<'a> {
     /// Whether face `f`, which touches the rim, meets the flat nowhere else, `own` and `flat` the two
     /// boxes in the frame `held`. A cylinder, a cone's nappe and a sphere meet a plane in one curve at
     /// most, which is the rim where the face is the only one beside it (`alone`). Any other face is
-    /// wholly below the flat, or a plane with all of the flat on one side of it.
-    ///
-    /// Of a face below that is neither plane, cylinder nor cone this does not say how near it comes to
-    /// the flat away from the rim.
+    /// shown to stay on one side of the flat and to touch it at the rim only ([`OneSide`]), whatever
+    /// its kind, or it is a plane with all of the flat on one side of it.
     fn meets_at_rim(
         &self,
         f: Face<'_>,
@@ -314,8 +311,16 @@ impl<'a> Cut<'a> {
             f.surface(),
             Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
         );
-        let slack = work.res.zone().mm() + held.drift(size(own) + size(flat));
-        if (alone && one) || own.max().z <= flat.max().z + slack {
+        if alone && one {
+            return Ok(true);
+        }
+        let over = own.max().z - flat.max().z > flat.min().z - own.min().z;
+        let side = OneSide {
+            flat: self.flat,
+            up: if over { -self.up } else { self.up },
+            need: least(work.res.zone().mm(), held, own, flat),
+        };
+        if side.holds(f, work)? {
             return Ok(true);
         }
         let Surface::Plane(p) = f.surface() else {
@@ -329,6 +334,17 @@ impl<'a> Cut<'a> {
         let held = Held::along([m, y, m.cross(y)]);
         self.pay(work)?;
         let flat = edges_box(work.body, held, &self.sides)?;
+        let mut slack = held.drift(size(own) + size(&flat));
+        for u in &self.sides {
+            interrupted::pay(work)?;
+            let e = work
+                .body
+                .edge(u.edge)
+                .ok_or_else(|| absent(u.edge.into()))?;
+            slack = slack
+                .max(2.0 * e.accuracy().map_or(0.0, |a| a.length().mm()))
+                .max(2.0 * u.bound.as_deref().map_or(0.0, |a| a.acc.length().mm()));
+        }
         let at = held.point(p.frame().origin()).x;
         Ok(flat.min().x >= at - slack || flat.max().x <= at + slack)
     }
@@ -380,9 +396,11 @@ fn face_box(held: Held, f: Face<'_>) -> Result<Extent3d, LocalError> {
 }
 
 /// What the boxes `a` and `b` of the frame `held` stand apart by at least where what they hold is
-/// `zone` apart: less what rounding may take off, and more by what the boxes are made off.
+/// `zone` apart: less by the rounding of places as far out as theirs ([`Held::drift`]), some 1e-11 mm
+/// a few centimetres from the origin, and never less than that rounding itself.
 fn least(zone: f64, held: Held, a: &Extent3d, b: &Extent3d) -> f64 {
-    zone * (1.0 - EXACT) + held.drift(size(a) + size(b))
+    let drift = held.drift(size(a) + size(b));
+    (zone - drift).max(drift)
 }
 
 /// At least the sum of the magnitudes of any point of `b`, three times over ([`Held::drift`]).
