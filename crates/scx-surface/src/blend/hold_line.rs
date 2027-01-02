@@ -45,10 +45,12 @@
 //! perturbations in the contact curve, which can tilt the section noticeably even for a small
 //! radius variation. A section whose plane misses either contact by more than 1e-5 mm is refused
 //! ([`HoldLineError::NoSection`]), however slowly the centre moves. Only a ball that stands still
-//! has no such plane, and there the section is the great arc: its centre and its radius are the same
-//! at every station of the run to the rounding of the coordinates they are made of, and so is what
-//! their rates would add up to over the run. A ball that stops for an instant only, or whose motion
-//! rounding hides in part, is refused there.
+//! has no such plane, and there the section is the great arc. It stands still if at every station
+//! of the run its centre and its radius are the same, and neither changes at any rate, all to the
+//! rounding of the numbers they are made of. That is asked component by component: a large
+//! coordinate across the motion, or an uncertain radius, hides no motion of the contact. Where in
+//! doubt the ball counts as moving, so one that stops for an instant only, or drifts by next to
+//! nothing, is refused there.
 //!
 //! Such a blend is no blend of two tangent supports ([`Blend::two_sided`]): what solves, fits,
 //! offsets or recognises those refuses it, or has no answer for it. Its net is made elsewhere and
@@ -86,8 +88,8 @@ const WITHIN: f64 = 1e-5;
 /// How far apart, as a part of it, the stated least radius and the one read may be: rounding.
 const ROUNDING: f64 = 1e-12;
 
-/// The rounding of a ball's centre and radius, as a part of the sizes of the numbers they are made
-/// of: what may be left of no motion at all.
+/// The rounding of one number of a held ball, as a part of the terms it is the sum of: an allowance
+/// for what may be left of no motion at all, no proved bound.
 const AT_REST: f64 = 16.0 * f64::EPSILON;
 
 /// How many parts of the edge's run [`Blend::least_hold_radius`] reads, at their ends.
@@ -546,33 +548,180 @@ impl Ball {
             center,
         })
     }
+}
 
-    /// How far, in millimetres, rounding may set apart the centres or radii of two balls that are
-    /// one; never more than two places that should be one may be apart.
-    fn rounding(&self) -> f64 {
-        let sizes = [self.kept_point, self.cliff_point, self.center]
-            .map(|p| (p - Point3::ORIGIN).length())
-            .iter()
-            .sum::<f64>()
-            + self.effective_r;
-        (AT_REST * sizes).min(WITHIN)
-    }
+/// The sizes of the components of `v`.
+fn sizes(v: Vec3) -> Vec3 {
+    v.map(f64::abs)
+}
 
-    /// Whether this ball and `other` are one, to rounding.
-    fn is_same(&self, other: &Self) -> bool {
-        let most = self.rounding();
-        is_within((self.center - other.center).length(), most)
-            && is_within((self.effective_r - other.effective_r).abs(), most)
+/// The sizes of the terms each component of a cross product is made of, from those of its factors.
+fn cross_sizes(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(
+        a.y * b.z + a.z * b.y,
+        a.z * b.x + a.x * b.z,
+        a.x * b.y + a.y * b.x,
+    )
+}
+
+/// Whether no component of `v` is larger than that of `most`.
+fn is_within_each(v: Vec3, most: Vec3) -> bool {
+    is_within(v.x.abs(), most.x) && is_within(v.y.abs(), most.y) && is_within(v.z.abs(), most.z)
+}
+
+/// How a ball moves on one side of its station, and how far rounding may set its numbers off.
+#[derive(Clone, Copy)]
+struct Motion {
+    r_deriv: f64,
+    c_deriv: Vec3,
+    /// Neither the rate of the centre nor that of the radius is more than its own rounding.
+    is_still: bool,
+    /// The rounding of the centre, component by component, and of the radius, in millimetres.
+    center_off: Vec3,
+    r_off: f64,
+}
+
+impl Motion {
+    /// That of `ball` on `side` of `t`, where the edge has the speed `edge_speed`, its run `span`.
+    fn at(
+        kept: &Support,
+        ball: &Ball,
+        edge_speed: Vec3,
+        side: Approach,
+        t: f64,
+        [lo, hi]: [f64; 2],
+    ) -> Result<Self, HoldLineError> {
+        let Ball {
+            kept_uv,
+            kept_point,
+            cliff_point,
+            m,
+            d,
+            rise,
+            effective_r,
+            center,
+        } = *ball;
+        let no_frame = HoldLineError::NoFrame { t };
+        let uv_d = kept.rail().jet::<1>(t, side).d[0];
+        if !uv_d.is_finite() {
+            return Err(no_frame);
+        }
+        let sign_t = if side == Approach::Above { 1.0 } else { -1.0 };
+        let surf_side = [
+            if sign_t * uv_d.x >= 0.0 {
+                Approach::Above
+            } else {
+                Approach::Below
+            },
+            if sign_t * uv_d.y >= 0.0 {
+                Approach::Above
+            } else {
+                Approach::Below
+            },
+        ];
+        let sj = kept.surface().jet::<2>(kept_uv, surf_side);
+        let su = sj.get(1, 0).ok_or(no_frame)?;
+        let sv = sj.get(0, 1).ok_or(no_frame)?;
+        let suu = sj.get(2, 0).ok_or(no_frame)?;
+        let suv = sj.get(1, 1).ok_or(no_frame)?;
+        let svv = sj.get(0, 2).ok_or(no_frame)?;
+        if !(su.is_finite()
+            && sv.is_finite()
+            && suu.is_finite()
+            && suv.is_finite()
+            && svv.is_finite())
+        {
+            return Err(no_frame);
+        }
+
+        let k_deriv = su * uv_d.x + sv * uv_d.y;
+        let raw_n = su.cross(sv);
+        let n_len = raw_n.length();
+        if !n_len.is_finite() || n_len <= 0.0 {
+            return Err(no_frame);
+        }
+        let n_hat = raw_n * (1.0 / n_len);
+        let su_deriv = suu * uv_d.x + suv * uv_d.y;
+        let sv_deriv = suv * uv_d.x + svv * uv_d.y;
+        let raw_n_deriv = su_deriv.cross(sv) + su.cross(sv_deriv);
+        let m_deriv = (raw_n_deriv - n_hat * raw_n_deriv.dot(n_hat)) * (kept.side().sign() / n_len);
+
+        let from = cliff_point - center;
+        let r_deriv = (from.dot(edge_speed - k_deriv) - effective_r * d.dot(m_deriv)) / rise;
+        let c_deriv = k_deriv + m * r_deriv + m_deriv * effective_r;
+        if !(r_deriv.is_finite() && c_deriv.is_finite()) {
+            return Err(no_frame);
+        }
+
+        // From here on the roundings, each from the sizes of the terms of its own number. A size
+        // in one component has no say in another, unless the frames turn the one into the other.
+        let (su_s, sv_s, m_s, d_s) = (sizes(su), sizes(sv), sizes(m), sizes(d));
+        let (du, dv) = (uv_d.x.abs(), uv_d.y.abs());
+        let k_s = sizes(kept_point.to_vec()) + su_s * kept_uv.x.abs() + sv_s * kept_uv.y.abs();
+        let p_s = sizes(cliff_point.to_vec());
+        let k_off = k_s * AT_REST;
+        let p_off = p_s * AT_REST;
+        let m_off = (m_s + cross_sizes(su_s, sv_s) * (1.0 / n_len)) * AT_REST;
+        let d_off = k_off + p_off;
+        let rise_off = m_s.dot(d_off) + d_s.dot(m_off) + AT_REST * d_s.dot(m_s);
+        let r_off = (d_s.dot(d_off) + effective_r * rise_off) / rise + AT_REST * effective_r;
+        let center_off = k_off + m_s * r_off + m_off * effective_r;
+
+        let k_deriv_s = su_s * du + sv_s * dv;
+        let su_deriv_s = sizes(suu) * du + sizes(suv) * dv;
+        let sv_deriv_s = sizes(suv) * du + sizes(svv) * dv;
+        let raw_n_deriv_s = cross_sizes(su_deriv_s, sv_s) + cross_sizes(su_s, sv_deriv_s);
+        let m_deriv_s = (raw_n_deriv_s + m_s * raw_n_deriv_s.dot(m_s)) * (1.0 / n_len);
+        // The centre's way along the kept face, `C'` without `m r'`: the radius' rate, known far
+        // less well, has no say in it, however the part is turned.
+        let slide = k_deriv + m_deriv * effective_r;
+        let slide_off = (k_deriv_s + m_deriv_s * effective_r) * AT_REST + sizes(m_deriv) * r_off;
+        let speed_s = sizes(edge_speed);
+        // the edge's rate is a difference of its places over the run
+        let speed_off = (speed_s + p_s * (1.0 / (hi - lo)) + k_deriv_s) * AT_REST;
+        let r_deriv_off = ((p_off + center_off).dot(sizes(edge_speed - k_deriv))
+            + sizes(from).dot(speed_off)
+            + r_off * d.dot(m_deriv).abs()
+            + effective_r * (d_off.dot(sizes(m_deriv)) + AT_REST * d_s.dot(m_deriv_s))
+            + r_deriv.abs() * rise_off)
+            / rise;
+        Ok(Self {
+            r_deriv,
+            c_deriv,
+            is_still: is_within_each(slide, slide_off)
+                && is_within(r_deriv.abs(), r_deriv_off)
+                && is_within(c_deriv.length() * (hi - lo), WITHIN)
+                && is_within(r_deriv.abs() * (hi - lo), WITHIN),
+            center_off,
+            r_off,
+        })
     }
+}
+
+/// The sides of `t` on which the run `[lo, hi]` goes on.
+fn run_sides(t: f64, [lo, hi]: [f64; 2]) -> impl Iterator<Item = Approach> {
+    [(Approach::Below, t != lo), (Approach::Above, t != hi)]
+        .into_iter()
+        .filter_map(|(side, goes_on)| goes_on.then_some(side))
+}
+
+/// Whether the balls `a` and `b` are one, to the rounding of both; never if they are more than two
+/// places that should be one may be apart.
+fn is_one_ball(a: (&Ball, &Motion), b: (&Ball, &Motion)) -> bool {
+    let apart = a.0.center - b.0.center;
+    let by = (a.0.effective_r - b.0.effective_r).abs();
+    is_within_each(apart, a.1.center_off + b.1.center_off)
+        && is_within(apart.length(), WITHIN)
+        && is_within(by, (a.1.r_off + b.1.r_off).min(WITHIN))
 }
 
 /// What [`Rest`] has read of the run.
 enum Run {
     Unread,
-    /// The ball is not the same one at every station, or there is none at one of them.
+    /// The ball moves at a station, or is not the same one at all, or there is none at one of them.
     Moves,
     /// The one ball of every station.
-    Still(Ball),
+    Still(Box<(Ball, Motion)>),
 }
 
 /// Whether the ball of `kept` and `edge` stands still over the edge's run `span`, for
@@ -611,37 +760,41 @@ impl<'a> Rest<'a> {
         self.budget.charge(work).map_err(HoldLineError::Exhausted)
     }
 
-    /// Whether `ball`, whose centre and radius change at the rates `c_deriv` and `r_deriv`, is the
-    /// one that stands still.
-    fn holds(&mut self, ball: &Ball, c_deriv: Vec3, r_deriv: f64) -> Result<bool, HoldLineError> {
-        let [lo, hi] = self.span;
-        let most = ball.rounding();
-        if !(is_within(c_deriv.length() * (hi - lo), most)
-            && is_within(r_deriv.abs() * (hi - lo), most))
-        {
+    /// Whether `ball`, which moves by `motion`, is the one that stands still.
+    fn holds(&mut self, ball: &Ball, motion: &Motion) -> Result<bool, HoldLineError> {
+        if !motion.is_still {
             return Ok(false);
         }
         if matches!(self.read, Run::Unread) {
             self.read = self.over_the_run()?;
         }
-        Ok(matches!(&self.read, Run::Still(b) if ball.is_same(b)))
+        Ok(match &self.read {
+            Run::Still(one) => is_one_ball((ball, motion), (&one.0, &one.1)),
+            Run::Unread | Run::Moves => false,
+        })
     }
 
     fn over_the_run(&mut self) -> Result<Run, HoldLineError> {
-        let (kept, edge) = (self.kept, self.edge);
-        let mut first: Option<Ball> = None;
-        for t in places(knots_read(kept, edge, HoldSection::Envelope), self.span) {
+        let (kept, edge, span) = (self.kept, self.edge, self.span);
+        let mut first: Option<(Ball, Motion)> = None;
+        for t in places(knots_read(kept, edge, HoldSection::Envelope), span) {
             self.pay(1)?;
             // a place without a ball is named by the station that is asked there
             let Ok(ball) = Ball::at(kept, edge.point(t), t) else {
                 return Ok(Run::Moves);
             };
-            if first.is_some_and(|had| !ball.is_same(&had)) {
-                return Ok(Run::Moves);
+            for side in run_sides(t, span) {
+                let speed = edge.jet::<1>(t, side).d[0];
+                let Ok(motion) = Motion::at(kept, &ball, speed, side, t, span) else {
+                    return Ok(Run::Moves);
+                };
+                let (had, by) = first.get_or_insert((ball, motion));
+                if !(motion.is_still && is_one_ball((&ball, &motion), (had, by))) {
+                    return Ok(Run::Moves);
+                }
             }
-            first = first.or(Some(ball));
         }
-        Ok(first.map_or(Run::Moves, Run::Still))
+        Ok(first.map_or(Run::Moves, |one| Run::Still(Box::new(one))))
     }
 }
 
@@ -664,65 +817,19 @@ fn side_section(
     rest: &mut Rest<'_>,
 ) -> Result<SideSection, HoldLineError> {
     let Ball {
-        kept_uv,
         kept_point,
         cliff_point,
-        m,
-        d,
-        rise,
         effective_r,
         center,
+        ..
     } = *ball;
-    let no_frame = HoldLineError::NoFrame { t };
-    let uv_d = kept.rail().jet::<1>(t, side).d[0];
-    if !uv_d.is_finite() {
-        return Err(no_frame);
-    }
-    let sign_t = if side == Approach::Above { 1.0 } else { -1.0 };
-    let surf_side = [
-        if sign_t * uv_d.x >= 0.0 {
-            Approach::Above
-        } else {
-            Approach::Below
-        },
-        if sign_t * uv_d.y >= 0.0 {
-            Approach::Above
-        } else {
-            Approach::Below
-        },
-    ];
-    let sj = kept.surface().jet::<2>(kept_uv, surf_side);
-    let su = sj.get(1, 0).ok_or(no_frame)?;
-    let sv = sj.get(0, 1).ok_or(no_frame)?;
-    let suu = sj.get(2, 0).ok_or(no_frame)?;
-    let suv = sj.get(1, 1).ok_or(no_frame)?;
-    let svv = sj.get(0, 2).ok_or(no_frame)?;
-    if !(su.is_finite() && sv.is_finite() && suu.is_finite() && suv.is_finite() && svv.is_finite())
-    {
-        return Err(no_frame);
-    }
-
-    let k_deriv = su * uv_d.x + sv * uv_d.y;
-    let raw_n = su.cross(sv);
-    let n_len = raw_n.length();
-    if !n_len.is_finite() || n_len <= 0.0 {
-        return Err(no_frame);
-    }
-    let n_hat = raw_n * (1.0 / n_len);
-    let su_deriv = suu * uv_d.x + suv * uv_d.y;
-    let sv_deriv = suv * uv_d.x + svv * uv_d.y;
-    let raw_n_deriv = su_deriv.cross(sv) + su.cross(sv_deriv);
-    let m_deriv = (raw_n_deriv - n_hat * raw_n_deriv.dot(n_hat)) * (kept.side().sign() / n_len);
-
-    let from = cliff_point - center;
-    let r_deriv = (from.dot(edge_speed - k_deriv) - effective_r * d.dot(m_deriv)) / rise;
-    let c_deriv = k_deriv + m * r_deriv + m_deriv * effective_r;
-    if !(r_deriv.is_finite() && c_deriv.is_finite()) {
-        return Err(no_frame);
-    }
+    let motion = Motion::at(kept, ball, edge_speed, side, t, rest.span)?;
+    let Motion {
+        r_deriv, c_deriv, ..
+    } = motion;
 
     let vc = c_deriv.length();
-    let (section_center, section_radius, section_normal) = if rest.holds(ball, c_deriv, r_deriv)? {
+    let (section_center, section_radius, section_normal) = if rest.holds(ball, &motion)? {
         // every circle through the contacts is on the one ball, and none is marked
         let z = great_circle_normal(kept_point, cliff_point, center, effective_r);
         (center, effective_r, z)
@@ -837,10 +944,7 @@ fn station(
     } = ball;
     // on each side of `t` the edge has: a corner of it is square to no one plane
     let mut chosen: Option<SideSection> = None;
-    for side in [Approach::Below, Approach::Above] {
-        if (side == Approach::Below && t == lo) || (side == Approach::Above && t == hi) {
-            continue;
-        }
+    for side in run_sides(t, span) {
         let [speed, bend] = edge.jet::<2>(t, side).d;
         let along = speed.normalized().ok_or(no_frame)?.as_vec();
         let from = cliff_point - center;

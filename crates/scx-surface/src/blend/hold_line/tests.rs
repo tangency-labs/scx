@@ -1380,6 +1380,19 @@ fn climbing(slow: f64, grow: f64) -> Case {
 
 /// [`climbing`] with the ball, the edge and the centre's way `size` times as large.
 fn climbing_sized(size: f64, slow: f64, grow: f64) -> Case {
+    climbing_at(size, slow, grow, Point3::ORIGIN, LEVEL)
+}
+
+/// The axes of the whole part as it is drawn, and turned so that each goes into every coordinate.
+const LEVEL: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
+const TURNED: [Vec3; 3] = [
+    Vec3::new(2.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0),
+    Vec3::new(-2.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0),
+    Vec3::new(1.0 / 3.0, -2.0 / 3.0, 2.0 / 3.0),
+];
+
+/// [`climbing_sized`] with its origin at `at` and its axes along `axes`.
+fn climbing_at(size: f64, slow: f64, grow: f64, at: Point3, axes: [Vec3; 3]) -> Case {
     // with `u = 1 + t` and `r = 1 + grow t`: x = slow t, y = 2 r u / (1 + u^2),
     // z = 2 r u^2 / (1 + u^2), as sums of powers of t over the weight 1 + u^2
     let powers = [
@@ -1393,12 +1406,19 @@ fn climbing_sized(size: f64, slow: f64, grow: f64) -> Case {
         vec![0.0, 0.0, 1.0, 1.0],
         vec![[0.0, 0.0], [size * slow, 0.0]],
     );
-    over_powers(size, &powers.map(|p| p.to_vec()), rail)
+    over_powers(size, &powers.map(|p| p.to_vec()), rail, at, axes)
 }
 
 /// An edge `[x, y, z] / w` over 0 to 1, each given by its powers of the parameter, with the floor's
-/// contact on `rail`; `size` times as large, the rail as it is.
-fn over_powers(size: f64, powers: &[Vec<f64>; 4], rail: Curve2) -> Case {
+/// contact on `rail`; `size` times as large, the rail as it is. The part's origin is at `at`, its axes
+/// are `axes`.
+fn over_powers(
+    size: f64,
+    powers: &[Vec<f64>; 4],
+    rail: Curve2,
+    at: Point3,
+    axes: [Vec3; 3],
+) -> Case {
     let n = powers[3].len() - 1;
     let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
     let bernstein = powers.each_ref().map(|p| {
@@ -1412,12 +1432,15 @@ fn over_powers(size: f64, powers: &[Vec<f64>; 4], rail: Curve2) -> Case {
     });
     let weights = &bernstein[3];
     let points: Vec<[f64; 3]> = (0..=n)
-        .map(|i| [0, 1, 2].map(|k| size * bernstein[k][i] / weights[i]))
+        .map(|i| {
+            let [x, y, z] = [0, 1, 2].map(|k| size * bernstein[k][i] / weights[i]);
+            (at + (axes[0] * x + axes[1] * y + axes[2] * z)).to_array()
+        })
         .collect();
     let knots = || KnotVector::new(n, [vec![0.0; n + 1], vec![1.0; n + 1]].concat()).unwrap();
     let wall = points
         .iter()
-        .flat_map(|&[x, y, z]| [[x, y, z], [x + 1.0, y, z]])
+        .flat_map(|&p| [p, (Point3::from_array(p) + axes[0]).to_array()])
         .collect();
     let wall = NurbsSurface::new(
         knots(),
@@ -1429,7 +1452,7 @@ fn over_powers(size: f64, powers: &[Vec<f64>; 4], rail: Curve2) -> Case {
     let edge = NurbsCurve::new(knots(), points, Some(weights.clone())).unwrap();
     Case {
         sides: [
-            Support::new(plane(Point3::ORIGIN, Vec3::X, Vec3::Z), Side::Front, rail),
+            Support::new(plane(at, axes[0], axes[2]), Side::Front, rail),
             Support::new(
                 Arc::new(Surface::Nurbs(Arc::new(wall))),
                 Side::Front,
@@ -1462,6 +1485,9 @@ fn a_section_that_misses_the_edge_is_refused() {
         (4e6, 3e-12, 4e-13),
         (1.0, 4.2e-12, 4e-13),
         (4e6, 4.2e-12, 4e-13),
+        // the radius stays, and the contact drifts by next to nothing: not at rest, and its own
+        // section cannot be told from rounding
+        (1.0, 1e-14, 0.0),
     ] {
         let case = climbing_sized(size, slow, grow);
         let got = case.line_with(0, HoldSection::Envelope);
@@ -1476,31 +1502,44 @@ fn a_section_that_misses_the_edge_is_refused() {
     }
 }
 
+/// A large coordinate hides no motion, across it, along it or in a part that is turned as a whole:
+/// with the great arc the section's plane would miss the edge by 0.15 mm in the unshifted rows.
+#[test]
+fn a_shift_or_a_turn_of_the_part_hides_no_motion() {
+    for slow in [3e-12, 3e-11] {
+        for b in [0.0, 1e3, 1e4] {
+            for to in [Vec3::Y, Vec3::X, Vec3::Z, Vec3::new(1.0, -1.0, 1.0)] {
+                for axes in [LEVEL, TURNED] {
+                    let at = Point3::ORIGIN + to * b;
+                    let case = climbing_at(1.0, slow, slow * 0.4 / 3.0, at, axes);
+                    let got = case.line_with(0, HoldSection::Envelope);
+                    assert!(
+                        matches!(got, Err(HoldLineError::NoSection { .. })),
+                        "{slow} {at:?} {axes:?}: {got:?}"
+                    );
+                    case.line_with(0, HoldSection::GreatCircle).unwrap();
+                }
+            }
+        }
+    }
+}
+
 /// A ball that stands still has no characteristic plane: its section is the great arc, whether its
 /// contact stands still too or runs round it in a seat of its own radius, away from the origin.
 #[test]
 fn a_ball_that_stands_still_has_the_great_arc() {
-    // a seat of radius `r` about `at`
-    let seated = |r: f64, at: Point3| {
+    // a seat of radius `r` about `at`, its axes along `axes`
+    let seated = |r: f64, at: Point3, [x, _, z]: [Vec3; 3]| {
         let seat = Surface::Sphere(
-            crate::Sphere::new(
-                Frame::new(at, Vec3::Z, Vec3::X).unwrap(),
-                mm(r),
-                Sense::Forward,
-            )
-            .unwrap(),
+            crate::Sphere::new(Frame::new(at, z, x).unwrap(), mm(r), Sense::Forward).unwrap(),
         );
-        let top = at + Vec3::Z * (0.6 * r);
-        let rim = Circle::new(
-            Frame::new(top, Vec3::Z, Vec3::X).unwrap(),
-            mm(0.8 * r),
-            Sense::Forward,
-        );
+        let top = at + z * (0.6 * r);
+        let rim = Circle::new(Frame::new(top, z, x).unwrap(), mm(0.8 * r), Sense::Forward);
         Case {
             sides: [
                 Support::new(Arc::new(seat), Side::Back, line2([0.0, 0.35], [0.15, 0.0])),
                 Support::new(
-                    plane(top, Vec3::X, Vec3::Z),
+                    plane(top, x, z),
                     Side::Front,
                     circle2(Vec2::new(1.0, 0.0), 0.8 * r),
                 ),
@@ -1512,15 +1551,26 @@ fn a_ball_that_stands_still_has_the_great_arc() {
     let far = |b: f64| Point3::new(b, -b, b);
     let all = [
         climbing(0.0, 0.0),
-        climbing(1e-14, 0.0),
-        seated(2.0, Point3::new(300.0, -400.0, 500.0)),
-        seated(0.001, far(300.0)),
-        seated(0.02, far(1e4)),
-        seated(2.0, far(1e6)),
+        climbing_at(1.0, 0.0, 0.0, far(1e3), LEVEL),
+        climbing_at(1.0, 0.0, 0.0, Point3::ORIGIN, TURNED),
+        climbing_at(1.0, 0.0, 0.0, far(1e3), TURNED),
+        seated(2.0, Point3::ORIGIN, LEVEL),
+        seated(2.0, Point3::ORIGIN, TURNED),
+        seated(2.0, Point3::new(300.0, -400.0, 500.0), LEVEL),
+        seated(2.0, Point3::new(300.0, -400.0, 500.0), TURNED),
+        seated(0.001, far(300.0), LEVEL),
+        seated(0.02, far(1e4), LEVEL),
+        seated(2.0, far(1e6), LEVEL),
     ];
-    for case in all {
-        let [new, old] = [HoldSection::Envelope, HoldSection::GreatCircle]
-            .map(|s| attach(case.blend(0), case.line_with(0, s).unwrap()).unwrap());
+    for (i, case) in all.into_iter().enumerate() {
+        let [new, old] = [HoldSection::Envelope, HoldSection::GreatCircle].map(|s| {
+            let line = case.line_with(0, s);
+            attach(
+                case.blend(0),
+                line.unwrap_or_else(|e| panic!("{i} {s:?}: {e:?}")),
+            )
+            .unwrap()
+        });
         for part in [0.0, 0.3, 1.0] {
             let t = part * case.span[1];
             let [a, b] = [&new, &old].map(|h| h.hold_line_station(t).unwrap());
@@ -1559,7 +1609,7 @@ fn a_ball_at_rest_for_an_instant_has_no_section_there() {
         vec![2.0, 4.0, 2.0, 0.0, 0.0],
         vec![2.0, 2.0, 1.0, 0.0, 0.0],
     ];
-    let case = over_powers(1.0, &powers, rail);
+    let case = over_powers(1.0, &powers, rail, Point3::ORIGIN, LEVEL);
     assert_eq!(case.why(), HoldLineError::NoSection { t: 0.0 });
     case.line_with(0, HoldSection::GreatCircle).unwrap();
     // from a little later on it rolls
