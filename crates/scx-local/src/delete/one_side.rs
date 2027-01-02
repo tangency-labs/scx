@@ -9,7 +9,8 @@
 //! top and comes down to the plane from the far side has a place where the height stands still, and
 //! is not shown.
 //!
-//! Everything is read by enclosures. A face that touches the flat along its rim, as a round that
+//! Everything is read by enclosures, a surface's in a frame along the flat, where the height is one
+//! coordinate and does not change along a rim round that axis. A face that touches the flat along its rim, as a round that
 //! ends at its top does, stands still on the rim itself. There a strip no wider than [`STRIP`] of the
 //! resolution is not asked, as no number tells a top on the rim from one a rounding away.
 
@@ -19,11 +20,12 @@ use scx_brep::{Edge, EdgeId, EdgeShape, Face, UseGeom, UvSide, VertexId};
 use scx_curve::{CurveError, enclosure_units};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::Surface;
+use scx_surface::{Surface, UvMap};
 
-use super::{Curve, Work, interrupted};
+use super::{Curve, Held, Work, interrupted};
 use crate::error::LocalError;
 
 /// The width along the rim that is not asked, as a share of the resolution.
@@ -37,6 +39,8 @@ pub(super) struct OneSide<'a> {
     pub flat: Face<'a>,
     /// The flat's unit normal, away from the side the face is on.
     pub up: Vec3,
+    /// A frame whose z is `up` or its opposite.
+    pub held: Held,
     /// What counts as apart from the flat, in millimetres.
     pub need: f64,
 }
@@ -46,6 +50,15 @@ struct Rim {
     edges: BTreeSet<EdgeId>,
     corners: BTreeSet<VertexId>,
     at: f64,
+}
+
+/// A face's surface in the frame of the flat.
+struct Turned {
+    surface: Surface,
+    /// Where a parameter of the face lies on it.
+    map: UvMap,
+    /// The way up in the frame.
+    up: Vec3,
 }
 
 /// A part of a face's parameters with the height and its two slopes over it.
@@ -144,7 +157,7 @@ impl OneSide<'_> {
                 continue;
             }
             let at_corner = (a <= lo && starts) || (b >= hi && stops);
-            if at_corner && d.norm().hi * (b - a) <= self.strip(work) {
+            if at_corner && d.norm().hi * (b - a) <= strip(work) {
                 continue;
             }
             let mid = a.midpoint(b);
@@ -176,7 +189,16 @@ impl OneSide<'_> {
         let smooth = !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_));
         let mut ways: Ways = [true; 4];
         let sides = rim_sides(f, rim, whole, work)?;
-        let Some(first) = self.part(f.surface(), whole, work)? else {
+        let Some((surface, map)) = self.held.turned(f.surface()) else {
+            return Ok(false);
+        };
+        let z = self.held.vec(self.up).z;
+        let s = &Turned {
+            surface,
+            map,
+            up: Vec3::new(0.0, 0.0, z.signum()),
+        };
+        let Some(first) = s.part(whole, work)? else {
             return Ok(false);
         };
         let mut todo = vec![first];
@@ -201,7 +223,7 @@ impl OneSide<'_> {
                     continue;
                 }
             }
-            if self.in_strip(f.surface(), part.over, whole, &sides, work)? {
+            if s.in_strip(part.over, whole, &sides, work)? {
                 continue;
             }
             let side = f.side_of_cell_by(part.over, |units| pay(work, units))?;
@@ -215,10 +237,7 @@ impl OneSide<'_> {
                 let Some([a, b]) = halves(part.over, axis) else {
                     continue;
                 };
-                let (Some(a), Some(b)) = (
-                    self.part(f.surface(), a, work)?,
-                    self.part(f.surface(), b, work)?,
-                ) else {
+                let (Some(a), Some(b)) = (s.part(a, work)?, s.part(b, work)?) else {
                     return Ok(false);
                 };
                 let wide = a.unsure().max(b.unsure());
@@ -233,26 +252,48 @@ impl OneSide<'_> {
         }
         Ok(false)
     }
+}
 
-    fn part(
-        &self,
-        s: &Surface,
-        over: Extent2d,
-        work: &mut Work<'_, '_>,
-    ) -> Result<Option<Part>, LocalError> {
-        pay(work, s.partials_units(over))?;
-        Ok(s.along(self.up, over).map(|a| Part {
+impl Turned {
+    /// `over` on the surface here, which a turn may move by a rounding or scale.
+    fn here(&self, over: Extent2d) -> Option<Extent2d> {
+        let (lo, hi) = (over.min(), over.max());
+        let corners = [lo, hi, Point2::new(lo.x, hi.y), Point2::new(hi.x, lo.y)];
+        Extent2d::hull(corners.map(|p| self.map.apply(p)))
+    }
+
+    /// The height and its slopes over `over`; `None` where they are not enclosed.
+    fn part(&self, over: Extent2d, work: &mut Work<'_, '_>) -> Result<Option<Part>, LocalError> {
+        let Some(at) = self.here(over) else {
+            return Ok(None);
+        };
+        pay(work, self.surface.partials_units(at))?;
+        if let Some(a) = self.surface.along(self.up, at) {
+            return Ok(Some(Part {
+                over,
+                height: a.range,
+                slopes: [a.du, a.dv],
+            }));
+        }
+        // a surface told by its definition has its box and its partials apart
+        pay(work, self.surface.partials_units(at))?;
+        pay(work, self.surface.box_work(at) as u64)?;
+        let (Some(b), Some((su, sv))) = (self.surface.box_over(at), self.surface.partials_over(at))
+        else {
+            return Ok(None);
+        };
+        let up = Ivl::from(self.up.z);
+        Ok(Some(Part {
             over,
-            height: a.range,
-            slopes: [a.du, a.dv],
+            height: Ivl::new(b.min().z, b.max().z) * up,
+            slopes: [su.z * up, sv.z * up],
         }))
     }
 
-    /// Whether every place of `s` over `part` is within the strip of one of the `sides` of `whole`,
+    /// Whether every place of the surface over `part` is within the strip of one of the `sides` of `whole`,
     /// along the surface.
     fn in_strip(
         &self,
-        s: &Surface,
         part: Extent2d,
         whole: Extent2d,
         sides: &[Side],
@@ -265,24 +306,28 @@ impl OneSide<'_> {
             if !touches {
                 continue;
             }
-            pay(work, s.partials_units(part))?;
-            let Some((su, sv)) = s.partials_over(part) else {
+            let Some(at) = self.here(part) else {
+                continue;
+            };
+            pay(work, self.surface.partials_units(at))?;
+            let Some((su, sv)) = self.surface.partials_over(at) else {
                 continue;
             };
             let speed = match side.axis {
                 ParamAxis::U => su,
                 ParamAxis::V => sv,
             };
-            if speed.norm().hi * (far + side.off) <= self.strip(work) {
+            if speed.norm().hi * (far + side.off) <= strip(work) {
                 return Ok(true);
             }
         }
         Ok(false)
     }
+}
 
-    fn strip(&self, work: &Work<'_, '_>) -> f64 {
-        work.res.zone().mm() * STRIP
-    }
+/// How far along the surface from the rim nothing is asked, in millimetres.
+fn strip(work: &Work<'_, '_>) -> f64 {
+    work.res.zone().mm() * STRIP
 }
 
 /// A side of a face's parameter box that the flat's rim runs along from end to end.

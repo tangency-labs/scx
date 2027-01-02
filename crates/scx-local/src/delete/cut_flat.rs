@@ -263,7 +263,12 @@ impl<'a> Cut<'a> {
             interrupted::pay_box(work, f.id())?;
             let own = tight(body, held, f)?;
             if at_rim.contains(&f.id()) {
-                let alone = beside.len() == 1 && beside.contains(&f.id());
+                let next = beside.contains(&f.id());
+                // a face that has a corner of the rim only, and lies past an upright plane there
+                if !next && self.past_corner(f, held, (&own, &whole), work)? {
+                    continue;
+                }
+                let alone = next && beside.len() == 1;
                 if !self.meets_at_rim(f, (held, &own, &flat), alone, work)? {
                     return Ok(false);
                 }
@@ -274,10 +279,7 @@ impl<'a> Cut<'a> {
                 continue;
             }
             // toward the face, as two round pins stand apart along the line between them
-            let way = held.world(own.mid()) - held.world(whole.mid());
-            let way = (way - self.up * way.dot(self.up)).normalized();
-            if let Some(x) = way.map(UnitVec3::as_vec) {
-                let held = Held::along([x, self.up.cross(x), self.up]);
+            if let Some(held) = self.toward(held, &own, &whole) {
                 interrupted::pay_box(work, f.id())?;
                 let (_, whole) = self.boxes(held, work)?;
                 if tight(body, held, f)?.are_disjoint(&whole, need(held)) {
@@ -293,6 +295,33 @@ impl<'a> Cut<'a> {
             }
         }
         Ok(true)
+    }
+
+    /// The frame along the line from the middle of `whole` to that of `own`, two boxes of `held`, and
+    /// along the flat; `None` where the one stands over the other.
+    fn toward(&self, held: Held, own: &Extent3d, whole: &Extent3d) -> Option<Held> {
+        let way = held.world(own.mid()) - held.world(whole.mid());
+        let x = (way - self.up * way.dot(self.up)).normalized()?.as_vec();
+        Some(Held::along([x, self.up.cross(x), self.up]))
+    }
+
+    /// Whether `f`, which has a corner of the rim and no edge of it, lies past an upright plane that
+    /// the flat and what was cut off do not pass: two pins that touch along a line. `own` and `whole`
+    /// are the boxes of `f` and of those in the frame `held`.
+    fn past_corner(
+        &self,
+        f: Face<'_>,
+        held: Held,
+        (own, whole): (&Extent3d, &Extent3d),
+        work: &mut Work<'_, '_>,
+    ) -> Result<bool, LocalError> {
+        let Some(held) = self.toward(held, own, whole) else {
+            return Ok(false);
+        };
+        interrupted::pay_face(work, f)?;
+        let (_, whole) = self.boxes(held, work)?;
+        let own = tight(work.body, held, f)?;
+        Ok(own.min().x >= whole.max().x - held.drift(size(&own) + size(&whole)))
     }
 
     /// Whether face `f`, which touches the rim, meets the flat nowhere else, `own` and `flat` the two
@@ -318,6 +347,7 @@ impl<'a> Cut<'a> {
         let side = OneSide {
             flat: self.flat,
             up: if over { -self.up } else { self.up },
+            held,
             need: least(work.res.zone().mm(), held, own, flat),
         };
         if side.holds(f, work)? {

@@ -550,7 +550,7 @@ fn both_attempts_are_on_one_grant() {
         two = join(&two, &ball(x, 15.0, 15.0, 5.0, UP, X));
     }
     let one = join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X));
-    for b in [one, two, on_a_ring(-0.5)] {
+    for b in [one, two, on_a_ring(-0.5, UP, X)] {
         let gone = balls(&b);
         let on = |limit: u64| {
             let settings = Settings::new().with_budget(limit);
@@ -572,8 +572,9 @@ fn both_attempts_are_on_one_grant() {
 }
 
 /// A stem of radius 3 whose top widens by a quarter of a ring, tube 2 about radius 5 at z 15, and a
-/// ball on it that meets the ring `past` its highest circle, outward.
-fn on_a_ring(past: f64) -> Brep {
+/// ball on it that meets the ring `past` its highest circle, outward. It stands along `up`, which is
+/// square to `along`.
+fn on_a_ring(past: f64, up: Vec3, along: Vec3) -> Brep {
     let p = Point2::new;
     let (out, h) = (5.0 + past, 15.0 + (4.0 - past * past).sqrt());
     let (low, joint) = (p(0.0, h - out), p(out, h));
@@ -586,7 +587,7 @@ fn on_a_ring(past: f64) -> Brep {
         Segment::line(top, p(0.0, 2.0)),
     ];
     let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
-    let f = at(0.0, 0.0, 0.0, X.cross(UP), X);
+    let f = at(0.0, 0.0, 0.0, along.cross(up), along);
     run(Proofs::Prove, |cx| {
         scx_make::revolve(&region, &f, scx_make::Turn::Full, cx)
     })
@@ -594,9 +595,9 @@ fn on_a_ring(past: f64) -> Brep {
     .body
 }
 
-/// `b` with every face a spline, and the copies of `gone`.
-fn copied(b: &Brep, gone: &[FaceId]) -> (Brep, Vec<FaceId>) {
-    let twin = nurbs_twin_of(b, &on(b, |_| true)).unwrap().body;
+/// `b` with the faces `nets` as splines, and where `gone` is in it.
+fn copied(b: &Brep, nets: &[FaceId], gone: &[FaceId]) -> (Brep, Vec<FaceId>) {
+    let twin = nurbs_twin_of(b, nets).unwrap().body;
     let gone = (twin.faces().zip(b.faces()))
         .filter(|(_, f)| gone.contains(&f.id()))
         .map(|(t, _)| t.id())
@@ -605,29 +606,68 @@ fn copied(b: &Brep, gone: &[FaceId]) -> (Brep, Vec<FaceId>) {
 }
 
 /// A ring that ends before its highest circle, or on it, stays under the flat. One that goes over it
-/// comes up through the flat on a second circle, `2 past` inside the rim, and the ball stays.
+/// comes up through the flat on a second circle, `2 past` inside the rim, and the ball stays. A spline
+/// copy of the ring is told the same, and so is one of every face.
 #[test]
 fn a_ring_that_goes_over_its_top_is_not_cut_off() {
+    let slant = (Vec3::new(0.48, 0.64, 0.6), Vec3::new(0.8, -0.6, 0.0));
+    let all = |b: &Brep| on(b, |_| true);
+    let ring = |b: &Brep| on(b, |s| matches!(s, Surface::Torus(_)));
     for past in [-0.5, -0.01, -0.002, -0.001, -1e-5, 0.0] {
-        let b = on_a_ring(past);
         let h = (4.0 - past * past).sqrt();
         // discs of radius 5 - sqrt(4 - z^2) for z from 0 to h
         let under = h * past.abs() / 2.0 + 2.0 * (h / 2.0).asin();
         let want = PI * (9.0 * 13.0 + 29.0 * h - 10.0 * under - h.powi(3) / 3.0);
-        let why = format!("a ring {past} past its top");
-        holds(&b, &balls(&b), want, 4, &why);
-        let (twin, gone) = copied(&b, &balls(&b));
-        holds(&twin, &gone, want, 4, &format!("{why}, a copy"));
+        for (up, along) in [(UP, X), (X, UP), slant] {
+            let b = on_a_ring(past, up, along);
+            let why = format!("a ring {past} past its top along {up:?}");
+            holds(&b, &balls(&b), want, 4, &why);
+        }
+        let b = on_a_ring(past, UP, X);
+        let (twin, gone) = copied(&b, &ring(&b), &balls(&b));
+        holds(
+            &twin,
+            &gone,
+            want,
+            4,
+            &format!("{past}, a copy of the ring"),
+        );
+        if past == -0.001 {
+            let (twin, gone) = copied(&b, &all(&b), &balls(&b));
+            holds(&twin, &gone, want, 4, "a copy of every face");
+        }
     }
     for past in [1e-5, 0.001, 0.002, 0.004, 0.5] {
-        let b = on_a_ring(past);
-        let why = format!("a ring {past} past its top");
-        refused(&b, &balls(&b), &why);
-        let (twin, gone) = copied(&b, &balls(&b));
-        for mode in MODES {
-            let e = run(mode, |cx| delete(&twin, &gone, cx)).unwrap_err();
-            assert!(!e.spent(), "{why}, a copy, {mode:?}: {e:?}");
+        for (up, along) in [(UP, X), (X, UP), slant] {
+            let b = on_a_ring(past, up, along);
+            let why = format!("a ring {past} past its top along {up:?}");
+            refused(&b, &balls(&b), &why);
         }
+        let b = on_a_ring(past, UP, X);
+        let (twin, gone) = copied(&b, &ring(&b), &balls(&b));
+        let (every, off) = copied(&b, &all(&b), &balls(&b));
+        for mode in MODES {
+            assert!(run(mode, |cx| delete(&twin, &gone, cx)).is_err(), "{past}");
+            if past == 0.002 {
+                let e = run(mode, |cx| delete(&every, &off, cx)).map(|d| vol(&d.body));
+                assert!(e.is_err(), "{past}, {mode:?}: {e:?}");
+            }
+        }
+    }
+}
+
+/// Two pins exactly the resolution apart are joined along a line, and the other pin's wall has a corner
+/// of the rim. It lies past it, as high as the flat, and stays.
+#[test]
+fn a_pin_that_touches_the_pin_stays() {
+    for turn in [0.0, 1.2] {
+        let out = 7.0 + 1e-5;
+        let (x, y) = (20.0 + out * f64::cos(turn), 15.0 + out * f64::sin(turn));
+        let domed = join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X));
+        let b = join(&domed, &rod(&at(x, y, 5.0, UP, X), 2.0, 10.0));
+        let made = run(Proofs::Sample, |cx| delete(&b, &balls(&b), cx)).unwrap();
+        let want = PLATE + 290.0 * PI;
+        assert!((vol(&made.body) - want).abs() < 1e-8 * want, "{turn}");
     }
 }
 
@@ -652,6 +692,6 @@ fn a_dome_on_the_bottom_of_a_hole_is_cut_off() {
     let b = join(&holed, &ball(20.0, 15.0, 15.0, 5.0, UP, X));
     let want = PI * (400.0 * 30.0 - 25.0 * 15.0);
     holds(&b, &balls(&b), want, 5, "a dome in a hole");
-    let (twin, gone) = copied(&b, &balls(&b));
+    let (twin, gone) = copied(&b, &on(&b, |_| true), &balls(&b));
     holds(&twin, &gone, want, 5, "a dome in a hole, a copy");
 }

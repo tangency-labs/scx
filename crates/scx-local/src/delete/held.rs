@@ -32,7 +32,7 @@ use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::NurbsSurface;
-use scx_surface::Surface;
+use scx_surface::{Surface, UvMap};
 
 use super::enclose;
 use crate::error::{LocalDefect, LocalError};
@@ -559,6 +559,15 @@ impl Held {
             over = Extent2d::from_bounds(u.lo, over.min().y, u.hi, over.max().y)?;
         }
         turned.box_over(over)
+    }
+
+    /// `s` in the frame, and where a parameter of `s` lies on it; in plain doubles, so its places are
+    /// off by the rounding [`Held::drift`] allows for. `None` where the turn fails.
+    pub(super) fn turned(&self, s: &Surface) -> Option<(Surface, UvMap)> {
+        match self.into {
+            None => Some((s.clone(), UvMap::IDENTITY)),
+            Some(t) => s.transformed(&t.into).ok(),
+        }
     }
 
     /// The box in the frame of face `face`: its stored box in world coordinates; in a turned
