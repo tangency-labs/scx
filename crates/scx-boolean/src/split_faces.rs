@@ -2510,6 +2510,70 @@ mod tests {
         assert!(matches!(stopped, Err(BooleanError::Cancelled)));
     }
 
+    /// A cut is beside another only where all of it is shown to be, over the other's span: a cubic with its peaks
+    /// 1.013e-5 off a line and its quarters nearer is not, one 9.9e-6 off is, on a line and on the line's own
+    /// cubic, and neither is past the line's end. An arc is beside the whole circle from any start, over its join
+    /// too, and the circle is not beside the arc. What is charged is the least that does, and a stop is heard.
+    #[test]
+    fn a_cut_is_beside_another_where_all_of_it_is_over_the_others_span() {
+        let face = FaceId::from_raw(0);
+        let of = |curve: &Curve, t: Extent1d| a_cut(0, face, curve.clone(), t, [0, 1]);
+        let read = |x: &Cut, y: &Cut, budget: &mut Budget, stop: &Stop| {
+            keeps_to(x, x.t, y, 1e-5, budget, stop)
+        };
+        let yes = |x: &Cut, y: &Cut| read(x, y, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let all = span(0.0, 1.0);
+        let wave = |p: f64| of(&cubic([0.0, p, -p, 0.0]), all);
+        let (far, near) = (wave(3.51e-5), wave(3.42e-5));
+        let line = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let level = cubic([0.0; 4]);
+        for y in [of(&line, span(0.0, 3.0)), of(&level, all)] {
+            assert!(!yes(&far, &y) && yes(&near, &y));
+            assert!(!yes(&y, &far) && yes(&y, &near));
+        }
+        for y in [of(&line, span(0.0, 2.0)), of(&level, span(0.0, 0.7))] {
+            assert!(!yes(&near, &y));
+            let part = shared(&near, &y, 1e-5, &mut Budget::unlimited(), &Stop::new());
+            assert_eq!(part.unwrap().0.len(), 1);
+        }
+        let radius = Length::from_mm(5.0);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let round = scx_curve::Circle::new(frame, radius, scx_num::frame::Sense::Forward).unwrap();
+        let round = Curve::Circle(round);
+        let oval = scx_curve::Ellipse::new(
+            frame,
+            radius,
+            Length::from_mm(3.0),
+            scx_num::frame::Sense::Forward,
+        );
+        let oval = Curve::Ellipse(oval.unwrap());
+        for c in [round, oval] {
+            for from in [-3.0, 0.0, 0.5, 5.0] {
+                let arc = of(&c, span(from, from + 2.0));
+                let turn = of(&c, span(1.0, 1.0 + core::f64::consts::TAU));
+                let over = shared(&arc, &turn, 1e-5, &mut Budget::unlimited(), &Stop::new());
+                assert!(over.unwrap().1, "{from}");
+                assert!(!yes(&turn, &arc), "{from}");
+            }
+        }
+        for y in [of(&line, span(0.0, 3.0)), of(&level, all)] {
+            let mut used = Budget::unlimited();
+            read(&near, &y, &mut used, &Stop::new()).unwrap();
+            assert!(read(&near, &y, &mut Budget::new(used.used()), &Stop::new()).unwrap());
+            for limit in 0..used.used() {
+                let short = read(&near, &y, &mut Budget::new(limit), &Stop::new());
+                assert!(
+                    matches!(short, Err(BooleanError::Exhausted { .. })),
+                    "{limit}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            let stopped = read(&near, &y, &mut Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+        }
+    }
+
     fn span(lo: f64, hi: f64) -> Extent1d {
         Extent1d::new(lo, hi).unwrap()
     }

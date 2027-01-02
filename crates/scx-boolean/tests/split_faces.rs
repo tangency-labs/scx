@@ -2396,3 +2396,50 @@ fn a_cut_is_never_left_out_without_a_word() {
         }
     }
 }
+
+/// Sheets of two tools that run from a hole to the plate's side: cuts that join the hole's rim to the outline
+/// bound one piece on both sides until the second is there. One sheet alone parts nothing.
+#[test]
+fn sheets_from_a_hole_to_the_side_part_the_face_together() {
+    let doc = Document::default();
+    let plate = cuboid([-10.0, -10.0, 0.0], [10.0, 10.0, 10.0], doc);
+    let pin = cylinder(
+        &frame([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(5.0),
+        Length::from_mm(12.0),
+        &doc,
+    );
+    let pin = pin.unwrap().body;
+    let b = run(|cx| scx_boolean::boolean(&plate, &pin, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let top = face_at(&b, 2, 10.0);
+    let along_x = [
+        [1.0, 0.0, -5.0],
+        [12.0, 0.0, -5.0],
+        [12.0, 0.0, 15.0],
+        [1.0, 0.0, 15.0],
+    ];
+    let along_y = [
+        [0.0, 1.0, -5.0],
+        [0.0, 12.0, -5.0],
+        [0.0, 12.0, 15.0],
+        [0.0, 1.0, 15.0],
+    ];
+    let (x, xf) = sheet(&[(&along_x, [0.0, -1.0, 0.0])], doc);
+    let (y, yf) = sheet(&[(&along_y, [1.0, 0.0, 0.0])], doc);
+    let x = Tool::Sheet {
+        sheet: &x,
+        facing: xf[0],
+    };
+    let y = Tool::Sheet {
+        sheet: &y,
+        facing: yf[0],
+    };
+    let whole = 400.0 - 25.0 * PI;
+    for tools in [[x, y], [y, x]] {
+        let done = cut(&b, &[top], &tools).unwrap();
+        covers(&b, &[top], &done);
+        same(&piece_areas(&done, top), &[0.25 * whole, 0.75 * whole]);
+    }
+}
