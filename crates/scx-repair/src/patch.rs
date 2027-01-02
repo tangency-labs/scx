@@ -598,10 +598,16 @@ pub fn patch_on_face(
 /// face is new, on the sheet's own edges, and faces the way the flat one did. A crown of 0 gives
 /// the sheet back as it is.
 ///
+/// A side of the sheet collapsed to a point ([`EdgeShape::Collapsed`], the fourth side of a
+/// network's face over three lines) is no side of the loop: the sides beside it meet in its
+/// vertex, and the dome, whose face has no such side, leaves it out of the body. Its edge may
+/// have several uses in the loop, either way.
+///
 /// # Errors
 ///
 /// [`RepairError::Cause`] with [`RepairCause::Patch`]: [`PatchCause::Crown`] for a crown out of
-/// range, [`PatchCause::NotOneLoop`] for a sheet of more than one face or with a hole,
+/// range, [`PatchCause::NotOneLoop`] for a sheet of more than one face, with a hole or with an
+/// edge its loop runs both ways (a seam; not a collapsed one),
 /// [`PatchCause::Patch`] for a loop neither the dome nor the crowned height field stands on,
 /// [`PatchCause::OffFill`] for one that misses an edge; the budget, the stop.
 pub fn crown_sheet(
@@ -632,11 +638,22 @@ pub fn crown_sheet(
             holes: Vec::new(),
         });
     }
+    // The walks below over the loop's sides: one unit a side.
+    let mut budget = cx.budget();
+    cx.stop.check().map_err(|_| RepairError::Cancelled)?;
+    budget
+        .charge(outline.uses.len() as u64)
+        .map_err(|_| RepairError::Exhausted { item: 0, work: 0 })?;
     let mut runs = Vec::with_capacity(outline.uses.len());
+    let mut collapsed = Vec::new();
     for u in &outline.uses {
         let e = sheet
             .edge(u.edge)
             .ok_or(RepairError::Defect(RepairDefect::Draft))?;
+        if matches!(e.shape(), EdgeShape::Collapsed) {
+            collapsed.push(u.edge);
+            continue;
+        }
         let [a, b] = e.ends();
         let (start, end) = match u.sense {
             Sense::Forward => (a, b),
@@ -649,12 +666,24 @@ pub fn crown_sheet(
             end,
         });
     }
-    let budget = cx.budget();
+    // The point may be passed in several uses of its one edge, which goes once.
+    collapsed.sort_unstable();
+    collapsed.dedup();
+    // A seam runs in from the rim and back out: the loop is not the sheet's outline alone.
+    let mut edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
+    edges.sort_unstable();
+    if edges.is_empty() || edges.windows(2).any(|w| w.first() == w.last()) {
+        edges.dedup();
+        return Err(refuse(PatchCause::NotOneLoop { edges }));
+    }
     patch(
         sheet,
         &[Ok(Ring::alone(runs))],
         Route::Dome { crown, contact },
-        Host::Sheet { face: one.id() },
+        Host::Sheet {
+            face: one.id(),
+            collapsed: &collapsed,
+        },
         OnItemFailure::Stop,
         budget,
         cx,
@@ -673,7 +702,12 @@ enum Host<'a> {
     /// that is not open.
     Rim { not_open: EdgeId },
     /// The one loop of the sheet's one face, which the patch replaces ([`crown_sheet`]).
-    Sheet { face: FaceId },
+    /// `collapsed` are the loop's edges collapsed to a point, each once: they go with the face,
+    /// as the patch has none.
+    Sheet {
+        face: FaceId,
+        collapsed: &'a [EdgeId],
+    },
     /// The outline of a flat sheet, whose place the patch takes ([`patch_loop`]).
     Flat(&'a flat_sheet::Sheet),
 }
@@ -855,11 +889,15 @@ fn patch(
     // A rim's patch is made alone: the draft holds the loop's edges only (row PF2701).
     let (mut dr, rim) = match host {
         Host::Holes => (body.edit(), None),
-        Host::Sheet { face } => {
+        Host::Sheet { face, collapsed } => {
             let mut d = body.edit();
             let old = d
                 .remove_face(face)
                 .ok_or(RepairError::Defect(RepairDefect::Draft))?;
+            for &edge in collapsed {
+                d.remove_edge(edge)
+                    .ok_or(RepairError::Defect(RepairDefect::Draft))?;
+            }
             (d, Some(old.sides))
         }
         Host::Flat(sheet) => (sheet.taken_off(body)?, Some(sheet.sides)),
