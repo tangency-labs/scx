@@ -464,6 +464,27 @@ fn big<T>(x: Option<T>) -> Result<T, Refusal> {
     x.ok_or(Refusal::TooLarge)
 }
 
+/// Where the top bit of an integer of `bits` bits lies once it is scaled by `2^exp2`.
+fn top_bit(bits: usize, exp2: i32) -> Option<i64> {
+    Some(i64::try_from(bits).ok()? + i64::from(exp2))
+}
+
+/// The order of `a 2^ea` and `b 2^eb`, neither zero. Only the side with the greater power is
+/// shifted, and only if the top bits agree: it is then as long as the other, so within the bound.
+fn cmp_scaled((a, ea): (&BigUint, i32), (b, eb): (&BigUint, i32)) -> Option<Ordering> {
+    let by = |up: i32, down: i32| usize::try_from(i64::from(up) - i64::from(down)).ok();
+    Some(
+        match top_bit(a.bit_len(), ea)?.cmp(&top_bit(b.bit_len(), eb)?) {
+            Ordering::Equal => match ea.cmp(&eb) {
+                Ordering::Equal => a.cmp_val(b),
+                Ordering::Greater => a.shl_bits(by(ea, eb)?)?.cmp_val(b),
+                Ordering::Less => a.cmp_val(&b.shl_bits(by(eb, ea)?)?),
+            },
+            ord => ord,
+        },
+    )
+}
+
 impl Rational {
     /// Zero.
     #[must_use]
@@ -747,18 +768,21 @@ impl Rational {
         if self.is_zero() {
             return Some(Ordering::Equal);
         }
-        let lhs = self.num.mul(&other.den)?;
-        let rhs = other.num.mul(&self.den)?;
-        let lhs_top = i64::try_from(lhs.bit_len()).ok()? + i64::from(self.exp2);
-        let rhs_top = i64::try_from(rhs.bit_len()).ok()? + i64::from(other.exp2);
-        let mag_ord = match lhs_top.cmp(&rhs_top) {
-            Ordering::Equal => {
-                let min_exp = self.exp2.min(other.exp2);
-                let sa = usize::try_from(i64::from(self.exp2) - i64::from(min_exp)).ok()?;
-                let sb = usize::try_from(i64::from(other.exp2) - i64::from(min_exp)).ok()?;
-                lhs.shl_bits(sa)?.cmp_val(&rhs.shl_bits(sb)?)
-            }
-            ord => ord,
+        // The bits of `num * other.den` are these or one fewer, for either side.
+        let left = self.num.bit_len() + other.den.bit_len();
+        let right = other.num.bit_len() + self.den.bit_len();
+        // perf: most pairs need no product. Only where both surely fit, so that a pair past the
+        // size bound is refused as its products are.
+        let fits = left.max(right) <= MAX_BITS;
+        let ahead = top_bit(left, self.exp2)? - top_bit(right, other.exp2)?;
+        let mag_ord = if fits && ahead.abs() >= 2 {
+            ahead.cmp(&0)
+        } else if fits && self.den == other.den {
+            cmp_scaled((&self.num, self.exp2), (&other.num, other.exp2))?
+        } else {
+            let lhs = self.num.mul(&other.den)?;
+            let rhs = other.num.mul(&self.den)?;
+            cmp_scaled((&lhs, self.exp2), (&rhs, other.exp2))?
         };
         Some(if self.neg { mag_ord.reverse() } else { mag_ord })
     }
@@ -1057,6 +1081,142 @@ mod tests {
         assert_eq!(top.mul(&BigUint::Small(2)), None);
         let half = big(BigUint::one().shl_bits(MAX_BITS / 2))?;
         assert_eq!(half.mul(&half), None);
+        Ok(())
+    }
+
+    /// The order by both products and both shifts, whatever the sizes.
+    fn cmp_plain(a: &Rational, b: &Rational) -> Option<Ordering> {
+        if a.signum() != b.signum() || a.is_zero() {
+            return Some(a.signum().cmp(&b.signum()));
+        }
+        let (x, y) = (a.num.mul(&b.den)?, b.num.mul(&a.den)?);
+        let top = |v: &BigUint, e: i32| v.bit_len() as i64 + i64::from(e);
+        let ord = top(&x, a.exp2).cmp(&top(&y, b.exp2)).then_with(|| {
+            let low = a.exp2.min(b.exp2);
+            let up = |v: &BigUint, e: i32| v.shl_bits(e.abs_diff(low) as usize).unwrap();
+            up(&x, a.exp2).cmp_val(&up(&y, b.exp2))
+        });
+        Some(if a.neg { ord.reverse() } else { ord })
+    }
+
+    /// `+-num / den * 2^exp2` of any two integers that are not zero.
+    fn fraction(neg: bool, num: &BigUint, den: &BigUint, exp2: i32) -> Option<Rational> {
+        Rational::canonicalize(neg, num.clone(), den.clone(), exp2)
+    }
+
+    /// Every pair is put in the order its products and their difference give: both signs, zero,
+    /// equal values, values a bit apart at the last place and at the top, denominators alike and
+    /// not, short and long, and powers of two as far apart as `i32` goes.
+    #[test]
+    fn an_order_read_off_the_sizes_is_that_of_the_products() -> Result<(), Refusal> {
+        let all = integers();
+        let tops = [
+            i32::MIN + 400,
+            -1100,
+            -64,
+            -1,
+            0,
+            1,
+            2,
+            63,
+            130,
+            i32::MAX - 400,
+        ];
+        let mut vals = vec![Rational::zero()];
+        for (i, num) in all.iter().enumerate().skip(1) {
+            // one denominator in three is 1 (a double has it), one in three is shared
+            let den = match i % 3 {
+                0 => &BigUint::one(),
+                1 => &all[9],
+                _ => &all[(i * 7) % (all.len() - 1) + 1],
+            };
+            for (j, &exp2) in tops.iter().enumerate() {
+                // the same top bit at each power, whatever the lengths: near pairs of unlike powers
+                let level = exp2 + den.bit_len() as i32 - num.bit_len() as i32;
+                let exp2 = if j % 2 == 0 { level } else { exp2 };
+                vals.extend(fraction((i + j) % 4 == 0, num, den, exp2));
+            }
+        }
+        let near: Vec<_> = vals.iter().step_by(5).cloned().collect();
+        for x in near {
+            let bit = fraction(false, &BigUint::one(), &BigUint::one(), x.exp2);
+            vals.extend(bit.and_then(|bit| x.checked_add(&bit)));
+        }
+        let mut seen = [0_usize; 3];
+        for a in &vals {
+            for b in &vals {
+                let ord = a.try_cmp(b)?;
+                assert_eq!(Some(ord), cmp_plain(a, b), "{a:?} {b:?}");
+                assert_eq!(ord == Ordering::Equal, a == b);
+                if a.exp2.abs_diff(b.exp2) < 400 {
+                    assert_eq!(ord, a.try_sub(b)?.signum().cmp(&0), "{a:?} {b:?}");
+                }
+                seen[(ord as i8 + 1) as usize] += 1;
+            }
+        }
+        assert!(
+            vals.len() > 250 && seen.iter().all(|&n| n >= vals.len()),
+            "{seen:?}"
+        );
+        Ok(())
+    }
+
+    /// A pair is refused exactly where one of its products passes the bound, however far apart
+    /// its two values are and also where they share their denominator.
+    #[test]
+    fn an_order_is_refused_where_a_product_passes_the_bound() -> Result<(), Refusal> {
+        // odd integers of `bits` bits: the least, whose products are short, and the greatest
+        let least = |bits: usize| big(big(BigUint::one().shl_bits(bits - 1))?.add(&BigUint::one()));
+        let greatest = |bits: usize| {
+            big(big(BigUint::one().shl_bits(bits - 1))?.sub(&BigUint::one()))
+                .and_then(|x| big(big(x.shl_bits(1))?.add(&BigUint::one())))
+        };
+        let held = |num: &BigUint, den: &BigUint, exp2: i32| Rational {
+            neg: false,
+            num: num.clone(),
+            den: den.clone(),
+            exp2,
+        };
+        let (mut fit, mut refused) = (0, 0);
+        for n in [200, 8192, 16_184] {
+            // together a bit short of the bound, at it, and one and two past it
+            for past in 0..4 {
+                let d = MAX_BITS - 1 - n + past;
+                for (long, den, short) in [
+                    (least(n)?, least(d)?, true),
+                    (greatest(n)?, greatest(d)?, false),
+                ] {
+                    assert_eq!((long.bit_len(), den.bit_len()), (n, d));
+                    // the product has a bit fewer than its factors together if they are the least
+                    let fits = past <= 1 + usize::from(short);
+                    assert_eq!(long.mul(&den).is_some(), fits);
+                    for exp2 in [i32::MIN, -5, 0, 5, i32::MAX] {
+                        let x = held(&long, &BigUint::one(), exp2);
+                        let over = held(&BigUint::Small(3), &den, 0);
+                        let alike = [held(&long, &den, exp2), held(&BigUint::Small(5), &den, 0)];
+                        for (a, b) in [(&x, &over), (&alike[0], &alike[1]), (&alike[0], &alike[0])]
+                        {
+                            for (a, b) in [(a, b), (b, a)] {
+                                let ord = a.checked_cmp(b);
+                                assert_eq!(ord.is_some(), fits, "{n} {past} {exp2}");
+                                assert_eq!(ord, cmp_plain(a, b));
+                                assert_eq!(
+                                    a.try_cmp(b).err(),
+                                    (!fits).then_some(Refusal::TooLarge)
+                                );
+                                let back = a.negated().checked_cmp(&b.negated());
+                                assert_eq!(back, ord.map(Ordering::reverse));
+                                // zero and the other sign need no product
+                                assert_eq!(a.checked_cmp(&b.negated()), Some(Ordering::Greater));
+                                assert_eq!(Rational::zero().checked_cmp(a), Some(Ordering::Less));
+                                if fits { fit += 1 } else { refused += 1 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(fit > 100 && refused > 100, "{fit} {refused}");
         Ok(())
     }
 }
