@@ -1004,6 +1004,61 @@ fn a_whole_turn_on_a_spline_face_is_cut_wherever_it_starts() {
     }
 }
 
+/// A whole turn on a closed spline face that starts at the seam, a hair to either side of it or a quarter on, whichever
+/// way it runs (#4791): the equator of a ball with a small circle over it, and a circle round a post with a line up its
+/// wall. The turn meets the seam, which is at `+x`, as well as the other curve.
+#[test]
+fn a_whole_turn_that_starts_at_a_seam_is_cut_as_on_the_analytic_face() {
+    let doc = Document::default();
+    let (r, small, high) = (60.0_f64, 10.0_f64, 50.0_f64);
+    let mm = Length::from_mm;
+    let ball = sphere(&frame([0.0; 3]), mm(r), &doc).unwrap();
+    let post = cylinder(&frame([0.0; 3]), mm(r), mm(high), &doc).unwrap();
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let out = (r * r - small * small).sqrt();
+    let (half, whole) = (PI * r * (r - out), 4.0 * PI * r * r);
+    let up = Line::through(Point3::new(0.0, r, 0.0), Point3::new(0.0, r, high)).unwrap();
+    let up = Cut::over(Curve::Line(up), Extent1d::new(0.0, 1.0).unwrap());
+    for (from, way) in [0.0, 1e-10, -1e-10, 1e-6, -1e-6, 0.5 * PI]
+        .into_iter()
+        .flat_map(|from| [(from, Sense::Forward), (from, Sense::Reversed)])
+    {
+        let round = |at: f64| whole_turn([0.0, 0.0, at], [z, x], [r; 2], from, way);
+        let cap = whole_turn([0.0, out, 0.0], [y, z], [small; 2], 0.7, Sense::Forward);
+        let cases = [
+            (
+                "over the equator",
+                (&ball.body, ball.faces.face),
+                [round(0.0), cap],
+                vec![half, half, 0.5 * whole - half, 0.5 * whole - half],
+            ),
+            (
+                "up the post",
+                (&post.body, post.faces.wall),
+                [round(20.0), up.clone()],
+                [20.0, 30.0, 60.0, 90.0].map(|h| 0.5 * PI * r * h).to_vec(),
+            ),
+        ];
+        for (name, (body, face), mut cuts, want) in cases {
+            let copy = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+            for (kind, body) in [("as made", body), ("as a spline", &copy)] {
+                for order in ["first", "second"] {
+                    let name = format!("{name}, {kind}, from {from}, {way:?}, {order}");
+                    let r = run(body, face, &cuts).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                    assert_areas(&r, &want);
+                    let (mut scratch, settings, stop) =
+                        (Scratch::new(), Settings::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let full = scx_check::check(&r.done.body, &mut cx, scx_check::Scope::Full);
+                    let full = full.unwrap();
+                    assert!(full.is_clean(), "{name}: {full:?}");
+                    cuts.reverse();
+                }
+            }
+        }
+    }
+}
+
 /// The turn read again from its first meet is paid for as the first reading is: with any less than the whole takes,
 /// the answer is the spent budget. One that starts at the meet is read once and takes less.
 #[test]
