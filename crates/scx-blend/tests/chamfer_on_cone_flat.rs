@@ -246,7 +246,7 @@ fn a_chamfer_beside_a_leaning_flat_is_the_same_on_spline_copies() {
     run(&parts, &[3.1], &BOTH, true);
 }
 
-/// The search for where the section turns back is paid for: a short grant ends in a spent budget,
+/// The search for where the strip folds is paid for: a short grant ends in a spent budget,
 /// never in another refusal or another body, and a stop as a stop.
 #[test]
 fn a_short_grant_or_a_stop_is_told_as_itself() {

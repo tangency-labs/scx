@@ -6438,15 +6438,17 @@ fn end_planes(
 /// of either foot (a round's arc is at most a half turn, inside the circle on its chord; a
 /// chamfer is its chord), so both feet past each plane by more than `w` hold it past.
 ///
-/// **A section that turns back first** (row `PF14361`). A flat cut into a cone, or leaning in a
-/// shaft, narrows to a tip, and its edge turns round that tip just past the end face. The foot on
-/// the flat keeps its distance from the edge, so it turns back where the edge bends as tightly as
-/// that distance, and there the strip folds over itself. Where that comes before the section is a
-/// chord past the planes, the net ends half as far past them as the section gets, where that is
-/// more than `tol` farther than where it starts: the end faces cut
-/// it short of there all the same, and the fold, which is no part of the face, stays off it. The
-/// turn is looked for at [`TURN_STEPS`] stations a span. That only says how long the net is: what is
-/// cut from it is proved on its own, and a net too short for its cut is refused there.
+/// **A strip that folds first** (row `PF14361`). A flat cut into a cone, or leaning in a shaft,
+/// narrows to a tip, and its edge turns round that tip just past the end face. The foot on the flat
+/// keeps its distance from the edge, so where the edge bends as tightly as that distance the foot
+/// runs back, and the strip folds over itself. Where that comes before the section is a chord past
+/// the planes, the net ends half as far past them as the section gets, where that is more than
+/// `tol` farther than where it starts: the end faces cut it short of there all the same, and the
+/// fold, which is no part of the face, stays off it. A section that only turns away from the planes
+/// as its edge bends, no foot running back, ends no net.
+///
+/// Which way the feet run is read at [`TURN_STEPS`] stations a span. That only says how long the net is: what is cut from it is proved on its own, and a net
+/// too short for its cut is refused there.
 ///
 /// `None` where `planes` is empty or the section is never past.
 fn planned_until(
@@ -6480,16 +6482,30 @@ fn planned_until(
         let [p, q] = feet(t);
         cut.past_by(p, q)
     };
+    // whether a foot runs back along the edge over the last of the way from the station `a` to `b`:
+    // the strip folds between the two
+    let runs_back = |a: f64, b: f64| {
+        let a = b - (b - a) / f64::from(TURN_STEPS);
+        let along = blend.spine().point(b) - blend.spine().point(a);
+        // a foot that stands still is moved by rounding alone
+        let still = -1e-9 * along.dot(along);
+        let (p, q) = (feet(a), feet(b));
+        p.into_iter()
+            .zip(q)
+            .any(|(p, q)| (q - p).dot(along) < still)
+    };
     let mut paid = |n: u64| crate::flat::pay(n, budget, stop);
     let ordered: Vec<&RailSpan> = if end == 0 {
         spans.iter().rev().collect()
     } else {
         spans.iter().collect()
     };
+    // the station read last, and the ones before and after the farthest past read so far
+    let (mut last, mut before, mut after) = (from, from, None);
     paid(1)?;
-    let start = by(from);
-    // the station read before the farthest past, and that one with how far it is, in the order walked
-    let (mut before, mut top) = (from, (from, start));
+    let mut top = (from, by(from));
+    let start = top.1.max(0.0);
+    let mut folded = false;
     for span in ordered {
         paid(1)?;
         let [a, b] = span.t();
@@ -6503,42 +6519,47 @@ fn planned_until(
         } else {
             near
         };
-        if past(lo) {
+        let ends = past(far);
+        if ends && past(lo) {
             return Ok(Some(lo));
         }
         for k in 1..=TURN_STEPS {
-            paid(1)?;
+            paid(2)?;
             let t = if k == TURN_STEPS {
                 far
             } else {
                 lo + (far - lo) * (f64::from(k) / f64::from(TURN_STEPS))
             };
-            if past(t) {
+            if !folded && runs_back(last, t) {
+                folded = true;
+                // the farthest past up to the fold, and the net's end no farther out than that
+                let fold = first_held([last, t], |x| runs_back(last, x), &mut paid)?;
+                let (at, most) = farthest([before, after.unwrap_or(fold)], top, by, &mut paid)?;
+                if past(at) {
+                    return Ok(Some(first_held([from, at], past, &mut paid)?));
+                }
+                if most > start + tol {
+                    let half = 0.5 * (start + most);
+                    return Ok(Some(first_held([from, at], |t| by(t) >= half, &mut paid)?));
+                }
+            }
+            if ends && past(t) {
                 // the first station past, to the spine's resolution
-                let hi = if past(far) { far } else { t };
-                return Ok(Some(first_held([lo, hi], past, &mut paid)?));
+                return Ok(Some(first_held([lo, far], past, &mut paid)?));
             }
             let d = by(t);
             if d >= top.1 {
-                (before, top) = (top.0, (t, d));
-                continue;
+                (before, top, after) = (last, (t, d), None);
+            } else if after.is_none() {
+                after = Some(t);
             }
-            // turned back before the section was a chord past: the farthest lies between the
-            // stations on either side of the farthest read, and the net ends half as far past
-            let (at, most) = farthest([before, t], top, by, &mut paid)?;
-            let start = start.max(0.0);
-            if most > start + tol {
-                let half = 0.5 * (start + most);
-                return Ok(Some(first_held([from, at], |t| by(t) >= half, &mut paid)?));
-            }
-            // never past the planes by then: no end here, read on from this station
-            (before, top) = (t, (t, d));
+            last = t;
         }
     }
     Ok(None)
 }
 
-/// The stations read in each span of a run on past its end for where its section turns back
+/// The stations read in each span of a run on past its end for where its strip folds
 /// ([`planned_until`]).
 const TURN_STEPS: u32 = 8;
 
