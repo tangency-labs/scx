@@ -789,8 +789,15 @@ impl Bernstein2 {
     /// `depth` times. A piece whose corner coefficient (a value) is below `-eps` refutes; one
     /// whose least coefficient is at least `-eps` holds; one at the depth with neither leaves
     /// the answer undecided unless another refutes.
+    ///
+    /// Undecided too where a coefficient or `eps` is not finite: what has overflowed bounds
+    /// nothing, and the comparisons above would pass over a NaN.
     #[must_use]
     pub fn nonneg(&self, eps: f64, depth: usize) -> Nonneg {
+        // (halving finite coefficients keeps them finite, so the pieces need no such test)
+        if !(eps.is_finite() && self.c.iter().all(|x| x.is_finite())) {
+            return Nonneg::Undecided;
+        }
         nonneg(&self.c, self.dv + 1, eps, depth)
     }
 
@@ -1311,8 +1318,14 @@ impl Bounded {
     /// polynomial and not of the arithmetic. Each halving is a [`Self::quarter`], within
     /// `gamma(du + dv)` of the largest magnitude (which halving does not raise), and
     /// `depth` of them add to at most `gamma(depth (du + dv))` of it.
+    ///
+    /// Undecided where `f`, `err` or `eps` is not finite ([`Self::is_finite`]).
     #[must_use]
     pub fn nonneg(&self, eps: f64, depth: usize) -> Nonneg {
+        // before the two maxima below, which pass over a NaN
+        if !(eps.is_finite() && self.is_finite()) {
+            return Nonneg::Undecided;
+        }
         let (du, dv) = self.f.degrees();
         let halvings = gamma(depth.saturating_mul(du.saturating_add(dv)));
         let rounding = rounded_up(self.err + halvings * self.f.max_abs_coefficient());
