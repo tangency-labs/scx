@@ -535,7 +535,8 @@ fn both_attempts_are_on_one_grant() {
         let work = work.unwrap();
         assert_eq!(work, charged);
         assert_eq!(on(work).0, Ok(work));
-        for short in [1, work / 2, work - 1] {
+        // every place that pays, one after the other
+        for short in 0..work {
             let e = on(short).0.unwrap_err();
             assert!(e.spent(), "{short} of {work}: {e:?}");
         }

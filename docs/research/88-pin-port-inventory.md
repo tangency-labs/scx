@@ -182736,8 +182736,16 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Ported:** `heal_by_flat_cap` (`kernel-solidcore/src/delete_face.rs`) and `slab` (`solidcore-local/src/flat_cap.rs`), the rule and its place in the
   order. Not ported: the cut by a box over the rim. It refuses deleted faces that reach more than a hundredth of the rim past it, and other material
   in the box. Here no Boolean is made, a ball wider than its pin is cut off too, and each of several picked domes has its own rim.
+- **Clearance (01-02).** The gate every cap passes takes an overlap of under four zones for a touch. A blind bore of radius 1 from below with its round
+  end up to z 15.000005, under the flat at 15, was so crossed by it without a word of the Full check. Now every other face of the result, of any
+  lump or void, is shown by enclosures to keep the resolution or more from the flat and from what was cut off (`Cut::clears`): below the flat, or
+  apart from a box over the two, or on a surface that misses that box. Exactly the resolution stays (D190). What is not shown keeps its refusal.
+  The faces at the rim touch the flat; they are held to lie below it, to be the one cylinder, cone or sphere whose section the rim is, or to be a
+  plane with the flat on one side. Not read: how near a torus or a net beside the rim comes to the flat from below, away from the rim.
 - **Sampled:** which picks the rule is for (corners and a few points inside each face, as the pin reads corners and one point). The closed body does
-  not rest on it: its flat lies in a plane proved to hold the rim, and passes the gate every cap passes.
-- retries: the cap after the refusal, `Owed::PinRetry` (the pin's own order). slow-downs: a refused deletion now also reads its rims, and one on a
+  not rest on it: its flat lies in a plane proved to hold the rim, and clears what stays.
+- **One grant (01-02).** The cap goes on with what the refused deletion and the look for a later round left (`Cx::left_since`), and the report's work is
+  that of both. What those reads spend is now noted in the scratch.
+- retries: the cap after the refusal, `Owed::PinRetry` (RD116, the pin's own order). slow-downs: a refused deletion now also reads its rims, and one on a
   flat rim is planned a second time; with several groups of picks each that stands on a flat rim is tried alone. Not measured.
 - Tests: `scx-blend/tests/delete_dome.rs`, `scx-offset/tests/flat_ends.rs` (`a_dome_on_a_pin_is_cut_off_flat`).
