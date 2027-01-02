@@ -265,6 +265,19 @@ fn newton(s: &Surface, at: Point2, p: Point3, sides: [Approach; 2]) -> Option<(P
     })
 }
 
+/// How far `p` is from where `step` leads on the plane that touches `s` at `at`, in the pieces `sides` picks.
+fn off_plane(
+    s: &Surface,
+    at: Point2,
+    p: Point3,
+    sides: [Approach; 2],
+    step: Point2,
+) -> Option<f64> {
+    let j = s.jet::<1>(at, sides);
+    let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+    Some((p - s.point(at) - su * step.x - sv * step.y).length())
+}
+
 /// A surface and what is read of it to tell its parts: its real poles, each with the factor its normals
 /// are read by beside it.
 pub(crate) struct Parts<'a> {
@@ -741,6 +754,11 @@ pub(crate) fn part_foot(
         return Ok(None);
     };
     let mut off = s.point(at).distance(p);
+    // How far the rounding alone moves the surface's point, from the numbers it is worked out from: a step that
+    // brings `p` no nearer than that only follows its last digits, and such steps can go on past `STEPS` (#4777).
+    let rounding = Extent2d::from_point(at)
+        .and_then(|here| s.box_over(here))
+        .map_or(0.0, |b| b.size().length());
     for _ in 0..STEPS {
         let Some((mut step, mut alone)) = newton(s, at, p, SIDES) else {
             return Ok(None);
@@ -780,6 +798,8 @@ pub(crate) fn part_foot(
             [false, true] => Point2::new(alone.x, 0.0),
             [true, true] => Point2::new(0.0, 0.0),
         };
+        // the whole step, as no shorter one promises more
+        let last = off_plane(s, at, p, sides, step).is_some_and(|left| off - left <= rounding);
         let (mut next, mut proved) = (None, true);
         for _ in 0..STEPS {
             stop.check().map_err(|_| SurfaceError::Stopped)?;
@@ -815,6 +835,9 @@ pub(crate) fn part_foot(
             return Ok(None);
         }
         (at, off) = (to, there);
+        if last {
+            return Ok(Some((at, off)));
+        }
     }
     Ok(None)
 }
@@ -878,6 +901,110 @@ mod tests {
         assert!((past.x - 0.75).abs() < 1e-9 && up(past) < 0.0, "{past:?}");
         // on the turn itself neither part is told
         assert_eq!(foot(0.5), None);
+    }
+
+    /// The ruled net of #4777, moved by `far` along each axis.
+    fn ruled(far: f64) -> Surface {
+        let low = [
+            [12.496089815379731, 11.61081846417533, 0.0],
+            [12.585292841455965, 10.374350896642262, -5.70256366639567],
+            [12.674495867532197, 9.137883329109197, -11.40512733279134],
+            [12.763698893608431, 7.90141576157613, -17.10769099918701],
+        ];
+        let high = [
+            [-19.23736495765292, 4.701999806772769, 0.0],
+            [-18.095447193348384, 5.578050696746255, -6.119265971692109],
+            [-16.953529429043847, 6.454101586719741, -12.238531943384219],
+            [-15.81161166473931, 7.330152476693226, -18.35779791507633],
+        ];
+        net_of(low, high, far)
+    }
+
+    /// The net ruled from the cubic with the control points `low` to that with `high`, moved by `far` along each
+    /// axis.
+    fn net_of(low: [[f64; 3]; 4], high: [[f64; 3]; 4], far: f64) -> Surface {
+        let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = low.into_iter().zip(high).flat_map(|(a, b)| [a, b]);
+        let points = points.map(|p| p.map(|x| x + far)).collect();
+        let net = Net::new(4, 2, points).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+    }
+
+    /// #4777: a place on a ruled net asked from a few roundings beside it. Every step toward it came
+    /// nearer by the rounding of the surface's point alone, until the steps were used up, and a place
+    /// the walk was at from the start had no foot.
+    #[test]
+    fn a_place_a_few_roundings_from_the_start_has_its_foot() {
+        let s = ruled(0.0);
+        let tol = Length::from_mm(1e-5);
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        let mut held = |v: f64, from: f64| {
+            let (p, start) = (s.point(Point2::new(0.0, v)), Point2::new(0.0, from));
+            let at = s.foot_by(p, (start, tol), budget, &stop).unwrap();
+            let at = at.unwrap_or_else(|| panic!("{v} from {from}"));
+            // no further off than two copies of one place, this far from the origin
+            let off = s.point(at).distance(p);
+            assert!(off < 1e-13, "{v} from {from}: {off}");
+        };
+        held(0.0006805888884683579, 0.0006805888884686101);
+        for i in 1..400 {
+            let v = f64::from(i) / 401.0;
+            for by in [3, 10, 100, 1000] {
+                held(v, f64::from_bits(v.to_bits() - by));
+                held(v, f64::from_bits(v.to_bits() + by));
+            }
+        }
+    }
+
+    /// #4777: a place off the surface is never come to, and the steps that follow the last digits of its distance
+    /// went on there too, each with many tries. The walk ends at the foot, near the origin and far from it.
+    #[test]
+    fn a_place_off_the_surface_has_its_foot_in_a_few_tries() {
+        const ENOUGH: u64 = 1 << 20;
+        let stop = Stop::new();
+        let mut most = 0;
+        for far in [0.0, 1e4, 1e6] {
+            let s = ruled(far);
+            for lift in [1e-11, 1e-9, 1e-7, 1e-5, 1e-3] {
+                for i in 1..100_u32 {
+                    let uv = Point2::new(f64::from(i * 37 % 101) / 101.0, f64::from(i) / 101.0);
+                    let p = s.point(uv) + s.normal(uv, SIDES).unwrap().as_vec() * lift;
+                    for by in [1e-15, 1e-10, 1e-5, 1e-2] {
+                        let start = Point2::new(uv.x + by, uv.y - by);
+                        let mut budget = Budget::new(ENOUGH);
+                        let (at, off) = part_foot(&s, p, start, &mut budget, &stop)
+                            .unwrap()
+                            .unwrap_or_else(|| panic!("{far} {lift} {i} {by}"));
+                        let (wide, beside) = (off - lift, s.point(at).distance(s.point(uv)));
+                        let rounding = 1e-14 * (100.0 + far);
+                        assert!(wide.abs() <= rounding, "{far} {lift} {i} {by}: {wide:e}");
+                        assert!(beside <= 1e-6, "{far} {lift} {i} {by}: {beside:e}");
+                        most = most.max(ENOUGH - budget.remaining());
+                    }
+                }
+            }
+        }
+        // 31, and 100 where it went on after the last digits
+        assert!(most <= 50, "{most} tries");
+    }
+
+    /// A walk that is not there after its steps still says so: toward a place near the middle of a round each step goes
+    /// a small part of the way, and none of them is as short as a rounding.
+    #[test]
+    fn a_walk_that_runs_out_of_steps_has_no_foot() {
+        let arc = [[10.0, 0.0], [10.0, 5.5], [5.5, 10.0], [0.0, 10.0]];
+        let at = |z: f64| arc.map(|[x, y]| [x, y, z]);
+        let s = net_of(at(0.0), at(30.0), 0.0);
+        let mid = Point2::new(0.5, 0.5);
+        let inward = s.normal(mid, SIDES).unwrap().as_vec();
+        let inward = if inward.x < 0.0 { inward } else { -inward };
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        for (deep, there) in [(5.0, true), (9.9, false)] {
+            let p = s.point(mid) + inward * deep;
+            let foot = part_foot(&s, p, Point2::new(0.3, 0.5), budget, &stop).unwrap();
+            assert_eq!(foot.is_some(), there, "{deep}: {foot:?}");
+        }
     }
 
     /// Row PF11780: an offset over a part of its base's domain, as a cropped face's is. At each corner
