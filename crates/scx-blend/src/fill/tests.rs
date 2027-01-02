@@ -9,6 +9,7 @@
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -21,7 +22,7 @@ use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 use super::{
     CornerFill, CurvedFillWhy, FillError, FillMade, TooShortWhy, Work, arc_bezier, ball_jets,
-    corner_fill, curved_graph, pieces_hold, round_jets, spring_off_face,
+    corner_fill, curved_graph, off_at_scale, pieces_hold, round_jets, spring_off_face,
 };
 use crate::corner::curved::{curved_setbacks, distance, gradient};
 use crate::corner::quadric_ball::Quadric;
@@ -164,6 +165,32 @@ fn routed(
         &mut budget,
         &Stop::new(),
     );
+    (made, budget.used())
+}
+
+/// `asks` in a request of 512: from there on each look through the asks is a unit of work, so that
+/// placing a corner's setbacks is paid.
+fn among_many(mut asks: Vec<BlendAsk>) -> Vec<BlendAsk> {
+    asks.resize(
+        512,
+        BlendAsk {
+            edges: Vec::new(),
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        },
+    );
+    asks
+}
+
+/// [`corner_fill`] at `v` on `limit` units, and the units it used.
+fn routed_within(
+    (body, asks, plan): (&Brep, &[BlendAsk], &Plan),
+    v: Point3,
+    opts: &BlendOptions,
+    limit: u64,
+) -> (Result<CornerFill, FillError>, u64) {
+    let (mut budget, corner) = (Budget::new(limit), corner_at(body, plan, v));
+    let made = corner_fill(body, plan, asks, corner, opts, &mut budget, &Stop::new());
     (made, budget.used())
 }
 
@@ -564,6 +591,70 @@ fn a_spring_over_a_hole_in_its_face_is_refused_naming_the_scale_that_clears() {
     assert_eq!(made.unwrap().faces.len(), 6);
 }
 
+/// The body of [`a_spring_over_a_hole_in_its_face_is_refused_naming_the_scale_that_clears`], its
+/// three asks and their plan.
+fn over_a_hole() -> (Brep, Vec<BlendAsk>, Plan) {
+    let body = holed([14.4, 4.5], 0.03);
+    let at = [
+        p(10.0 + 2.5 * 2f64.sqrt(), 5.0 - 2.5 * 2f64.sqrt(), 4.0),
+        p(7.5, 5.0, 4.0),
+        p(15.0, 5.0, 2.0),
+    ];
+    let (asks, plan) = asked(&body, &at, &radii(&[0.5; 3]), &[Section::Circle; 3]);
+    (body, asks, plan)
+}
+
+/// The corner of [`a_spring_over_a_hole_in_its_face_is_refused_naming_the_scale_that_clears`] in a
+/// request of 512 asks, where each scale tried is paid. On a limit under its work the look for the
+/// scale that clears ends as the spent budget, never as a refusal naming another scale or none; on
+/// its whole work it is the refusal without a limit.
+#[test]
+fn a_short_budget_names_no_other_scale_that_clears() {
+    let v = p(15.0, 5.0, 4.0);
+    let (body, asks, plan) = over_a_hole();
+    let (few, _) = routed(&body, &asks, &plan, v, &BlendOptions::default());
+    let asks = among_many(asks);
+    let at = |limit| routed_within((&body, &asks, &plan), v, &BlendOptions::default(), limit);
+    let (free, work) = at(u64::MAX);
+    let free = free.unwrap_err();
+    assert!(matches!(
+        free,
+        FillError::Curved(CurvedFillWhy::SpringLeaves { clear: Some(_), .. })
+    ));
+    assert_eq!(free, few.unwrap_err());
+    assert!(work > 10, "{work}");
+    for limit in 0..work {
+        let (made, _) = at(limit);
+        let e = made.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e:?}");
+    }
+    let (made, used) = at(work);
+    assert_eq!((made.unwrap_err(), used), (free, work));
+}
+
+/// A scale is not taken for one that doesn't do where the caller stopped or the budget is spent
+/// ([`off_at_scale`]).
+#[test]
+fn a_stop_or_a_spent_budget_says_nothing_of_a_scale() {
+    let (body, asks, plan) = over_a_hole();
+    let asks = among_many(asks);
+    let corner = corner_at(&body, &plan, p(15.0, 5.0, 4.0));
+    let off = |limit: u64, stop: &Stop| {
+        let (opts, budget) = (BlendOptions::default(), &mut Budget::new(limit));
+        off_at_scale(&body, &plan, &asks, corner, &opts, 0.75, budget, stop)
+    };
+    // the setbacks, then the hole at them: a unit each
+    assert_eq!(off(2, &Stop::new()), Ok(false));
+    for limit in [0, 1] {
+        let e = off(limit, &Stop::new()).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+    }
+    let stopped = Stop::new();
+    stopped.set();
+    let e = off(u64::MAX, &stopped).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+}
+
 /// A square hole of half side 0.03 through the top at `(14.7, 4.8)`, between the line's and
 /// the arc's edges near the vertex: clear of every spring, but inside the piece the corner
 /// takes out of the top between its spring and the vertex, so the fill would be built over
@@ -680,6 +771,33 @@ fn asked_setbacks_too_short_beside_a_cylinder_name_the_scale_that_builds() {
     .unwrap();
     let (made, _) = routed(&body, &asks, &plan, v, &named);
     assert_eq!(made.unwrap().faces.len(), 6);
+}
+
+/// The corner of [`asked_setbacks_too_short_beside_a_cylinder_name_the_scale_that_builds`] in a
+/// request of 512 asks, on a limit that runs out where its search places the hole at the largest
+/// scale: the budget is spent, and that scale has not failed.
+#[test]
+fn a_short_budget_is_not_a_grown_scale_that_fails() {
+    let (body, asks, plan) = curved_corner();
+    let (v, asks, stop) = (p(15.0, 5.0, 4.0), among_many(asks), Stop::new());
+    let corner = corner_at(&body, &plan, v);
+    let (opts, free) = (BlendOptions::default(), &mut Budget::unlimited());
+    let short = scaled_options(&body, &plan, &asks, corner, &opts, 0.8, free, &stop).unwrap();
+    // what the fill at the setbacks as asked takes, which is not certified
+    let hole = setback_hole(&body, &plan, &asks, corner, &short, free, &stop).unwrap();
+    let curved = curved_setbacks(&body, &plan, &asks, corner, &short);
+    let (mut budget, curved) = (Budget::unlimited(), curved.unwrap().unwrap());
+    let mut work = Work {
+        budget: &mut budget,
+        stop: &stop,
+    };
+    assert!(curved_graph(&body, hole, &curved, false, &mut work).is_err());
+    // beside it a unit each: the hole for the springs, for that fill and for the rooms, and the
+    // setbacks at the largest scale; the hole there is the next
+    let limit = budget.used() + 4;
+    let (made, used) = routed_within((&body, &asks, &plan), v, &short, limit);
+    let e = made.unwrap_err();
+    assert_eq!((e.kind(), used), (ErrorKind::Exhausted, limit + 1), "{e:?}");
 }
 
 /// Beside a plane and a tilted cone, where the ball's path is no line or circle, the ball's

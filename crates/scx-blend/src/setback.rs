@@ -408,6 +408,11 @@ impl HoleError {
         }
     }
 
+    /// Whether this is a spent budget or a stop, which says nothing of the hole.
+    pub(crate) const fn halts(&self) -> bool {
+        matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
+    }
+
     /// The row that builds what is refused, where it is a row's.
     #[must_use]
     pub const fn row(&self) -> Option<&'static str> {
