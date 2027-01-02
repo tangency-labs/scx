@@ -183132,3 +183132,23 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - sampled: none. retries: none. slow-downs: two edge directions and two normals more at an end with one edge between its end faces. Not measured.
 - pin-shape: none.
 - Tests: `foot_past_own_round.rs`.
+
+## PF14202, second part, as built (2027-01-02): the same end beside a wall with a draft
+
+- **Was.** The round of a drafted wall is a cone, and the cap in the plane of both side edges touches it along a ruling. Only a cone with its apex at
+  the vertex had a closed form for that (`apex_clear`), so the foot's blend was refused by name where the side chamfer comes up to the round.
+- **Now** (`free_cap.rs`, `Triangle::beside_cone`). The cut of the cone by the cap's plane is read over the triangle alone, from the cone's own origin, radius and stored
+  slope: `Y^2 = rho^2 - g^2`, both linear along the axis. Each branch is a graph there, its sag from its chord has a closed bound, and it has to pass
+  the corners on one side within the tolerance less that sag. In intervals, so a cone with its apex 2e6 mm away is read as well as one near.
+- **A curved upright.** Where the corner arc leaves the front at an angle, 0.01 degrees or 5, the edge between the front and the cone is a conic and no plane holds
+  both side edges. `past_smooth_side` now knows the end by its faces and not by that edge, so the blend is refused by name in place of the short corner.
+  Solidcore builds it. Only where both side edges are lines and the smooth one runs in the cliff's own plane is the end read as before; no case for that
+  was found to test.
+- **Tried.** The two rulings from the apex, by the sine recovered from the half-angle's cosine: wrong by 9e-5 mm at a half-angle of 1e-6, a false proof.
+  And the directions in the plane by plain normalising: with the axis 4e-12 off the plane's normal and 100 mm away, wrong by 5e-4 mm. Both are enclosed now.
+- **Measured**: drafts of 0.5 and 5 degrees both ways, chamfers and rounds of 1 and 2, both proof modes, against the section's area times the foot's length;
+  walls whose front and side meet at 55 and 105 degrees with drafts of 3 and -3, against the section's area and first moment.
+- sampled: none. retries: none. slow-downs: about a hundred interval operations for each cone a cap is asked about, where the cells were asked at once
+  before. Not measured.
+- Tests: `foot_past_own_round.rs`; `a_far_apex_hides_no_ruling_across_the_triangle`, `a_cone_found_clear_has_the_triangle_on_one_side` and
+  `a_cap_all_but_square_to_a_far_cone_is_not_taken_for_clear` in `free_cap.rs`.

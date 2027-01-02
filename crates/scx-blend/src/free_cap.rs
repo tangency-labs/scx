@@ -113,8 +113,7 @@ const ALONG: f64 = 1e-9;
 /// That end face, where its plane closes the end and no cap on it is proved: the round's
 /// rails do not both reach it on their faces, or a face of the body is in its way, or a rail is not
 /// proved to come to that plane first where it ends ([`walked_to`]). So too the cliff's end face where the
-/// end is on the supports' side edges ([`past_smooth_side`]) and no cap there is proved, as beside a
-/// wall with a draft, whose round is a cone. The outer error is [`Halt`]:
+/// end is on the supports' side edges ([`past_smooth_side`]) and no cap there is proved. The outer error is [`Halt`]:
 /// the budget ran out or the call was stopped.
 pub(crate) fn free_cap(
     body: &Brep,
@@ -237,7 +236,7 @@ fn unwalked_cap(
             });
         }
         Some(Walls::Sides(on, cliff)) => {
-            let cap = corner::cap_by(body, plan, v, e, corner::Next::One, on);
+            let cap = on.and_then(|on| corner::cap_by(body, plan, v, e, corner::Next::One, on));
             return Ok(match cap.filter(|cap| sections_straight(body, cap)) {
                 Some(cap) if proved_by(body, e, &cap, true, meter)? => Ok(Some((cap, None))),
                 // never the cut by both end faces: it takes the corner off
@@ -4105,8 +4104,9 @@ pub(crate) fn stands_off(
 enum Walls {
     /// On one end face's plane ([`end_plane`]).
     Plane(EndPlane),
-    /// On the plane of the supports' side edges, beside that cliff's end face ([`past_smooth_side`]).
-    Sides(corner::CapOn, FaceId),
+    /// On the plane of the supports' side edges, where they have one, beside that cliff's end face
+    /// ([`past_smooth_side`]).
+    Sides(Option<corner::CapOn>, FaceId),
     /// One edge joins the end faces, and the end is row `BL14h`'s cut by both.
     Cut,
 }
@@ -4142,7 +4142,7 @@ fn walls(
     if straight
         && middle.len() == 1
         && let Some(bend) = corner::bend_of(plan, e)
-        && let Some((on, cliff)) = past_smooth_side(body, (v, e, bend), supports, ends, net)
+        && let Some((on, cliff)) = past_smooth_side(body, (v, e, bend), supports, ends)
     {
         return Some(Walls::Sides(on, cliff));
     }
@@ -4197,10 +4197,10 @@ fn walls(
     }
 }
 
-/// The plane of both side edges, and the cliff's end face, at the end `v` of the blend of `e` (of bend `bend`), where one
-/// support runs on smoothly into a curved wall and the other stops at a cliff's flat end face (row
-/// `PF14202`): the foot of a wall whose upright corner is round, where a chamfer along the floor's side
-/// took the floor off exactly up to that round. `None` for any other end.
+/// The plane of both side edges, and the cliff's end face, at the end `v` of the blend of `e` (of
+/// bend `bend`), where one support runs on smoothly into a curved wall and the other stops at a cliff's
+/// flat end face (row `PF14202`): the foot of a wall whose upright corner is round, where a chamfer along
+/// the floor's side took the floor off exactly up to that round. `None` for any other end.
 ///
 /// The cliff's end face falls away under the blend, and the curved wall only touches it, so neither face
 /// ends the blend past the vertex. The cliff's plane carried on above the floor would end it, but short of
@@ -4209,41 +4209,50 @@ fn walls(
 /// by any width ([`EndKind::AtSmooth`]). The pin ends it there too (`make_nx1_corner_topology`, its
 /// `seam_side`, and `square_end_past_seam`).
 ///
+/// **No plane** holds the side edges where one is no line (the edge of a wall with a draft whose corner arc
+/// leaves the front at an angle: a plane cuts a cone there), or where the two span one along the edge itself.
+/// Such an end is this one all the same, and is told from the others by its cliff's face alone: what the
+/// end faces would cut takes the same corner off. Only where both are lines and the smooth one runs in the
+/// cliff's own plane is the end read as any other; a curve that leaves in that plane need not stay in it.
+///
 /// **Smooth** is the pin's tangency, as in [`end_plane`]. A flat end face past a shallow crease (row
-/// `PF963`) keeps the cliff's plane, as in the pin. So do side edges that are no lines, or that leave
-/// the vertex away from the blend: they span no plane that holds both ends of it.
+/// `PF963`) keeps the cliff's plane, as in the pin. So do side edges that leave the vertex away from the blend.
 fn past_smooth_side(
     body: &Brep,
     (v, e, bend): (VertexId, EdgeId, Bend),
     supports: [FaceId; 2],
     ends: [FaceId; 2],
-    net: bool,
-) -> Option<(corner::CapOn, FaceId)> {
+) -> Option<(Option<corner::CapOn>, FaceId)> {
     let tol = body.resolution().approx().mm();
     let sides = side_edges(body, v, e, supports)?;
     let mut smooth = [false; 2];
-    for (((s, end), (side, tau)), smooth) in
-        supports.into_iter().zip(ends).zip(sides).zip(&mut smooth)
+    let mut normals = [Vec3::Z; 2];
+    for ((((s, end), (side, tau)), smooth), normal) in supports
+        .into_iter()
+        .zip(ends)
+        .zip(sides)
+        .zip(&mut smooth)
+        .zip(&mut normals)
     {
         let on = outward_at(body, s, v)?;
         let n = tangent_outward(body, end, v, Some(side))?;
+        *normal = n;
         *smooth = on.cross(n).length() <= corner::PIN_TANGENCY_SIN && on.dot(n) > 0.0;
-        let across = into_side(body, s, side, v, net)?.dot(n);
+        // the side edge may be a curve, which [`into_side`] does not read between planes
+        let across = into_support(body, s, side, v)?.dot(n);
         let cliff = on.cross(n).length() > corner::PIN_TANGENCY_SIN
             && match bend {
                 Bend::Convex => across > 0.0,
                 Bend::Concave => across < 0.0,
             };
-        if !(*smooth || cliff)
-            || !(tau.dot(into_support(body, s, e, v)?) > ALONG)
-            || !is_line(body.edge(side)?, tol)
-        {
+        if !(*smooth || cliff) || !(tau.dot(into_support(body, s, e, v)?) > ALONG) {
             return None;
         }
     }
-    let (wall, cliff) = match smooth {
-        [true, false] => (ends[0], ends[1]),
-        [false, true] => (ends[1], ends[0]),
+    // the curved wall, the cliff's end face with its normal, and the way the smooth side edge leaves
+    let (wall, (cliff, off), along) = match smooth {
+        [true, false] => (ends[0], (ends[1], normals[1]), sides[0].1),
+        [false, true] => (ends[1], (ends[0], normals[0]), sides[1].1),
         _ => return None,
     };
     // perf: a net's control points read last, only where the directions agree
@@ -4251,14 +4260,22 @@ fn past_smooth_side(
         return None;
     }
     let out = -leaving(body, e, v)?;
-    let n = sides[0].1.cross(sides[1].1).normalized()?.as_vec();
-    let n = if n.dot(out) < 0.0 { -n } else { n };
-    let on = if n.cross(out).length() <= corner::FLUSH {
-        corner::CapOn::Square
-    } else if n.dot(out) > ALONG {
-        corner::CapOn::Tangent(n)
-    } else {
-        return None;
+    let mut lines = true;
+    for (side, _) in sides {
+        lines &= is_line(body.edge(side)?, tol);
+    }
+    let n = sides[0]
+        .1
+        .cross(sides[1].1)
+        .normalized()
+        .filter(|_| lines)
+        .map(scx_num::math::UnitVec3::as_vec)
+        .map(|n| if n.dot(out) < 0.0 { -n } else { n });
+    let on = match n {
+        Some(n) if n.cross(out).length() <= corner::FLUSH => Some(corner::CapOn::Square),
+        Some(n) if n.dot(out) > ALONG => Some(corner::CapOn::Tangent(n)),
+        _ if lines && along.dot(off).abs() <= corner::FLUSH => return None,
+        _ => None,
     };
     Some((on, cliff))
 }
@@ -6740,6 +6757,10 @@ fn plan_bend(plan: &Plan, e: EdgeId) -> Option<Bend> {
         .map(crate::Planned::bend)
 }
 
+/// Roundings, at the most, that the axes of a cone's frame are off unit and square
+/// ([`scx_num::frame::AXIS_TOLERANCE`] and the point's own), for [`Triangle::beside_cone`].
+const CONE_ROUNDING: usize = 64;
+
 /// The cap's triangle: the vertex `o`, the plane's unit normal `n` and in-plane axes `u`,
 /// `w`, the two feet, and the tolerance.
 #[derive(Debug, Clone, Copy)]
@@ -6831,7 +6852,7 @@ impl Triangle {
                 !self.holds(self.flat(sp.frame().origin() - self.n * d))
             }
             Surface::Nurbs(_) => self.clear_of_whole_net(s, uv, grow, 0.0),
-            Surface::Cone(k) => self.apex_clear(k, uv),
+            Surface::Cone(k) => self.apex_clear(k, uv) || self.beside_cone(k),
             _ => false,
         }
     }
@@ -6975,6 +6996,74 @@ impl Triangle {
         [along * c + across, along * c - across]
             .iter()
             .all(|&d| self.apart(&[[0.0, 0.0], self.flat(self.o + d * reach)]))
+    }
+
+    /// Whether a cone misses the open triangle, read over the triangle alone (row `PF14202`: the round of a
+    /// wall drawn with a draft, which touches the cap's plane's side along one ruling). `false` where it is
+    /// not proved, and where the plane is square to the axis or meets the cone at its apex in reach.
+    ///
+    /// In the plane let `X` run along the axis's direction in it and `Y` across, from the cone's own origin, whose
+    /// distance from the plane is `d`. With `m` the cosine between the normal and the axis and
+    /// `s^2 = 1 - m^2`, a point of the plane stands `s X + m d` along the axis, and the cone of radius `r`
+    /// and slope `k` meets the plane where
+    ///
+    /// `Y^2 = Q(X) = rho^2 - g^2`, `rho = r + k (s X + m d)`, `g = m X - s d`.
+    ///
+    /// Nothing here reaches for the apex, however far it is. Where `Q > 0` over the triangle's span `L` of `X`,
+    /// both branches `Y = +-sqrt(Q)` are graphs there, and from the two linear forms
+    /// `Y'' = -(m r + k d)^2 / Q^(3/2)`: a branch stands off its chord by no more than
+    /// `L^2 (m r + k d)^2 / (8 Q^(3/2))`, and by nothing where the plane holds the apex. Each branch then has to
+    /// pass the triangle's corners all on one side, but for the tolerance less that sag, as
+    /// [`Self::line_clear`] asks of a line.
+    ///
+    /// Every step is enclosed, the two directions in the plane with it: where the axis is all but square to the
+    /// plane, `X`'s is what is left of two equal vectors, and its enclosure is then so wide over the distance from
+    /// the origin that nothing is proved. What the cone's own frame is off square, a few roundings, moves a point by
+    /// that times its distance from the origin.
+    fn beside_cone(&self, k: &scx_surface::Cone) -> bool {
+        let unit = |v: [Ivl; 3]| {
+            let [x, y, z] = v.map(Ivl::square);
+            let length = (x + y + z).sqrt();
+            (length, v.map(|c| c / length))
+        };
+        let wide = |v: Vec3| unit([v.x, v.y, v.z].map(Ivl::from)).1;
+        let dot = |[a, b, c]: [Ivl; 3], [x, y, z]: [Ivl; 3]| a * x + b * y + c * z;
+        let (n, axis) = (wide(self.n), wide(Vec3::from(k.frame().z())));
+        let m = dot(n, axis);
+        let ([nx, ny, nz], [ax, ay, az]) = (n, axis);
+        let (s, along) = unit([ax - nx * m, ay - ny * m, az - nz * m]);
+        let [x, y, z] = along;
+        let across = [ny * z - nz * y, nz * x - nx * z, nx * y - ny * x];
+        let o = k.frame().origin();
+        let corners = [self.o, self.feet[0], self.feet[1]].map(|q| {
+            let apart = Ivl::difference;
+            [apart(q.x, o.x), apart(q.y, o.y), apart(q.z, o.z)]
+        });
+        let arm = corners
+            .map(|q| unit(q).0.hi)
+            .into_iter()
+            .fold(0.0, f64::max);
+        let slack = arm * gamma(CONE_ROUNDING);
+        let part = |q, d| dot(q, d) + Ivl::new(-slack, slack);
+        let (r, rate) = (Ivl::from(k.radius().mm()), Ivl::from(k.slope_along_z()));
+        let [d0, d1, d2] = corners.map(|q| part(q, n));
+        let d = d0.hull(d1).hull(d2);
+        let squared = |x: Ivl| (r + rate * (s * x + m * d)).square() - (m * x - s * d).square();
+        let at = corners.map(|q| (part(q, along), part(q, across)));
+        let [(x0, _), (x1, _), (x2, _)] = at;
+        let span = x0.hull(x1).hull(x2);
+        let least = Ivl::from(squared(span).lo);
+        if !least.is_positive() {
+            return false;
+        }
+        let long = Ivl::difference(span.hi, span.lo);
+        let sag = (long * (m * r + rate * d)).square() / (Ivl::from(8.0) * least * least.sqrt());
+        let room = (Ivl::from(self.tol) - sag).lo;
+        room >= 0.0
+            && [1.0, -1.0].map(Ivl::from).into_iter().all(|branch| {
+                let off = at.map(|(x, y)| y - branch * squared(x).sqrt());
+                off.iter().all(|f| f.lo >= -room) || off.iter().all(|f| f.hi <= room)
+            })
     }
 
     /// Whether face `f` misses the open triangle, decided over cells of its parameters (row
@@ -8977,6 +9066,174 @@ mod tests {
                 tol: 1e-6,
             },
         ]
+    }
+
+    /// A cone about the x axis, of radius 2 at the origin and `half_angle`.
+    fn lying(half_angle: f64) -> scx_surface::Cone {
+        let frame = scx_num::frame::Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let r = scx_num::units::Length::from_mm(2.0);
+        scx_surface::Cone::new(frame, r, half_angle, Sense::Forward).unwrap()
+    }
+
+    /// The triangle in the plane `z = 0` from `(0, y)` with a foot `1` along the x axis and one `up`.
+    fn beside(y: f64, rise: f64, up: f64) -> Triangle {
+        Triangle {
+            o: Point3::new(0.0, y, 0.0),
+            n: Vec3::new(0.0, 0.0, 1.0),
+            u: Vec3::X,
+            w: Vec3::Y,
+            feet: [
+                Point3::new(1.0, y + rise, 0.0),
+                Point3::new(0.0, y + up, 0.0),
+            ],
+            tol: 1e-5,
+        }
+    }
+
+    /// A cone whose apex is millions of mm away is read where the triangle is: a ruling that crosses the
+    /// triangle by five tolerances, or by a little more than one, is never clear, and one along its side is.
+    #[test]
+    fn a_far_apex_hides_no_ruling_across_the_triangle() {
+        for half in [1e-6, 1e-7, -1e-6, -1e-7, 1e-9] {
+            let k = lying(half);
+            for (y, up) in [
+                (2.000_05, -1.0),
+                (1.999_8, 1.0),
+                (2.000_011, -1.0),
+                (1.999_989, 1.0),
+            ] {
+                assert!(!beside(y, 0.0, up).beside_cone(&k), "{half} {y}");
+                // the other half of the cone, and the normal turned over
+                let mut other = beside(-y, 0.0, -up);
+                assert!(!other.beside_cone(&k), "{half} {y}");
+                other.n = -other.n;
+                assert!(!other.beside_cone(&k), "{half} {y}");
+            }
+            let rise = k.slope_along_z();
+            for (y, up) in [
+                (2.0, 1.0),
+                (2.0, -1.0),
+                (2.000_008, -1.0),
+                (1.999_992, 1.0),
+                (2.5, 1.0),
+            ] {
+                assert!(beside(y, rise, up).beside_cone(&k), "{half} {y}");
+            }
+        }
+    }
+
+    /// Whether points of the triangle's inside, `1 / 40` of it or more from its sides, lie on both sides of the
+    /// cone `k`, by its own equation.
+    fn cut(t: &Triangle, k: &scx_surface::Cone) -> bool {
+        let (origin, axis) = (k.frame().origin(), Vec3::from(k.frame().z()));
+        let mut sides = [false; 2];
+        for (i, j) in (1..40).flat_map(|i| (1..40 - i).map(move |j| (i, j))) {
+            let (a, b) = (f64::from(i) / 40.0, f64::from(j) / 40.0);
+            let q = t.o + (t.feet[0] - t.o) * a + (t.feet[1] - t.o) * b - origin;
+            let radius = (k.radius().mm() + k.slope_along_z() * q.dot(axis)).abs();
+            let over = q.cross(axis).length() - radius;
+            sides[usize::from(over > 0.0)] |= over.abs() > 1e-9;
+        }
+        sides == [true, true]
+    }
+
+    /// A cap all but square to a cone's axis, far along it: the direction of the axis in the cap is what is left of
+    /// two equal vectors, and over 100 mm its rounding is worth a hundred tolerances. A cap the cone cuts
+    /// is never clear, however near to square and however the two are turned.
+    #[test]
+    fn a_cap_all_but_square_to_a_far_cone_is_not_taken_for_clear() {
+        let cone = |axis: Vec3, hint: Vec3| {
+            let frame = scx_num::frame::Frame::new(Point3::ORIGIN, axis, hint).unwrap();
+            let r = scx_num::units::Length::from_mm(1.0);
+            scx_surface::Cone::new(frame, r, 0.01, Sense::Forward).unwrap()
+        };
+        let (mut clear, mut crossed) = (0, 0);
+        for (n, u) in [
+            (Vec3::new(0.6, 0.0, 0.8), Vec3::new(0.8, 0.0, -0.6)),
+            (Vec3::new(0.48, 0.6, 0.64), Vec3::new(0.8, 0.0, -0.6)),
+            (Vec3::new(-0.8, 0.36, 0.48), Vec3::new(0.6, 0.48, 0.64)),
+        ] {
+            let w = n.cross(u);
+            let cap = |at: Point3, [a, b]: [Vec3; 2]| Triangle {
+                o: at,
+                n,
+                u,
+                w,
+                feet: [at + a, at + b],
+                tol: 5e-6,
+            };
+            // the review's own: cut by 0.0004 mm
+            let k = cone(n + u * 4e-12, u);
+            let t = cap(
+                Point3::ORIGIN + n * 100.0 + u * 1.2 + w * 1.5999,
+                [u * 0.001, w * 0.0011],
+            );
+            assert!(cut(&t, &k) && !t.beside_cone(&k), "{n:?}");
+            for (tilt, arm) in (1..16)
+                .map(|i| 4.0 * fmath::powi(0.1, i))
+                .flat_map(|tilt| [0.5, 100.0, 5000.0].map(|arm| (tilt, arm)))
+            {
+                let k = cone(n + u * tilt, u);
+                let axis = Vec3::from(k.frame().z());
+                let hub = Point3::ORIGIN + axis * (arm / axis.dot(n));
+                let rho = 1.0 + arm * k.slope_along_z();
+                for (out, off) in [u, w, u * 0.6 + w * 0.8, u * -0.8 + w * 0.6]
+                    .into_iter()
+                    .flat_map(|out| [-0.01, -5e-4, 0.0, 5e-4, 0.01].map(|off| (out, off)))
+                {
+                    let t = cap(hub + out * (rho + off), [u * 0.001, w * 0.001]);
+                    let (is_cut, is_clear) = (cut(&t, &k), t.beside_cone(&k));
+                    assert!(!(is_cut && is_clear), "{n:?} {tilt} {arm} {out:?} {off}");
+                    clear += usize::from(is_clear);
+                    crossed += usize::from(is_cut);
+                }
+            }
+        }
+        assert!(clear > 20 && crossed > 100, "{clear} clear, {crossed} cut");
+    }
+
+    /// Wherever a cone is found clear, steep or shallow and its plane leaning or off the axis, the
+    /// triangle's inside lies on one side of it.
+    #[test]
+    fn a_cone_found_clear_has_the_triangle_on_one_side() {
+        let (mut clear, mut across) = (0, 0);
+        for half in [-1.2_f64, -0.3, 0.01, 0.1, 0.8] {
+            let k = lying(half);
+            let (rate, [ca, sa]) = (k.slope_along_z(), [0.8_f64, 0.6]);
+            let dirs = [[1.0, 0.0, 0.0], [ca, 0.0, sa], [sa, sa * ca, ca * ca + 0.1]];
+            for (dir, y, off, up) in dirs.iter().flat_map(|&d| {
+                [1.2, 1.9, 2.0, 2.1, 3.0].into_iter().flat_map(move |y| {
+                    [0.0, 1e-7, 0.05, 1.0]
+                        .into_iter()
+                        .flat_map(move |off| [-0.4, 0.4].map(|up| (d, y, off, up)))
+                })
+            }) {
+                let u = Vec3::new(dir[0], dir[1], dir[2])
+                    .normalized()
+                    .unwrap()
+                    .as_vec();
+                let n = u.cross(Vec3::Y).normalized().unwrap().as_vec();
+                let o = Point3::new(0.0, y, off);
+                let t = Triangle {
+                    o,
+                    n,
+                    u,
+                    w: n.cross(u),
+                    feet: [
+                        o + u * 0.3 + Vec3::Y * (0.3 * rate * u.x),
+                        o + n.cross(u) * up,
+                    ],
+                    tol: 1e-5,
+                };
+                let is_cut = cut(&t, &k);
+                if t.beside_cone(&k) {
+                    assert!(!is_cut, "{half} {dir:?} {y} {off} {up}");
+                    clear += 1;
+                }
+                across += usize::from(is_cut);
+            }
+        }
+        assert!(clear > 50 && across > 50, "{clear} clear, {across} across");
     }
 
     #[test]

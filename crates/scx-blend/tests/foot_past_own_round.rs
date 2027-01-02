@@ -314,71 +314,142 @@ fn a_spline_copy_of_the_round_ends_it_the_same() {
     }
 }
 
-/// A wall drawn with a draft: its upright round is a cone, and the floor and the wall meet at 90 degrees and
-/// the draft. The arc, of 3, touches the front 2 from the corner and meets the side at an angle. A side
-/// chamfer short of the round leaves the floor a strip beside it, and the foot ends as by a round with no
-/// draft. One that comes up to the round is refused by name: the cap there is not proved clear of the cone,
-/// and the cut by both end faces would take its corner off.
-#[test]
-fn a_drafted_wall_s_foot_is_right_or_refused() {
-    let step = Step::new(90.0, 2.0);
+/// The step with a wall drawn with a draft in degrees, its floor's side chamfered so that `side` of the
+/// front is taken. The wall's corner is an arc of 3 that starts on the front 2 from the corner and leaves it
+/// at `phi` degrees. With it, the angle in which the foot stands.
+fn drafted(step: &Step, phi: f64, draft: f64, side: f64) -> (Brep, f64) {
     let (t, r, p) = (step.r, 3.0_f64, Point2::new);
-    let end = r - (r * r - t * t).sqrt();
-    for draft in [-5.0_f64, -0.5, 0.5, 5.0] {
-        let wall = vec![
-            Segment::arc(p(-t, r), p(-t, 0.0), p(0.0, end), Sense::Forward),
-            Segment::line(p(0.0, end), p(0.0, 20.0)),
-            Segment::line(p(0.0, 20.0), p(-60.0, 20.0)),
-            Segment::line(p(-60.0, 20.0), p(-60.0, 0.0)),
-            Segment::line(p(-60.0, 0.0), p(-t, 0.0)),
-        ];
-        let doc = Document::default();
-        let region = Region::new(wall, vec![], doc.resolution()).unwrap();
-        let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
-        let taper = Taper::new(-draft.to_radians(), Corner::Extend);
-        let mut plain = PlainCx::new();
-        let wall = scx_taper::extrude(&region, &step.frame, span, taper, &mut plain.cx(&doc))
-            .unwrap()
-            .body;
-        // a wall that narrows upward leans away from the floor in front of it
-        let upright = scx_make::extrude(&region, &step.frame, span, &mut plain.cx(&doc))
-            .unwrap()
-            .body;
-        let away = if vol(&wall) < vol(&upright) {
-            1.0
-        } else {
-            -1.0
-        };
-        let wedge = PI / 2.0 + away * draft.to_radians().abs();
-        let floor = [[-60.0, -20.0], [0.0, -20.0], [0.0, 20.0], [-60.0, 20.0]];
-        let b = join(&step.prism(&floor, [-10.0, 0.0]), &wall, BooleanOp::Union);
-        // the far end cut square, as the prism of the truth is
-        let far = [[-80.0, -30.0], [-50.0, -30.0], [-50.0, 30.0], [-80.0, 30.0]];
-        let b = join(&b, &step.prism(&far, [-20.0, 20.0]), BooleanOp::Subtract);
-        let chamfered = |s: f64| {
-            let side = step.at([0.0, -10.0, 0.0]);
-            let (kind, ends) = (Kind::Chamfer, EndStyle::AsBefore);
-            run(&b, side, s, kind, ends, Proofs::Prove)
-        };
-        let (short, equal) = (chamfered(0.5 * t), chamfered(t));
-        for (f, kind, proofs) in [1.0, 2.0]
+    let phi = phi.to_radians();
+    let (cx, cy) = (-t - r * fmath::sin(phi), r * fmath::cos(phi));
+    // where the arc meets the side, the line `x = -y cot`
+    let cot = step.cot();
+    let (a, b) = (1.0 + cot * cot, cy - cot * cx);
+    let y = (b - (b * b - a * (cx * cx + cy * cy - r * r)).sqrt()) / a;
+    let (end, out) = (p(-cot * y, y), 20.0 * cot);
+    let wall = vec![
+        Segment::arc(p(cx, cy), p(-t, 0.0), end, Sense::Forward),
+        Segment::line(end, p(-out, 20.0)),
+        Segment::line(p(-out, 20.0), p(-60.0, 20.0)),
+        Segment::line(p(-60.0, 20.0), p(-60.0, 0.0)),
+        Segment::line(p(-60.0, 0.0), p(-t, 0.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(wall, vec![], doc.resolution()).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+    let taper = Taper::new(-draft.to_radians(), Corner::Extend);
+    let mut plain = PlainCx::new();
+    let wall = scx_taper::extrude(&region, &step.frame, span, taper, &mut plain.cx(&doc))
+        .unwrap()
+        .body;
+    // a wall that narrows upward leans away from the floor in front of it
+    let upright = scx_make::extrude(&region, &step.frame, span, &mut plain.cx(&doc))
+        .unwrap()
+        .body;
+    let away = if vol(&wall) < vol(&upright) {
+        1.0
+    } else {
+        -1.0
+    };
+    let wedge = PI / 2.0 + away * draft.to_radians().abs();
+    let floor = [[-60.0, -20.0], [out, -20.0], [-out, 20.0], [-60.0, 20.0]];
+    let b = join(&step.prism(&floor, [-10.0, 0.0]), &wall, BooleanOp::Union);
+    // the far end cut square, as the prism of the truth is
+    let far = [[-80.0, -30.0], [-50.0, -30.0], [-50.0, 30.0], [-80.0, 30.0]];
+    let b = join(&b, &step.prism(&far, [-20.0, 20.0]), BooleanOp::Subtract);
+    let at = step.at([0.5 * out, -10.0, 0.0]);
+    let side = side * fmath::sin(step.angle.to_radians());
+    let (kind, ends) = (Kind::Chamfer, EndStyle::AsBefore);
+    (run(&b, at, side, kind, ends, Proofs::Prove), wedge)
+}
+
+/// The area a blend of `f` adds in an inside corner of the angle `wedge`.
+fn section(kind: Kind, f: f64, wedge: f64) -> f64 {
+    match kind {
+        Kind::Chamfer => 0.5 * f * f * fmath::sin(wedge),
+        Kind::Round => f * f * (1.0 / fmath::tan(0.5 * wedge) - 0.5 * (PI - wedge)),
+    }
+}
+
+/// A wall drawn with a draft: its upright round is a cone, and the floor and the wall meet at 90 degrees and
+/// the draft. The foot ends the same where the side chamfer comes up to the round and where it leaves a
+/// strip of floor beside it.
+#[test]
+fn a_drafted_wall_s_foot_ends_the_same() {
+    let step = Step::new(90.0, 2.0);
+    for (draft, side) in [-5.0, -0.5, 0.5, 5.0]
+        .into_iter()
+        .flat_map(|draft| [1.0, 2.0].map(|side| (draft, side)))
+    {
+        let (b, wedge) = drafted(&step, 0.0, draft, side);
+        for (kind, proofs) in [Kind::Chamfer, Kind::Round]
             .into_iter()
-            .flat_map(|f| [Kind::Chamfer, Kind::Round].map(|kind| (f, kind)))
-            .flat_map(|(f, kind)| BOTH_MODES.map(|proofs| (f, kind, proofs)))
+            .flat_map(|kind| BOTH_MODES.map(|proofs| (kind, proofs)))
         {
-            let case = format!("{draft} {kind:?} {f} {proofs:?}");
-            let section = match kind {
-                Kind::Chamfer => 0.5 * f * f * fmath::sin(wedge),
-                Kind::Round => f * f * (1.0 / fmath::tan(0.5 * wedge) - 0.5 * (PI - wedge)),
-            };
-            let truth = vol(&short) + section * (50.0 - t);
-            let got = run(&short, step.foot(), f, kind, EndStyle::AsBefore, proofs);
-            is(&case, &got, truth, short.faces().count() + 2);
-            let got = asked(&equal, step.foot(), f, kind, EndStyle::AsBefore, proofs);
+            for f in [1.0, 2.0] {
+                let case = format!("{draft} {side} {kind:?} {f} {proofs:?}");
+                let got = run(&b, step.foot(), f, kind, EndStyle::AsBefore, proofs);
+                let truth = vol(&b) + section(kind, f, wedge) * (50.0 - step.r);
+                is(&case, &got, truth, b.faces().count() + 2);
+            }
+        }
+    }
+}
+
+/// Where the corner's arc leaves the front at an angle, however small, the edge between a drafted wall's
+/// front and its round is a curve, and no plane holds it. The foot is refused by name there, in place of a
+/// body short of its corner.
+#[test]
+fn a_drafted_wall_s_foot_beside_a_curved_upright_is_refused() {
+    let step = Step::new(90.0, 2.0);
+    for (phi, draft) in [0.01, 0.1, 0.5, 1.0, 2.0, 5.0]
+        .into_iter()
+        .flat_map(|phi| [3.0, -3.0].map(|draft| (phi, draft)))
+    {
+        let (b, _) = drafted(&step, phi, draft, 2.0);
+        for (kind, proofs) in [Kind::Chamfer, Kind::Round]
+            .into_iter()
+            .flat_map(|kind| BOTH_MODES.map(|proofs| (kind, proofs)))
+        {
+            let got = asked(&b, step.foot(), 1.0, kind, EndStyle::AsBefore, proofs);
             assert!(
                 matches!(got, Err(InsertError::EndFaces { .. })),
-                "{case}: {got:?}"
+                "{phi} {draft} {kind:?} {proofs:?}: {got:?}"
             );
+        }
+    }
+}
+
+/// The first moment of [`section`] about the foot, along the floor in the wall's own direction: a third of the
+/// way for the triangle, and for a round the triangle up to its touching lines less the segment past its arc.
+fn moment(kind: Kind, f: f64, wedge: f64) -> f64 {
+    let triangle = |g: f64| g * g * g * fmath::sin(wedge) / 6.0;
+    let Kind::Round = kind else {
+        return triangle(f);
+    };
+    let (half, arc) = (0.5 * wedge, PI - wedge);
+    let chord = fmath::sin(0.5 * arc);
+    let segment = 0.5 * f * f * (arc - fmath::sin(arc));
+    let centre = 4.0 * f * chord * chord * chord / (3.0 * (arc - fmath::sin(arc)));
+    let along = f / fmath::sin(half) - centre;
+    triangle(f / fmath::tan(half)) - segment * along / (2.0 * fmath::cos(half))
+}
+
+/// A drafted wall whose front and side meet at another angle than a right one: the end leans with the floor's
+/// edge, so the foot's blend is longer or shorter the farther out on the floor.
+#[test]
+fn a_drafted_wall_at_another_angle_ends_on_both_side_edges() {
+    for (angle, draft) in [(55.0, 3.0), (105.0, -3.0)] {
+        let step = Step::new(angle, 2.0);
+        let (b, wedge) = drafted(&step, 0.0, draft, 2.0);
+        for (kind, proofs) in [Kind::Chamfer, Kind::Round]
+            .into_iter()
+            .flat_map(|kind| BOTH_MODES.map(|proofs| (kind, proofs)))
+        {
+            let got = run(&b, step.foot(), 1.0, kind, EndStyle::AsBefore, proofs);
+            let truth =
+                vol(&b) + section(kind, 1.0, wedge) * 48.0 + step.cot() * moment(kind, 1.0, wedge);
+            let case = format!("{angle} {draft} {kind:?} {proofs:?}");
+            is(&case, &got, truth, b.faces().count() + 2);
         }
     }
 }
