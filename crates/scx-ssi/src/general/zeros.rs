@@ -35,6 +35,7 @@ use scx_algo::krawczyk::{Invert, contraction, k_operator};
 use scx_base::union_find;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::certified::gamma;
+use scx_num::de_casteljau::part_by;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -770,24 +771,12 @@ fn eval1_pair(c: &[f64], d: &[f64], t: f64, w: &mut Vec<f64>, wd: &mut Vec<f64>)
     (finish(w), finish(wd))
 }
 
-/// The two halves of the 1D polynomial `c` split at `t`, each on `[0, 1]`.
-fn split1(c: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
-    let [left, right] = scx_num::de_casteljau::split_by(c, |&a, &b| (1.0 - t) * a + t * b);
-    (left, right)
-}
-
-/// The 1D polynomial `c` on `[a, b]` of `[0, 1]`, reparametrised to `[0, 1]`: as
-/// [`scx_nurbs::bezier::part`], but on plain numbers and cut at `a` first. The proofs here read
-/// a polynomial piece by piece, and would copy it into points and back for each.
+/// The 1D polynomial `c` on `[a, b]` of `[0, 1]`, reparametrised to `[0, 1]` ([`part_by`]). An end
+/// past `[0, 1]` is held to it: the roundings the proofs count ([`casteljau_err`]) are those of
+/// means of two coefficients.
 pub(super) fn restrict1(c: &[f64], a: f64, b: f64) -> Vec<f64> {
-    let mut p = c.to_vec();
-    if a > 0.0 {
-        p = split1(&p, a).1;
-    }
-    if b < 1.0 {
-        p = split1(&p, (b - a) / (1.0 - a)).0;
-    }
-    p
+    let range = [a, b].map(|x| x.clamp(0.0, 1.0));
+    part_by(c, range, |&x, &y, t| (1.0 - t) * x + t * y)
 }
 
 /// The restriction of `g` to its edge `k` (`s = 0`, `s = 1`, `t = 0`, `t = 1`) and its

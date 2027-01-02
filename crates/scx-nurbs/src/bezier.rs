@@ -8,6 +8,8 @@
 //! binomials come from an 18-row Pascal table; here they are computed exactly up to the
 //! largest that a double holds, so elevation reaches [`MAX_DEGREE`](crate::MAX_DEGREE).
 
+use scx_num::de_casteljau::split_by;
+
 use crate::point::Control;
 use crate::{MAX_DEGREE, NurbsCurve, NurbsError, Result};
 
@@ -216,32 +218,14 @@ pub fn split<const D: usize>(points: &[[f64; D]], u: f64) -> Result<Halves<[f64;
     if !u.is_finite() {
         return Err(NurbsError::ParameterNotFinite { parameter: u });
     }
-    split_points(points, u).ok_or(NurbsError::PointCount {
-        count: 0,
-        expected: 1,
-    })
-}
-
-/// [`split`] for any control point; `None` for no points.
-pub(crate) fn split_points<P: Control>(points: &[P], u: f64) -> Option<Halves<P>> {
-    let mut work = points.to_vec();
-    let mut left = Vec::with_capacity(points.len());
-    let mut right = Vec::with_capacity(points.len());
-    left.push(*work.first()?);
-    right.push(*work.last()?);
-    for k in 1..points.len() {
-        let live = points.len() - k;
-        for i in 0..live {
-            let (Some(&a), Some(&b)) = (work.get(i), work.get(i + 1)) else {
-                return None;
-            };
-            *work.get_mut(i)? = P::combine(1.0 - u, a, u, b);
-        }
-        left.push(*work.first()?);
-        right.push(*work.get(live - 1)?);
+    if points.is_empty() {
+        return Err(NurbsError::PointCount {
+            count: 0,
+            expected: 1,
+        });
     }
-    right.reverse();
-    Some((left, right))
+    let [left, right] = split_by(points, |&a, &b| Control::combine(1.0 - u, a, u, b));
+    Ok((left, right))
 }
 
 /// The part `[from, to]` of the Bezier curve `points`, reparametrised to `[0, 1]`: its control

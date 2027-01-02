@@ -20,6 +20,7 @@
 
 use scx_blend::EdgeLaw;
 use scx_brep::VertexId;
+use scx_num::de_casteljau::{part_by, split_by};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_surface::blend::{LawRound, Measure};
@@ -162,9 +163,10 @@ pub(crate) fn law_of(
 /// and the last cut at its ends, or run on to them by their own polynomials ([`run_on`]). `None`
 /// where a value run on is not known to `within`, or not to be above zero.
 ///
-/// The cuts are [`split`]'s and not `scx_nurbs::bezier::part`'s: a cut may leave the values of a
-/// constant law a rounding apart or not, which [`EdgeLaw::constant`] tells, and `part` takes its
-/// second cut at a share rounded otherwise.
+/// The cuts are [`split`]'s, the far end first, and neither [`part_by`]'s nor
+/// `scx_nurbs::bezier::part`'s: a cut may leave the values of a constant law a rounding apart or
+/// not, which [`EdgeLaw::constant`] tells, and those take the cuts in the other order or the
+/// second at a share rounded otherwise.
 pub(crate) fn cut_to(run: &[Piece], [from, to]: [f64; 2], within: f64) -> Option<Vec<Piece>> {
     let n = run.len();
     // A law of the second or third degree with breaks was cut into its pieces by knot insertion:
@@ -287,23 +289,13 @@ fn eval(values: &[f64], t: f64) -> f64 {
 /// The Bernstein values of `values` at `t` split in two (de Casteljau): over `[0, t]` and
 /// `[t, 1]`, sharing the value at `t`.
 fn split(values: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
-    let [left, right] = scx_num::de_casteljau::split_by(values, |&x, &y| (1.0 - t) * x + t * y);
+    let [left, right] = split_by(values, |&x, &y| (1.0 - t) * x + t * y);
     (left, right)
 }
 
-/// The Bernstein values of `values` over its sub-span `[a, b]` of `[0, 1]`, cut at `a` first
-/// (`scx_nurbs::bezier::part` cuts at `b` first, which rounds differently).
+/// The Bernstein values of `values` over its sub-span `[a, b]` of `[0, 1]` ([`part_by`]).
 fn sub(values: &[f64], a: f64, b: f64) -> Vec<f64> {
-    let right = if a > 0.0 {
-        split(values, a).1
-    } else {
-        values.to_vec()
-    };
-    if b < 1.0 {
-        split(&right, (b - a) / (1.0 - a)).0
-    } else {
-        right
-    }
+    part_by(values, [a, b], |&x, &y, t| (1.0 - t) * x + t * y)
 }
 
 /// The roots strictly inside `(lo, hi)` (the span of `values`, Bernstein over it, as a share

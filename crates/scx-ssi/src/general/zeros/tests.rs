@@ -50,6 +50,19 @@ fn coefficients(n: usize, seed: u64) -> Vec<f64> {
 
 const PLACES: [f64; 7] = [0.0, 1.0, 0.5, 0.1, 0.37, 0.999_999_9, 1e-9];
 
+/// The part of an edge asked past its ends is held to them, and a NaN is not taken for an end.
+#[test]
+fn a_part_of_an_edge_is_held_to_it() {
+    let c = [0.0, 0.0, 1.0];
+    assert_eq!(restrict1(&c, 0.5, 0.75), [0.25, 0.375, 0.5625]);
+    assert_eq!(restrict1(&c, -1.0, 2.0), c);
+    assert_eq!(restrict1(&c, -1.0, 0.5), [0.0, 0.0, 0.25]);
+    assert_eq!(restrict1(&c, 1.0, 1.0), [1.0; 3]);
+    for (a, b) in [(f64::NAN, 1.0), (0.0, f64::NAN)] {
+        assert!(restrict1(&c, a, b).iter().any(|x| x.is_nan()), "{a} {b}");
+    }
+}
+
 #[test]
 fn columns_are_one_casteljau_each() {
     let mut out = Vec::new();
