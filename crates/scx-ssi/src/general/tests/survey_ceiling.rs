@@ -65,4 +65,12 @@ fn a_callers_smaller_limit_is_the_callers() {
         Err(SsiError::Budget(e)) => assert_eq!(e.limit, limit),
         r => panic!("{r:?}"),
     }
+    // And so is what the caller's payer has, whatever the limit: nothing is charged that was not
+    // done.
+    let mut budget = Budget::within(1 << 30, limit);
+    match plans(3.4e-5, &mut budget) {
+        Err(SsiError::Budget(e)) => assert_eq!(e.limit, 1 << 30),
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(budget.charged(), limit + 1);
 }
