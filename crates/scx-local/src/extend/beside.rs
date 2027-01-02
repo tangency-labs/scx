@@ -345,10 +345,17 @@ impl Grow<'_, '_> {
             (m.curve.point(at), Vec::new())
         } else {
             let on = self.filter(m)?;
-            let Some(hit) = self.first_hit(&side, old, out, &m.wall, on.as_ref())? else {
-                // A mate that trims the face back past the whole neighbour: carried on, the
-                // neighbour would run back along the picked edge and leave a part of it there.
-                if self.mating.is_some() && self.work.foot(&m.wall, old)?.1 > self.work.tol {
+            let mate = self.mating.is_some();
+            let hit = if mate {
+                self.mate_hit(&side, old, out, &m.wall, on.as_ref())?
+            } else {
+                self.first_hit(&side, old, out, &m.wall, on.as_ref())?
+            };
+            let Some(hit) = hit else {
+                // The mate trims the face back past the whole neighbour, which it did not cross.
+                // Carried on, the neighbour would run back along the picked edge and leave a part
+                // of it there.
+                if mate {
                     return Err(ExtendRefusal::NeverMeets(n).into());
                 }
                 return Ok(None);

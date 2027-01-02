@@ -2667,7 +2667,28 @@ impl Grow<'_, '_> {
         {
             return Ok(Some(p));
         }
+        if far.is_some() && k.domain().period().is_some() {
+            return Ok(self.mate_hit(k, from, out, wall, on)?.map(|h| h.point));
+        }
         Ok(self.first_hit(k, from, out, wall, on)?.map(|h| h.point))
+    }
+
+    /// [`Grow::first_hit`] for a mate that `k` did not cross on its way back: nothing where the
+    /// wall is nearer behind `from` than ahead of it. Such a mate trims the face back, and a ring
+    /// followed on would come to it round the back of its cylinder.
+    fn mate_hit(
+        &mut self,
+        k: &Curve,
+        from: Point3,
+        out: Vec3,
+        wall: &Surface,
+        on: Option<&Keep>,
+    ) -> Result<Option<Hit>, LocalError> {
+        let Some(hit) = self.first_hit(k, from, out, wall, on)? else {
+            return Ok(None);
+        };
+        let behind = self.first_hit(k, from, -out, wall, on)?;
+        Ok(Some(hit).filter(|h| behind.is_none_or(|b| h.gone < b.gone)))
     }
 
     /// The crossing [`Grow::reach`] gives an extension.

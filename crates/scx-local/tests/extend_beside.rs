@@ -23,6 +23,7 @@ use scx_local::{
 };
 use scx_make::{Bound, Span, extrude_sheet, face, sheet};
 use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -608,6 +609,72 @@ fn an_edge_between_rounds_on_a_cylinder_grows_square() {
         let gap = 20.0 * PI - 2.0 * round(5.0);
         adds(&b, &[side], gap - 0.1, 14.0 * (gap - 0.1), "nearly round");
         assert!(grown(&b, &[side], gap + 0.1).is_err());
+    }
+}
+
+/// A plane that lies behind a side of the drum's post, mated to, is no reason to turn the side round
+/// the back of the drum: behind both rounds, and behind one while it cuts the other. Ahead of both
+/// it turns on to the plane, and where a plane cuts both rounds the side is trimmed back.
+#[test]
+fn a_mate_behind_a_side_of_a_cylinder_does_not_go_round_the_back() {
+    let b = cut_out(&half_drum(), round_post(), on_drum(0.0, 10.0));
+    let side = edge_through(&b, on_drum(5.0, 10.0));
+    let mate = |y: f64, slope: f64, way: f64, proofs: Proofs| {
+        let n = Vec3::new(0.0, 1.0, -slope) * way;
+        let f = Frame::new(Point3::new(0.0, y, 10.0), n, Vec3::X).unwrap();
+        let (doc, settings) = (doc(), Settings::new().with_proofs(proofs));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        mate_sheet_edge(&b, side, &Surface::Plane(Plane::new(f)), &mut cx).map(|x| x.body)
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for way in [1.0, -1.0] {
+            for slope in [0.02, -0.02, 0.1, -0.1, 0.5, -0.5] {
+                let got = refusal(mate(1.0, slope, way, proofs));
+                assert!(
+                    matches!(got, ExtendRefusal::NeverMeets(_)),
+                    "{slope}: {got:?}"
+                );
+            }
+            // level at y = 6: 14 high, by the way round from 5 to 6
+            let out = mate(6.0, 0.0, way, proofs).unwrap();
+            let want = total_area(&b) + 14.0 * (round(6.0) - round(5.0));
+            assert!(rel(total_area(&out), want) < 1e-9);
+            // level at y = 4: the post cut off there
+            let out = mate(4.0, 0.0, way, proofs).unwrap();
+            assert!(total_area(&out) < total_area(&b));
+            assert!(
+                out.vertices()
+                    .all(|v| v.point().x > 0.0 && v.point().y < 4.0 + 1e-6)
+            );
+        }
+    }
+}
+
+/// So with a post of square corners: a plane behind its side trims it back, and one past the whole
+/// post is refused.
+#[test]
+fn a_mate_behind_a_square_side_of_a_cylinder_does_not_go_round_the_back() {
+    let square = vec![
+        line([-5.0, 0.0], [5.0, 0.0]),
+        line([5.0, 0.0], [5.0, 20.0]),
+        line([5.0, 20.0], [-5.0, 20.0]),
+        line([-5.0, 20.0], [-5.0, 0.0]),
+    ];
+    let b = cut_out(&half_drum(), square, on_drum(0.0, 10.0));
+    let side = edge_through(&b, on_drum(5.0, 10.0));
+    for way in [1.0, -1.0] {
+        let mate = |y: f64| {
+            let n = Vec3::new(0.0, way, 0.0);
+            let f = Frame::new(Point3::new(0.0, y, 10.0), n, Vec3::X).unwrap();
+            let to = Surface::Plane(Plane::new(f));
+            with_cx(|cx| mate_sheet_edge(&b, side, &to, cx)).map(|x| x.body)
+        };
+        for y in [-4.0, 2.0, 6.0] {
+            let want = 20.0 * (round(5.0) + round(y));
+            assert!(rel(total_area(&mate(y).unwrap()), want) < 1e-9, "{y}");
+        }
+        assert!(matches!(refusal(mate(-6.0)), ExtendRefusal::NeverMeets(_)));
     }
 }
 
