@@ -367,3 +367,55 @@ fn a_tapered_hole_goes_on_square_to_the_wall_as_before() {
     full_clean(&made, "a taper");
     close(vol(&made), 13078.822367077, 1e-10, "a taper");
 }
+
+/// A hole square through a wall that leans 12 degrees, its mouth in the blend of the wall's foot: the part is the same
+/// whichever is made first. Chamfered by 3 it came out 0.65 too large with the chamfer made last.
+#[test]
+fn a_hole_square_through_a_leaning_wall_is_the_same_before_and_after_the_blend() {
+    let (sin, cos) = (
+        fmath::sin(12f64.to_radians()),
+        fmath::cos(12f64.to_radians()),
+    );
+    let lean = 14.0 * sin / cos;
+    let wall = extrude_on(
+        &frame(p3(0.0, 0.0, 0.0), Vec3::Y, Vec3::X),
+        polygon(&[
+            [-12.0, 6.0],
+            [24.0, 6.0],
+            [24.0, 0.0],
+            [0.0, 0.0],
+            [-lean, -14.0],
+            [-12.0 - lean, -14.0],
+            [-12.0, 0.0],
+        ]),
+        vec![],
+        0.0,
+        30.0,
+    );
+    let from = p3(13.694_066_410_273_28, 15.0, -0.710_763_671_448_630_5);
+    let drill = rod(from, from + Vec3::new(-cos, 0.0, sin) * 40.0, 0.8, 90.0);
+    let edge = [p3(0.0, 3.0, 0.0)];
+    for (size, round, known_volume) in [
+        (3.0, false, Some(11_617.521_764)),
+        (3.0, true, None),
+        (5.0, false, None),
+        (5.0, true, None),
+    ] {
+        let what = format!("size {size}, round {round}");
+        let blend = |b: &Brep| {
+            let made = if round {
+                fillet(b, &edge, size)
+            } else {
+                chamfer(b, &edge, size)
+            };
+            made.unwrap_or_else(|e| panic!("{what}: {e}"))
+        };
+        let (last, first) = (blend(&cut(&wall, &drill)), cut(&blend(&wall), &drill));
+        full_clean(&last, &what);
+        assert_eq!(shells(&last), 1, "{what}");
+        close(vol(&last), vol(&first), 2e-9, &what);
+        if let Some(known) = known_volume {
+            close(vol(&last), known, 1e-9, &what);
+        }
+    }
+}
