@@ -19,7 +19,7 @@
 )]
 
 use core::f64::consts::PI;
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Done, PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -239,6 +239,27 @@ fn a_pockets_round_corners_short_of_budget_say_so() {
     };
     assert!(spent > 40, "{spent}");
     assert_eq!(vol(&body).to_bits(), whole.to_bits());
+}
+
+/// The work the grown pocket says is the least limit that builds it: the feet read on its corners'
+/// patches are in it.
+#[test]
+fn a_pockets_round_corners_build_on_the_work_they_say() {
+    let x = cut(
+        &block([0.0; 3], [40.0, 30.0, 10.0]),
+        &rounded_rect(10.0, 30.0, 8.0, 22.0, 2.0, 4.0, 7.0),
+    );
+    let doc = Document::default();
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = offset_sheet(&x, mm(3.0), Join::Round, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
 }
 
 /// The pocket grown by exactly its corners' radius, 2 (row PF4824): the apex `sqrt(d^2 -
