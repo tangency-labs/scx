@@ -6522,7 +6522,6 @@ pub use sampled::{
 mod carried;
 mod chart;
 mod compose;
-pub use compose::pcurve_pair_bound;
 mod cubic;
 mod moved;
 mod nurbs;

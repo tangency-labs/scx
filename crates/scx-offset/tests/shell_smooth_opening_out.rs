@@ -764,7 +764,7 @@ fn post_in_pieces(v: &[[f64; 3]], pieces: u32, stored: Stored) -> Brep {
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
-/// The foot of a hollow post and of a leaning one open, both its edges cut into pieces, 480 of them each as straight as a line to the
+/// The foot of a hollow post and of a leaning one open, both its edges cut into pieces, 250 or 480 of them each as straight as a line to the
 /// resolution: both walls end square, by hand, also where the edges are ellipses that are circles to the resolution, or are stored
 /// as nets. By hand for the post, x from its axis: six rectangles turned about it, 1367.874 in all. A wall that slants there would
 /// make 1404.647, clean by the full check.
@@ -782,13 +782,9 @@ fn a_foot_cut_into_pieces_ends_its_walls_square() {
     for (part, post, scale, pieces, stored) in [
         ("post", POST, 1.0, 4, &all[..]),
         ("leaning post", lean, 1.0, 4, &all[..]),
-        (
-            "small post",
-            POST,
-            0.01,
-            480,
-            &[Stored::Circles, Stored::Nets],
-        ),
+        ("small post", POST, 0.01, 480, &[Stored::Circles]),
+        // as few as leave each piece straight to the resolution: a shell takes 0.2 s for each
+        ("small post", POST, 0.01, 250, &[Stored::Nets]),
     ] {
         let t = 0.35 * scale;
         let v = post.map(|p| p.map(|x| x * scale));

@@ -2229,7 +2229,6 @@ fn band_of(
             f64::INFINITY,
             links,
             budget,
-            stop,
         )?)
     } else if floored || (!tubed && (defined || hair_under(least, allowed))) || tube_link {
         // Floored tubes are linked through the images wherever that is the closer link, also
@@ -2261,7 +2260,6 @@ fn band_of(
             closer,
             links,
             budget,
-            stop,
         )
         .filter(|v| v.gap < closer)
     } else {
@@ -2800,7 +2798,6 @@ fn band_of(
             f64::INFINITY,
             links,
             budget,
-            stop,
         )
         && let Some(found) = search(&sides, None, Some(&linked), Counts::First, budget)
     {
@@ -3451,37 +3448,10 @@ fn hair_under(least: f64, allowed: f64) -> bool {
     least >= (1.0 - ROOM_SHARE) * allowed
 }
 
-/// The nearer of the two knots bracketing the middle on either trim,
-/// strictly inside the piece. Repeated knots do not need separate cuts.
-fn trim_cut(trims: [&Curve2; 2], a: f64, m: f64, b: f64) -> Option<f64> {
-    trims
-        .into_iter()
-        .filter_map(|p| match p {
-            Curve2::Nurbs(c) => Some(c.knots()),
-            _ => None,
-        })
-        .flat_map(|knots| {
-            let i = knots.partition_point(|&t| t < m);
-            [i.checked_sub(1).and_then(|k| knots.get(k)), knots.get(i)]
-                .into_iter()
-                .flatten()
-                .copied()
-        })
-        .filter(|&t| a < t && t < b)
-        .min_by(|x, y| (x - m).abs().total_cmp(&(y - m).abs()))
-}
-
 /// A certified bound, in mm, on how far apart the images `S_a(p_a(t))` and `S_b(p_b(t))` of
 /// the edge's two pcurves lie over `[t0, t1]` (module doc, "Images measured against each
 /// other"); `None` when the budget runs out, an enclosure fails, or the bound is not under
 /// `cap`.
-///
-/// Where the test below leaves a piece open and its derivative term alone is past the room under the cap,
-/// two exact nets are composed with their trims: the piece is cut at the trims' knots, each part
-/// tested again, and on a part without one the bound on the difference itself
-/// ([`scx_surface::pcurve_pair_bound`]) counts where, steps included, it takes no more than
-/// [`ROOM_SHARE`] of the room its middle leaves. Otherwise the part is halved. Misses are held to
-/// one unit in [`FIRST_PIECES`] of those spent here, past the first few.
 ///
 /// Over a piece `[a, b]` with rounded middle `m`,
 /// `|g(t)| <= |g(m)| + max(m-a,b-m) sup |g'|` for
@@ -3505,19 +3475,12 @@ fn images_apart(
     cap: f64,
     useful: f64,
     budget: &mut Budget,
-    stop: &Stop,
 ) -> Option<f64> {
     if !t0.is_finite() || !t1.is_finite() || t1 <= t0 || !cap.is_finite() {
         return None;
     }
     let (sa, sb) = (&*on_a.surface, &*on_b.surface);
     let step = padded(on_a.step, on_b.step);
-    let exact = sa.exact_net().zip(sb.exact_net()).filter(|_| {
-        [pa, pb]
-            .into_iter()
-            .all(|p| matches!(p, Curve2::Nurbs(_) | Curve2::Line(_)))
-    });
-    let (before, mut missed) = (budget.used(), 0u64);
     let up = 1.0 + 16.0 * f64::EPSILON;
     let mut worst = 0.0f64;
     let mut todo: Vec<(f64, f64)> = (0..FIRST_PIECES)
@@ -3533,7 +3496,6 @@ fn images_apart(
         })
         .collect();
     while let Some((a, b)) = todo.pop() {
-        stop.check().ok()?;
         budget.charge(1).ok()?;
         if !a.is_finite() || !b.is_finite() || b < a {
             return None;
@@ -3547,41 +3509,16 @@ fn images_apart(
         if at_m >= cap {
             return None;
         }
-        let room = ROOM_SHARE * (cap - at_m);
         let (da, db) = (image_tangent(sa, pa, a, b)?, image_tangent(sb, pb, a, b)?);
         let term = variation(a, m, b, da - db)?;
-        let mut bound = (term <= room || m <= a || m >= b).then_some((at_m + term) * up);
-        let share = (budget.used() - before) / FIRST_PIECES as u64 + FIRST_PIECES as u64;
-        if bound.is_none()
-            && term > cap - at_m
-            && missed < share
-            && let Some((na, nb)) = exact
-        {
-            if let Some(t) = trim_cut([pa, pb], a, m, b) {
-                todo.push((a, t));
-                todo.push((t, b));
-                continue;
+        if term <= ROOM_SHARE * (cap - at_m) || m <= a || m >= b {
+            worst = worst.max((at_m + term) * up);
+            if worst >= cap || worst >= useful {
+                return None;
             }
-            budget.charge(1).ok()?;
-            let mut own = Budget::new(budget.remaining());
-            let pair = scx_surface::pcurve_pair_bound([na, nb], [pa, pb], (a, b), &mut own, stop);
-            let paid = own.used().min(own.limit());
-            budget.charge(paid).ok()?;
-            bound = pair
-                .map(|x| padded(x, step))
-                .filter(|&gap| gap < cap && gap <= at_m + room);
-            if bound.is_none() {
-                missed += paid + 1;
-            }
-        }
-        let Some(bound) = bound else {
+        } else {
             todo.push((a, m));
             todo.push((m, b));
-            continue;
-        };
-        worst = worst.max(bound);
-        if worst >= cap || worst >= useful {
-            return None;
         }
     }
     Some(worst)
@@ -3615,7 +3552,6 @@ impl<'a> Images<'a> {
         allowed: f64,
         useful: f64,
         budget: &mut Budget,
-        stop: &Stop,
     ) -> Option<Self> {
         let (sa, pa, sb, pb) = (a.surface(), a.pcurve(), b.surface(), b.pcurve());
         // The images are the nets' (module doc, "Procedural nets"): the faces' lie within
@@ -3624,7 +3560,7 @@ impl<'a> Images<'a> {
         let cap = (Ivl::from(allowed) - Ivl::from(a.acc.min(b.acc)) - pads).lo;
         let mut on = |s, p| unrolled(s, p, (t0, t1), || budget.charge(1).ok());
         let on = [on(sa, pa)?, on(sb, pb)?];
-        let gap = images_apart(&on, [pa, pb], (t0, t1), cap, useful, budget, stop)?;
+        let gap = images_apart(&on, [pa, pb], (t0, t1), cap, useful, budget)?;
         let [_, Unrolled { surface: sb, .. }] = on;
         let gap = if pads.hi == 0.0 {
             gap
@@ -3662,7 +3598,6 @@ impl<'a> Images<'a> {
         useful: f64,
         links: &mut KeptLinks,
         budget: &mut Budget,
-        stop: &Stop,
     ) -> Option<Self> {
         let bits = [a.acc, b.acc, a.pad, b.pad].map(f64::to_bits);
         // A link found is the link whatever was `useful`; one dropped at `useful` is none to a
@@ -3670,7 +3605,7 @@ impl<'a> Images<'a> {
         let any = useful == f64::INFINITY;
         let found = any && matches!(links.get(&(edge, bits, false)), Some(Some(_)));
         let link = links.entry((edge, bits, any && !found)).or_insert_with(|| {
-            Self::of(a, b, span, closed, allowed, useful, budget, stop).map(|i| {
+            Self::of(a, b, span, closed, allowed, useful, budget).map(|i| {
                 let over_a_cut = match i.surface {
                     Cow::Owned(s) => Some(s),
                     Cow::Borrowed(_) => None,
@@ -5798,110 +5733,6 @@ mod tests {
         Curve2::Nurbs(std::sync::Arc::new(c.unwrap_or_else(|_| unreachable!())))
     }
 
-    /// A quarter of a round wall of radius `r`, 1 high, exactly as a rational net.
-    fn quarter_wall(r: f64) -> Surface {
-        use scx_nurbs::KnotVector;
-        use scx_nurbs_surface::{Net, NurbsSurface};
-        let pts = [[r, 0.], [r, r], [0., r]]
-            .into_iter()
-            .flat_map(|[x, y]| [[x, y, 0.], [x, y, 1.]])
-            .collect();
-        let w = core::f64::consts::FRAC_1_SQRT_2;
-        let surface = NurbsSurface::new(
-            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
-            KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
-            Net::new(3, 2, pts).unwrap(),
-            Some(Net::new(3, 2, vec![1., 1., w, w, 1., 1.]).unwrap()),
-        )
-        .unwrap();
-        Surface::Nurbs(surface.into())
-    }
-
-    /// A rational rim described by different trims on the two walls. The
-    /// individual tangent boxes lose the shared turn. A small allowance of
-    /// work still suffices for the matched images, never for a hidden gap.
-    #[test]
-    fn curved_images_cancel_but_an_interior_excursion_still_counts() {
-        let surfaces = [quarter_wall(40.), quarter_wall(40. + 2e-6)];
-        let line =
-            Curve2::Line(scx_curve::Line2::new(Point2::new(0., 0.), Vec2::new(1., 0.)).unwrap());
-        let limit = 1e-5;
-        let measure = |bump, step, work| {
-            let trim = through(
-                (0..=32)
-                    .map(|k| [f64::from(k) / 32., if k == 3 { bump } else { 0. }])
-                    .collect(),
-            );
-            let pair = surfaces.each_ref().map(|s| Unrolled {
-                surface: Cow::Borrowed(s),
-                step,
-            });
-            images_apart(
-                &pair,
-                [&trim, &line],
-                (0., 1.),
-                limit,
-                f64::INFINITY,
-                &mut Budget::new(work),
-                &Stop::new(),
-            )
-        };
-        let bound = measure(0., 0., 256).unwrap();
-        assert!((1.999e-6..limit).contains(&bound));
-        assert!(measure(0., 0., 1).is_none());
-        assert!(measure(1.1e-5, 0., 100_000).is_none());
-        assert!(measure(0., 4.5e-6, 100_000).is_none());
-    }
-
-    /// Two walls apart by more than half the cap and less than all of it are settled on as
-    /// little work as two that almost touch, with the same bits from either side; at the cap
-    /// and past it never. What the pair bound misses costs at most a share of the grant, and a
-    /// stop ends the walk before anything is read.
-    #[test]
-    fn images_past_half_the_cap_are_settled_too_and_alike_from_either_side() {
-        let line =
-            Curve2::Line(scx_curve::Line2::new(Point2::new(0., 0.), Vec2::new(1., 0.)).unwrap());
-        let trim = through((0..=32).map(|k| [f64::from(k) / 32., 0.]).collect());
-        let limit = 1e-5;
-        let within = |off: f64, swap: bool, useful, work, stop: &Stop| {
-            let mut walls = [quarter_wall(40.), quarter_wall(40. + off)];
-            let mut trims = [&trim, &line];
-            if swap {
-                walls.reverse();
-                trims.reverse();
-            }
-            let pair = walls.each_ref().map(|s| Unrolled {
-                surface: Cow::Borrowed(s),
-                step: 0.,
-            });
-            let mut budget = Budget::new(work);
-            let got = images_apart(&pair, trims, (0., 1.), limit, useful, &mut budget, stop);
-            (got.map(f64::to_bits), budget.used())
-        };
-        let run = |off, swap, work, stop: &Stop| within(off, swap, f64::INFINITY, work, stop);
-        for off in [1e-7, 4e-6, 6e-6, 9e-6] {
-            let one = run(off, false, 256, &Stop::new());
-            assert_eq!(one, run(off, true, 256, &Stop::new()), "{off:e}");
-            let bound = f64::from_bits(one.0.unwrap());
-            assert!((0.999 * off..limit).contains(&bound), "{off:e} {bound:e}");
-            // the exact grant, and one short of it
-            assert_eq!(run(off, false, one.1, &Stop::new()).0, one.0);
-            assert_eq!(run(off, false, one.1 - 1, &Stop::new()).0, None);
-            // a bound its caller drops ends the walk; one it takes has the same bits
-            assert_eq!(within(off, false, 1.1 * bound, 256, &Stop::new()), one);
-            let (none, units) = within(off, false, 0.9 * off, 256, &Stop::new());
-            assert!(none.is_none() && units < one.1);
-        }
-        for off in [1.01 * limit, 1.1 * limit, 2. * limit] {
-            for swap in [false, true] {
-                assert_eq!(run(off, swap, 1 << 20, &Stop::new()).0, None);
-            }
-        }
-        let stop = Stop::new();
-        stop.set();
-        assert_eq!(run(1e-7, false, 256, &stop), (None, 0));
-    }
-
     /// Row PF9421: an image that meets the cut of a closed net steps by what its ends stand apart,
     /// which no partial counts. Past the cut in its last hundredth, up to it, along it, and over it
     /// and back between two samples, the bound holds the step; with the end rows equal, none.
@@ -5941,24 +5772,8 @@ mod tests {
                 let ab = [on(&ring, way), on(&plane, &up)];
                 let ba = [on(&plane, &up), on(&ring, way)];
                 let links = [
-                    images_apart(
-                        &ab,
-                        [way, &up],
-                        span,
-                        1e-5,
-                        f64::INFINITY,
-                        budget,
-                        &Stop::new(),
-                    ),
-                    images_apart(
-                        &ba,
-                        [&up, way],
-                        span,
-                        1e-5,
-                        f64::INFINITY,
-                        budget,
-                        &Stop::new(),
-                    ),
+                    images_apart(&ab, [way, &up], span, 1e-5, f64::INFINITY, budget),
+                    images_apart(&ba, [&up, way], span, 1e-5, f64::INFINITY, budget),
                 ];
                 for got in [to_edge, links[0], links[1]] {
                     let got = got.unwrap_or_else(|| unreachable!("{k} {gap:e}"));
@@ -6215,7 +6030,6 @@ mod tests {
             allowed,
             f64::INFINITY,
             &mut budget,
-            &Stop::new(),
         )
         .unwrap_or_else(|| unreachable!());
         // The images coincide; the bound is halved only as far as the proof needs.
@@ -6232,19 +6046,7 @@ mod tests {
 
         let (surfaces, pcurve, _) = rim(8.2e-6);
         let [a, b] = rim_sides(&surfaces, &pcurve, acc);
-        assert!(
-            Images::of(
-                &a,
-                &b,
-                span,
-                true,
-                allowed,
-                f64::INFINITY,
-                &mut budget,
-                &Stop::new()
-            )
-            .is_none()
-        );
+        assert!(Images::of(&a, &b, span, true, allowed, f64::INFINITY, &mut budget).is_none());
     }
 
     /// Row PF4979: a link kept for an edge's narrowed search is the link worked out, bit for
@@ -6256,17 +6058,8 @@ mod tests {
         let (surfaces, pcurve, _) = rim(0.0);
         let [a, b] = rim_sides(&surfaces, &pcurve, acc);
         let mut budget = Budget::unlimited();
-        let of = Images::of(
-            &a,
-            &b,
-            span,
-            true,
-            allowed,
-            f64::INFINITY,
-            &mut budget,
-            &Stop::new(),
-        )
-        .unwrap_or_else(|| unreachable!());
+        let of = Images::of(&a, &b, span, true, allowed, f64::INFINITY, &mut budget)
+            .unwrap_or_else(|| unreachable!());
         let (e, mut links) = (EdgeId::from_raw(2), KeptLinks::default());
         let mut first = Budget::unlimited();
         let kept = Images::kept(
@@ -6278,7 +6071,6 @@ mod tests {
             f64::INFINITY,
             &mut links,
             &mut first,
-            &Stop::new(),
         )
         .unwrap_or_else(|| unreachable!());
         assert_eq!(
@@ -6296,7 +6088,6 @@ mod tests {
             f64::INFINITY,
             &mut links,
             &mut again,
-            &Stop::new(),
         )
         .unwrap_or_else(|| unreachable!());
         assert_eq!(again.used(), 0);
@@ -6313,7 +6104,6 @@ mod tests {
             f64::INFINITY,
             &mut links,
             &mut other,
-            &Stop::new(),
         );
         assert!(other.used() > 0);
         assert_eq!(links.len(), 2);
@@ -6332,17 +6122,7 @@ mod tests {
         let [a, b] = rim_sides(&surfaces, &pcurve, acc);
         let ask = |useful: f64, links: &mut KeptLinks| {
             let mut budget = Budget::unlimited();
-            let got = Images::kept(
-                &a,
-                &b,
-                (e, span),
-                true,
-                allowed,
-                useful,
-                links,
-                &mut budget,
-                &Stop::new(),
-            );
+            let got = Images::kept(&a, &b, (e, span), true, allowed, useful, links, &mut budget);
             (got.map(|i| i.gap.to_bits()), budget.used())
         };
         let (whole, all) = ask(f64::INFINITY, &mut KeptLinks::default());
@@ -6562,7 +6342,6 @@ mod tests {
                 allowed,
                 f64::INFINITY,
                 &mut budget,
-                &Stop::new(),
             );
             assert_eq!(
                 via.as_ref().is_some_and(|v| v.gap < allowed - acc),
@@ -6661,7 +6440,6 @@ mod tests {
             allowed,
             f64::INFINITY,
             &mut budget,
-            &Stop::new(),
         )
         .unwrap_or_else(|| unreachable!());
         assert!(via.gap < 2.0 * acc, "{}", via.gap);
@@ -6708,7 +6486,6 @@ mod tests {
             allowed,
             f64::INFINITY,
             &mut Budget::unlimited(),
-            &Stop::new(),
         )
         .unwrap_or_else(|| unreachable!());
         assert!(
@@ -8094,7 +7871,6 @@ mod tests {
                 allowed,
                 f64::INFINITY,
                 &mut budget,
-                &Stop::new(),
             )
             .unwrap_or_else(|| unreachable!());
             assert!(
