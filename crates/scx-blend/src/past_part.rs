@@ -20,7 +20,8 @@
 //! undecided declines the route ([`decide`]). So does a set of places that may be incomplete
 //! ([`Places::whole`]): an outline that is neither straight nor a circle, or a curved face
 //! that passes through the strip's plane, but a cylinder along it, whose two lines there are known. One place read in the open settles the face whatever was not read;
-//! that none was found does not.
+//! that none was found does not, but where the places the contact line itself passes on to or off the part
+//! are all known ([`Places::contact`]), and it is on the part between each two: then the part ends at none.
 //!
 //! pin-shape: the pin reads its loop at 17 points and fills on their word. Those spans are read
 //! beside the cuts where the places may be incomplete, and under `Proofs::Sample` they decide,
@@ -738,7 +739,19 @@ fn places(
 ) -> Result<Option<Places>, InsertError> {
     let mut cuts = vec![0.0, strip.length];
     let (part, through, turned) = in_plane(without, strip, &mut cuts);
-    let contact = strip.level && !through;
+    // a curved side of the part passes through the strip's plane somewhere, by its box: the contact line itself
+    // then tells where it passes on to or off the part
+    // perf: PF13634: there, one more picking ray of the part, its faces, edges and corners
+    let contact = strip.level
+        && if through {
+            let from = strip.at(0.0, strip.depth);
+            let met = crossings(without, from, strip.along, strip.length, budget, cx)?;
+            let read = met.is_some();
+            cuts.extend(met.into_iter().flatten());
+            read
+        } else {
+            true
+        };
     let mut whole = !through && !turned;
     let mut columns = Vec::new();
     for above in aboves {

@@ -163,6 +163,9 @@ pub struct BlendEnd {
     /// Whether a blend that stops ends on the plate's end face itself under an overhang there
     /// ([`End::under_overhang`]), so that nothing it made is past the end.
     pub(crate) held: bool,
+    /// Where a blend asked to run on may go into both of two flat walls ([`crate::round_into_wall::corners`]): whether it does,
+    /// or only its nets are to be put on their planes, and the underside of `foot` ends it there.
+    pub(crate) walls: Option<bool>,
 }
 
 /// Where a blend asked to run on goes on over faces that carry both its own on, or under a wall's overhang.
@@ -796,7 +799,28 @@ fn ends_of(
             capped,
             foot,
             held,
+            walls: None,
         });
+    }
+    // at a corner of two flat walls that neither ends alone, a run-on goes into both
+    if openings == Openings::Read && !out.is_empty() {
+        let corners = crate::round_into_wall::corners(body, asks, opts, budget, cx)?;
+        for x in &mut out {
+            pay(budget, stop)?;
+            let Some(&sure) = corners.get(&(x.edge, x.vertex)) else {
+                continue;
+            };
+            // (under an overhang too, where the rule before ends on the underside alone)
+            let other = x.foot.is_some_and(|f| f.under.is_none());
+            if x.rises || other || x.piece != x.edge || matches!(x.choice, EndChoice::Unread(_)) {
+                continue;
+            }
+            if x.choice != EndChoice::Offered {
+                x.old_rule = OldRule::Is(EndStyle::Square);
+            }
+            x.choice = EndChoice::Offered;
+            x.walls = Some(sure || x.foot.is_none());
+        }
     }
     Ok(out)
 }

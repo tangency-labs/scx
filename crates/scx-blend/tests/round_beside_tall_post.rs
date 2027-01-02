@@ -37,6 +37,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
+use scx_testkit::relations;
 
 const MODES: [Proofs; 2] = [Proofs::Sample, Proofs::Prove];
 const CHOICES: [SurfaceExtension; 3] = [
@@ -932,7 +933,7 @@ fn the_seam_of_a_post_that_widens_says_nothing() {
 }
 
 /// A small blend is no other case: the round and the chamfer end on the cone alone at every size, however the ends are
-/// asked to end. Exact proofs refuse it by name, at every size too.
+/// asked to end, under exact proofs too.
 #[test]
 fn a_small_blend_beside_a_post_that_widens_keeps_no_fin() {
     let b = widening(0.0, false);
@@ -960,13 +961,6 @@ fn a_small_blend_beside_a_post_that_widens_keeps_no_fin() {
                     let made = with_cx(proofs, |cx| {
                         blend_with(&b, std::slice::from_ref(&ask), &opts, cx)
                     });
-                    if proofs == Proofs::Prove {
-                        // the cone's column is read by samples, which exact proofs do not take
-                        let refused = made.map(|_| ()).unwrap_err();
-                        let named = matches!(refused, scx_blend::InsertError::IntoMaterial { .. });
-                        assert!(named, "{what}: {refused}");
-                        continue;
-                    }
                     let made = made.unwrap_or_else(|e| panic!("{what}: {e}")).done.body;
                     let got = volume_of(&made);
                     assert!((got - want).abs() < 2e-4, "{what}: {got} for {want}");
@@ -1036,6 +1030,609 @@ fn a_post_that_widens_stored_as_nets_is_refused_by_name() {
             });
             let named = matches!(made, Err(scx_blend::InsertError::IntoMaterial { .. }));
             assert!(named, "{r} {proofs:?}: {made:?}");
+        }
+    }
+}
+
+/// A post of flat walls, 36 high: of the block `x` -30 to 30, `y` -9 to 13, what lies behind each of `walls`, as
+/// `[a, l, c]`: `s` `x` <= `c` - `a` `y` + `l` (`z` - 30), with `s` = 1 for a post to the left and -1 for one to the right.
+fn flat_post(s: f64, walls: &[[f64; 3]]) -> Brep {
+    let mm = Length::from_mm;
+    with_cx(Proofs::Prove, |cx| {
+        let at = Frame::new(Point3::new(-30.0, -9.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&at, [mm(60.0), mm(22.0), mm(36.0)], cx);
+        let mut post = block.unwrap().body;
+        for &[a, l, c] in walls {
+            let n = Vec3::new(s, a, -l);
+            let (len, x) = (n.length(), Vec3::new(s * l, 0.0, 1.0));
+            let n = n * (1.0 / len);
+            let x = x - n * x.dot(n);
+            let at = Point3::new(0.0, 0.0, TOP) + n * (c / len);
+            let f = Frame::new(at, n * -1.0, x * (1.0 / x.length())).unwrap();
+            let w = 150.0;
+            let c = [(-w, -w), (w, -w), (w, w), (-w, w)].map(|(x, y)| Point2::new(x, y));
+            let sides = (0..4)
+                .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+                .collect();
+            let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+            let half = scx_make::extrude(&region, &f, Span::new(mm(0.0), mm(w)), cx);
+            let half = half.unwrap().body;
+            post = boolean(&post, &half, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+        }
+        post
+    })
+}
+
+/// The plate of the other parts joined with `post`.
+fn plate_with(post: &Brep) -> Brep {
+    let mm = Length::from_mm;
+    let at = Frame::new(Point3::new(-2.5, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    with_cx(Proofs::Prove, |cx| {
+        let plate = scx_make::block(&at, [mm(7.7), mm(12.0), mm(TOP)], cx);
+        let plate = plate.unwrap().body;
+        boolean(&plate, post, BooleanOp::Union, cx).unwrap().body
+    })
+}
+
+/// What a blend of `d` with the depth `depth(y)` takes of the plate from `x0` to `x1` beside the `walls` of a post to the left
+/// ([`flat_post`]).
+fn beside_walls(
+    walls: &[[f64; 3]],
+    ([x0, x1], d): ([f64; 2], f64),
+    depth: impl Fn(f64) -> f64,
+) -> f64 {
+    let bare = |y: f64| {
+        let deep = depth(y);
+        let steps = 400_u32;
+        let at = |i: u32| {
+            let under = deep * (f64::from(i) + 0.5) / f64::from(steps);
+            let wall = |&[a, l, c]: &[f64; 3]| c - a * y - l * under;
+            let post = walls.iter().map(wall).fold(f64::INFINITY, f64::min);
+            x1 - post.max(x0)
+        };
+        deep * (0..steps).map(at).sum::<f64>() / f64::from(steps)
+    };
+    integral(bare, 0.0, d)
+}
+
+/// The blend as asked, whole in the full check; a refusal by its words.
+fn blended(
+    b: &Brep,
+    edges: &[EdgeId],
+    blend: &(Size, Section),
+    how: (EndStyle, Proofs),
+) -> Result<Brep, scx_blend::InsertError> {
+    blended_and_said(b, edges, blend, how).map(|(made, _)| made)
+}
+
+/// [`blended`], and at how many ends it says that it stopped on one wall's plane and left what stands before another.
+fn blended_and_said(
+    b: &Brep,
+    edges: &[EdgeId],
+    (size, section): &(Size, Section),
+    (ends, proofs): (EndStyle, Proofs),
+) -> Result<(Brep, usize), scx_blend::InsertError> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: size.clone(),
+        section: *section,
+    };
+    let opts = BlendOptions {
+        ends,
+        ..BlendOptions::default()
+    };
+    let made = with_cx(proofs, |cx| {
+        blend_with(b, std::slice::from_ref(&ask), &opts, cx)
+    })?;
+    let found = with_cx(Proofs::Prove, |cx| {
+        scx_check::check(&made.done.body, cx, Scope::Full)
+    });
+    assert!(found.unwrap().is_clean());
+    let stopped = |w: &&scx_brep::op::Warning| {
+        matches!(
+            w.kind,
+            scx_brep::op::WarningKind::BlendStoppedUnderRise { .. }
+        )
+    };
+    let said = made.done.report.warnings.iter().filter(stopped).count();
+    Ok((made.done.body, said))
+}
+
+fn equal(d: f64) -> (Size, Section) {
+    let size = Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(d)));
+    (size, Section::Chord)
+}
+
+/// Issue #4291: a blend asked to run on past its edge's end, at a convex corner of two flat walls, one or both leaning, ends on
+/// both, as if the plate were blended alone and then joined with the post. By default it stops there, on the plane of the squarer wall
+/// (row `PF922`), and a wedge before the other stays. At the third post that end is cut by both by itself. The last two are turned 60
+/// degrees towards the pick, and need a longer way in.
+#[test]
+fn asked_to_run_on_two_flat_walls_end_the_blend_together() {
+    let posts = [
+        ([[0.4, 0.0, 1.0], [0.0, 0.2, 1.0]], Some(1..2)),
+        ([[0.4, 0.0, 1.0], [0.0, 0.5, 1.0]], Some(0..1)),
+        ([[0.4, 0.0, 1.0], [0.0, 0.05, 1.0]], Some(0..2)),
+        ([[0.0, -0.2, 1.0], [-0.3, 0.0, 1.0]], Some(0..1)),
+        ([[0.5, -0.3, 1.0], [-0.3, 0.1, 1.0]], Some(1..2)),
+        ([[1.732, -0.36, 1.0], [-0.27, 0.11, 1.0]], None),
+        ([[1.732, 0.11, 1.0], [-1.732, 0.36, 1.0]], None),
+    ];
+    for (walls, holds) in &posts {
+        let b = plate_with(&flat_post(1.0, walls));
+        let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        let edge = [picked(&b, Pick::Side, 5.2)];
+        let net_edge = [picked(&net, Pick::Side, 5.2)];
+        for d in [0.5, 1.0, 2.0, 4.0] {
+            let arc = |y: f64| d - (2.0 * d * y - y * y).max(0.0).sqrt();
+            // beside both walls, and beside those that the blend stops on
+            let held = holds.clone().map_or(&walls[..], |i| &walls[i]);
+            let both = |walls: &[[f64; 3]]| {
+                let over = ([-2.5, 5.2], d);
+                [
+                    beside_walls(walls, over, arc),
+                    beside_walls(walls, over, |y| d - y),
+                ]
+            };
+            let ([r, c], [r1, c1]) = (both(walls), both(held));
+            for (blend, runs, stops) in [(round(d), r, r1), (equal(d), c, c1)] {
+                let styles = [EndStyle::RunOn, EndStyle::AsBefore];
+                let asked = styles.into_iter().take(if holds.is_some() { 2 } else { 1 });
+                for how in asked.flat_map(|s| MODES.map(|m| (s, m))) {
+                    let stop = how.0 == EndStyle::AsBefore;
+                    let want = volume_of(&b) - if stop { stops } else { runs };
+                    for (body, edge) in [(&b, &edge), (&net, &net_edge)] {
+                        let what = format!("{walls:?} {blend:?} {how:?}");
+                        let made = blended_and_said(body, edge, &blend, how);
+                        let (made, said) = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                        let got = volume_of(&made);
+                        assert_eq!(said, 0, "{what}");
+                        assert!((got - want).abs() < 2e-4, "{what}: {got} for {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Issue #4334: a cone that narrows upwards, cut off by an upright flat front, ends the blend with the front. The outlines
+/// are the issue's, written with six decimals, and the same moved along the plate's side: so the corner stands from some 1e-8 to
+/// 3e-6 off the cone, and the edge's ends with it. With the corner within 1e-6 of the cone each is right, but that a
+/// spline copy may be refused for more than 1; with it 3e-6 off any may be refused, and none is wrong.
+#[test]
+fn a_cone_that_narrows_ends_the_blend_with_its_front() {
+    let posts = [
+        (0.05, [(-27.768_925, -9.0), (46.934_342, 13.0)]),
+        (0.1, [(-10.852_727, -9.0), (22.499_835, 13.0)]),
+    ];
+    let moved = [0.0, 1e-7, -1e-6, 3e-6];
+    for ((slope, outline), by) in posts.iter().flat_map(|p| moved.map(|by| (*p, by))) {
+        let outline = outline.map(|(x, y)| (x + by, y));
+        let mm = Length::from_mm;
+        let outline = [outline[0], outline[1], (-30.0, 13.0), (-30.0, -9.0)];
+        let c = outline.map(|(x, y)| Point2::new(x, y));
+        let sides = (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect();
+        let post = with_cx(Proofs::Prove, |cx| {
+            let at = Frame::new(Point3::new(AXIS.x, AXIS.y, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let radii = [mm(POST + slope * TOP), mm(POST - slope * 6.0)];
+            let cone = scx_make::cone(&at, radii, mm(36.0), cx).unwrap().body;
+            let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+            let prism = scx_make::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(36.0)), cx);
+            let prism = prism.unwrap().body;
+            boolean(&cone, &prism, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body
+        });
+        let b = plate_with(&post);
+        // the front through the outline's first two corners
+        let front = (c[1].x - c[0].x) / (c[1].y - c[0].y);
+        let takes = |d: f64, depth: &dyn Fn(f64) -> f64| {
+            let bare = |y: f64| {
+                let deep = depth(y);
+                let at = |i: u32| {
+                    let r = POST + slope * deep * (f64::from(i) + 0.5) / 400.0;
+                    let cone = AXIS.x + (r * r - (y - 6.0) * (y - 6.0)).sqrt();
+                    // (the cone passes the plate's far side from some 3.8 off the pick)
+                    (5.2 - cone.min(c[0].x + front * (y + 9.0))).max(0.0)
+                };
+                deep * (0..400).map(at).sum::<f64>() / 400.0
+            };
+            integral(bare, 0.0, d)
+        };
+        let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for d in [1.0, 2.0, 4.0] {
+            let arc = |y: f64| d - (2.0 * d * y - y * y).max(0.0).sqrt();
+            for (blend, takes) in [(round(d), takes(d, &arc)), (equal(d), takes(d, &|y| d - y))] {
+                let want = volume_of(&b) - takes;
+                for (proofs, body) in [(MODES[0], &b), (MODES[1], &b), (MODES[0], &net)] {
+                    let edge = [picked(body, Pick::Side, 5.2)];
+                    let exact = core::ptr::eq(body, &raw const b);
+                    let what = format!("{slope} {by:?} {blend:?} {proofs:?} exact {exact}");
+                    match blended(body, &edge, &blend, (EndStyle::AsBefore, proofs)) {
+                        Ok(made) => {
+                            let got = volume_of(&made);
+                            assert!((got - want).abs() < 2e-4, "{what}: {got} for {want}");
+                        }
+                        Err(e) => assert!(by > 1e-6 || !exact && d > 1.0, "{what}: {e}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A plate between two such posts: its one edge ends at both, and the blend runs into each. The same turned and moved
+/// far off, and mirrored. Asked to stop, it holds the first wall of each, the other leaning out over the plate's edge by
+/// more than 10 degrees, and says so twice.
+#[test]
+fn a_blend_between_two_posts_runs_into_both() {
+    let (left, right) = (
+        [[0.4, 0.1, 0.0], [-0.3, 0.3, 0.0]],
+        [[0.5, -0.1, -6.0], [-0.2, 0.2, -6.0]],
+    );
+    let mm = Length::from_mm;
+    let at = Frame::new(Point3::new(-2.5, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let b = with_cx(Proofs::Prove, |cx| {
+        let size = [mm(12.0), mm(12.0), mm(TOP)];
+        let mut b = scx_make::block(&at, size, cx).unwrap().body;
+        for post in [flat_post(1.0, &left), flat_post(-1.0, &right)] {
+            b = boolean(&b, &post, BooleanOp::Union, cx).unwrap().body;
+        }
+        b
+    });
+    let edge = picked(&b, Pick::Side, 9.5);
+    for d in [0.5, 1.0] {
+        // each post from the edge's middle
+        let chamfer = |y: f64| d - y;
+        let right = right.map(|[a, l, c]| [a, l, c + 3.0]);
+        let takes = beside_walls(&left, ([-2.5, 3.0], d), chamfer)
+            + beside_walls(&right, ([-6.5, 0.0], d), chamfer);
+        let runs = volume_of(&b) - takes;
+        for proofs in MODES {
+            let got =
+                volume_of(&blended(&b, &[edge], &equal(d), (EndStyle::RunOn, proofs)).unwrap());
+            assert!(
+                (got - runs).abs() < 2e-4,
+                "{d} {proofs:?}: {got} for {runs}"
+            );
+        }
+        for map in [relations::turned(), relations::mirrored()] {
+            let moved = relations::moved(&b, &map).unwrap();
+            let middle = map.affine.apply(Point3::new(3.0, 0.0, TOP));
+            let near = |e: &scx_brep::Edge<'_>| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - middle).length() < 1e-6
+                }
+                EdgeShape::Collapsed => false,
+            };
+            let edge = moved.edges().find(near).unwrap().id();
+            let how = (EndStyle::RunOn, Proofs::Prove);
+            let got = volume_of(&blended(&moved, &[edge], &equal(d), how).unwrap());
+            assert!((got - runs).abs() < 2e-4, "{d} moved: {got} for {runs}");
+        }
+    }
+}
+
+/// A post in the middle of a plate's edge parts it in two, and both ends at it are blended: the order of the picks, in
+/// one request or in two, says nothing.
+#[test]
+fn both_edges_beside_one_post_run_into_it_in_either_order() {
+    let mm = Length::from_mm;
+    let (to_right, to_left) = (
+        [[0.4, 0.0, 4.0], [0.0, 0.2, 4.0]],
+        [[0.3, 0.0, 4.0], [0.0, 0.3, 4.0]],
+    );
+    let at = Frame::new(Point3::new(-12.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let b = with_cx(Proofs::Prove, |cx| {
+        let plate = scx_make::block(&at, [mm(24.0), mm(12.0), mm(TOP)], cx);
+        let (right, left) = (flat_post(1.0, &to_right), flat_post(-1.0, &to_left));
+        let post = boolean(&right, &left, BooleanOp::Intersect, cx).unwrap();
+        boolean(&plate.unwrap().body, &post.body, BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let near = |x: f64| {
+        let middle = Point3::new(x, 0.0, TOP);
+        let at = |e: &scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.mid()) - middle).length() < 1e-6
+            }
+            EdgeShape::Collapsed => false,
+        };
+        b.edges().find(at).unwrap().id()
+    };
+    let (right, left) = (near(8.0), near(-8.0));
+    let d = 1.0;
+    let chamfer = |y: f64| d - y;
+    let takes = beside_walls(&to_right, ([0.0, 12.0], d), chamfer)
+        + beside_walls(&to_left, ([0.0, 12.0], d), chamfer);
+    let want = volume_of(&b) - takes;
+    for how in MODES.map(|m| (EndStyle::RunOn, m)) {
+        for edges in [[right, left], [left, right]] {
+            let got = volume_of(&blended(&b, &edges, &equal(d), how).unwrap());
+            assert!((got - want).abs() < 2e-4, "{how:?}: {got} for {want}");
+            let asks = edges.map(|e| BlendAsk {
+                edges: vec![e],
+                size: equal(d).0,
+                section: Section::Chord,
+            });
+            let opts = BlendOptions {
+                ends: how.0,
+                ..BlendOptions::default()
+            };
+            let made = with_cx(how.1, |cx| blend_with(&b, &asks, &opts, cx)).unwrap();
+            let got = volume_of(&made.done.body);
+            assert!((got - want).abs() < 2e-4, "{how:?} apart: {got} for {want}");
+        }
+    }
+}
+
+/// A short grant beside two leaning walls is spent, and a stop is a stop: neither comes out as the wall's refusal.
+#[test]
+fn a_small_grant_beside_leaning_walls_is_spent_and_nothing_else() {
+    use scx_num::error::ErrorKind;
+    let walls = [[0.4, 0.0, 1.0], [0.0, 0.2, 1.0]];
+    let b = plate_with(&flat_post(1.0, &walls));
+    let want = volume_of(&b) - beside_walls(&walls, ([-2.5, 5.2], 2.0), |y| 2.0 - y);
+    let ask = BlendAsk {
+        edges: vec![picked(&b, Pick::Side, 5.2)],
+        size: equal(2.0).0,
+        section: Section::Chord,
+    };
+    let run = |grant: Option<u64>, stopped: bool| {
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let settings = grant.map_or(settings, |g| settings.with_budget(g));
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = std::slice::from_ref(&ask);
+        let opts = BlendOptions {
+            ends: EndStyle::RunOn,
+            ..BlendOptions::default()
+        };
+        blend_with(&b, asks, &opts, &mut cx)
+    };
+    let work = run(None, false).unwrap().done.report.work;
+    let mut spent = 0;
+    for grant in (0..64).chain((1..=32).map(|n| work * n / 32)) {
+        match run(Some(grant), false) {
+            Ok(made) => assert!((volume_of(&made.done.body) - want).abs() < 2e-4, "{grant}"),
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}: {e}");
+                spent += 1;
+            }
+        }
+    }
+    assert!(spent > 64, "{spent}");
+    assert_eq!(run(None, true).unwrap_err().kind(), ErrorKind::Cancelled);
+}
+
+/// A plate 28 wide with the post of the walls `right` and `left` in the middle of its edge, and that edge's two pieces.
+fn plate_around(right: &[[f64; 3]], left: &[[f64; 3]]) -> (Brep, [EdgeId; 2]) {
+    let mm = Length::from_mm;
+    let at = Frame::new(Point3::new(-14.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let b = with_cx(Proofs::Prove, |cx| {
+        let plate = scx_make::block(&at, [mm(28.0), mm(12.0), mm(TOP)], cx);
+        let (right, left) = (flat_post(1.0, right), flat_post(-1.0, left));
+        let post = boolean(&right, &left, BooleanOp::Intersect, cx).unwrap();
+        boolean(&plate.unwrap().body, &post.body, BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let on = |right: bool| {
+        let at = |e: &scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let p = curve.point(interval.mid());
+                let line = (p.z - TOP).abs() < 1e-6 && p.y.abs() < 1e-6;
+                line && if right { p.x > 5.0 } else { p.x < -5.0 }
+            }
+            EdgeShape::Collapsed => false,
+        };
+        b.edges().find(at).unwrap().id()
+    };
+    let edges = [on(true), on(false)];
+    (b, edges)
+}
+
+/// One pick and two at a post 3 wide, whose far walls are less than the blend's run away, and at a post that stands
+/// across the whole plate and parts its top face: each blend ends at the post's near walls and takes nothing past it.
+#[test]
+fn a_thin_post_and_one_across_the_plate_end_the_blends_beside_them() {
+    let (a, b, c) = (
+        [[0.4, 0.0], [0.0, 0.2]],
+        [[0.4, 0.1], [-0.3, 0.3]],
+        [[0.5, -0.3], [-0.3, 0.1]],
+    );
+    let posts = [(a, a, 1.5), (b, c, 1.5), (c, b, 1.5), (b, c, 8.0)];
+    for (right, left, c) in posts {
+        let [right, left] = [right, left].map(|w| w.map(|[a, l]| [a, l, c]));
+        let (body, [r, l]) = plate_around(&right, &left);
+        for d in [0.5, 1.0] {
+            let arc = |y: f64| d - (2.0 * d * y - y * y).max(0.0).sqrt();
+            let takes = |depth: &dyn Fn(f64) -> f64| {
+                [&right, &left].map(|w| beside_walls(w, ([-14.0, 14.0], d), depth))
+            };
+            for (blend, [tr, tl]) in [(round(d), takes(&arc)), (equal(d), takes(&|y| d - y))] {
+                for proofs in MODES {
+                    let picks = [
+                        (vec![r], tr),
+                        (vec![l], tl),
+                        (vec![r, l], tr + tl),
+                        (vec![l, r], tr + tl),
+                    ];
+                    for (edges, takes) in picks {
+                        let what =
+                            format!("{right:?} {left:?} {blend:?} {proofs:?} {}", edges.len());
+                        let made = blended(&body, &edges, &blend, (EndStyle::RunOn, proofs));
+                        let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                        let (got, want) = (volume_of(&made), volume_of(&body) - takes);
+                        assert!((got - want).abs() < 2e-4, "{what}: {got} for {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A blend of 3 beside two flat walls: a spline copy gives the volume of the flat one, upright walls or leaning ones. Blended on its own
+/// surfaces the copy kept a wedge of up to 5.85 at the first three posts, with a clean check, and was refused at the last two.
+#[test]
+fn a_spline_copy_ends_beside_two_walls_as_the_flat_one_does() {
+    let posts = [
+        [[1.0, 0.0], [-0.3, 0.0]],
+        [[0.1, 0.0], [0.7, 0.0]],
+        [[0.4, 0.0], [0.8, -0.0175]],
+        [[1.0, 0.0], [0.5, -0.0175]],
+        [[1.732, 0.1], [0.0, 0.05]],
+    ];
+    let d = 3.0;
+    for walls in posts {
+        let walls = walls.map(|[a, l]| [a, l, 1.0]);
+        let flat = plate_with(&flat_post(1.0, &walls));
+        let net = scx_bodyq::nurbs_twin(&flat, &[]).unwrap().body;
+        let arc = |y: f64| d - (2.0 * d * y - y * y).max(0.0).sqrt();
+        let takes = |depth: &dyn Fn(f64) -> f64| beside_walls(&walls, ([-2.5, 5.2], d), depth);
+        for (blend, takes) in [(round(d), takes(&arc)), (equal(d), takes(&|y| d - y))] {
+            let want = volume_of(&flat) - takes;
+            for body in [&flat, &net] {
+                let edge = [picked(body, Pick::Side, 5.2)];
+                let what = format!(
+                    "{walls:?} {blend:?} net {}",
+                    core::ptr::eq(body, &raw const net)
+                );
+                let made = blended(body, &edge, &blend, (EndStyle::RunOn, Proofs::Sample));
+                let got = volume_of(&made.unwrap_or_else(|e| panic!("{what}: {e}")));
+                assert!((got - want).abs() < 2e-4, "{what}: {got} for {want}");
+            }
+        }
+    }
+}
+
+/// Two picks at one post, of which one end alone is asked to run on into the two walls there: the other stops on one wall's plane. The two
+/// in one request are refused by the wall, in either order and at either width of the post.
+#[test]
+fn an_end_that_runs_on_beside_one_that_stops_is_refused_in_either_order() {
+    for c in [1.5, 4.0] {
+        let walls = [[0.4, 0.0, c], [0.0, 0.2, c]];
+        let (body, [r, l]) = plate_around(&walls, &walls);
+        let ends = body.edge(r).unwrap().ends();
+        let x = |v: &scx_brep::VertexId| body.vertex(*v).unwrap().point().x;
+        let at = ends.into_iter().min_by(|a, b| x(a).total_cmp(&x(b)));
+        let opts = BlendOptions {
+            end_at: vec![scx_blend::EndAt {
+                edge: r,
+                vertex: at.unwrap(),
+                style: EndStyle::RunOn,
+            }],
+            ..BlendOptions::default()
+        };
+        for edges in [[r, l], [l, r]] {
+            let ask = BlendAsk {
+                edges: edges.to_vec(),
+                size: equal(1.0).0,
+                section: Section::Chord,
+            };
+            let asks = std::slice::from_ref(&ask);
+            let made = with_cx(Proofs::Sample, |cx| blend_with(&body, asks, &opts, cx));
+            assert!(
+                matches!(made, Err(scx_blend::InsertError::IntoMaterial { .. })),
+                "{c}: {:?}",
+                made.err()
+            );
+        }
+    }
+}
+
+/// A block whose front and back both lean along y, with the long top edge at x = 14 chamfered by 4 and an upright that covers its top
+/// from x = -10 to 10. The short edges between that chamfer and the leaning sides end at the upright's corners.
+fn upright_on_a_leaning_block() -> Brep {
+    let mm = Length::from_mm;
+    let end = Frame::new(Point3::new(-14.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let side =
+        [(-12.9, 9.0), (12.9, 9.0), (17.9, 29.0), (-7.9, 29.0)].map(|(y, z)| Point2::new(y, z));
+    let sides = (0..4)
+        .map(|i| Segment::line(side[i], side[(i + 1) % 4]))
+        .collect();
+    let block = with_cx(Proofs::Prove, |cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        scx_make::extrude(&region, &end, Span::new(mm(0.0), mm(28.0)), cx)
+            .unwrap()
+            .body
+    });
+    let top = edge_at(&block, Point3::new(14.0, 5.0, 29.0));
+    let how = (EndStyle::AsBefore, Proofs::Prove);
+    let block = blended(&block, &[top], &equal(4.0), how).unwrap();
+    let at = Frame::new(Point3::new(-10.0, -7.9, 29.0), Vec3::Z, Vec3::X).unwrap();
+    with_cx(Proofs::Prove, |cx| {
+        let post = scx_make::block(&at, [mm(20.0), mm(25.8), mm(36.0)], cx).unwrap();
+        boolean(&block, &post.body, BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The straight edge of `b` with its middle at `p`.
+fn edge_at(b: &Brep, p: Point3) -> EdgeId {
+    let at = |e: &scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve { curve, interval } => (curve.point(interval.mid()) - p).length() < 1e-6,
+        EdgeShape::Collapsed => false,
+    };
+    b.edges().find(at).unwrap().id()
+}
+
+/// An upright's corner at the short edge between a leaning side and a chamfer. Where the side hangs over, the upright's wall over it
+/// faces away from the edge, and the other wall ends the blend alone, however it is to end. Where the side leans back both walls face the
+/// edge: by default the chamfer stops on the squarer one's plane, as row `PF922` has it, and asked to run on it goes on under the
+/// upright's corner to its front.
+#[test]
+fn an_uprights_corner_ends_a_short_edges_chamfer_on_the_walls_that_face_it() {
+    let body = upright_on_a_leaning_block();
+    let whole = volume_of(&body);
+    // the edges go (4, 1, 4) each way, the upright's side across them at x = 10
+    let on = Vec3::new(-4.0, 1.0, 4.0) * (1.0 / 33.0_f64.sqrt());
+    for d in [0.5, 1.0, 2.0] {
+        // the leaning side's own way in, and the chamfer's
+        let into = Vec3::new(
+            -0.717_740_562_565_273_4,
+            -0.168_880_132_368_299_6,
+            -0.675_520_529_473_198_5,
+        ) * d;
+        let down = Vec3::new(
+            0.123_091_490_979_332_75,
+            0.984_731_927_834_661_9,
+            -0.123_091_490_979_332_72,
+        ) * d;
+        let area = 0.5 * into.cross(down).length();
+        let alone = area * 4.0 / on.x.abs();
+        // how much later each far corner comes to the front than to the side
+        let later = |p: Vec3| p.x / on.x - p.y / on.y;
+        let (a, b) = (later(into), later(down));
+        let fin = area * a / 3.0 * a / (a - b);
+        for (y, on) in [(17.4, 0.0), (-8.4, fin)] {
+            let pick = edge_at(&body, Point3::new(12.0, y, 27.0));
+            for (ends, proofs) in [EndStyle::AsBefore, EndStyle::RunOn]
+                .into_iter()
+                .flat_map(|e| MODES.map(|p| (e, p)))
+            {
+                let made = blended(&body, &[pick], &equal(d), (ends, proofs));
+                let made = made.unwrap_or_else(|e| panic!("{y} {d} {ends:?} {proofs:?}: {e}"));
+                let want = if ends == EndStyle::RunOn {
+                    alone + on
+                } else {
+                    alone
+                };
+                let took = whole - volume_of(&made);
+                assert!(
+                    (took - want).abs() < 1e-5,
+                    "{y} {d} {ends:?} {proofs:?}: {took} for {want}"
+                );
+            }
         }
     }
 }

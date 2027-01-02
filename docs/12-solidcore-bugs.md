@@ -11235,6 +11235,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF13233): 11 of the 13 are right to 1e-6, and the two with `g` 0.25 are refused by name.
 - Row: PF13233. Evidence: scx-blend `tests/round_beside_tall_post.rs`.
 
+### `blend-beside-a-narrowing-cone-with-a-front`
+
+**A plate's top edge chamfered up to a post that is a cone narrowing upwards, cut off by an upright flat front, takes more of the plate than either wall allows, or is refused. The result is called valid.**
+
+- Input: a plate over x -2.5 to 5.2, y 0 to 12, z 0 to 30, joined with a post of z 0 to 36: of the cone about the upright axis through (-2.5, 6), radius 8 at z = 30 and 0.02 less for each mm up, what lies behind the line from (-10.852727, -9) to (22.499835, 13). The plate's top edge at y = 0 chamfered by 2.
+- Truth: 7527.097113, ended on both walls, integrated without a kernel. Ended on one of them alone it is more.
+- solidcore (pin ad0b97bd24, own probe, every fix on): 7526.967605, valid, 0.1295 too little. Of 33 such inputs (slopes 0.02 to 0.25; rounds and chamfers of 1, 2 and 4) 29 are refused, and the 4 built are off by 0.0044 to 0.1295 mm3.
+- scx (PF13634): right.
+- Row: PF13634. Evidence: scx-blend `tests/round_beside_tall_post.rs`.
+
 ### `foot-left-over-a-side-moved-in`
 
 **A plate's side moved in under a post's chamfered foot leaves the foot hanging over the edge, with an underside of its own.**
