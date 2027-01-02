@@ -106,8 +106,14 @@ fn line_curves<const D: usize>(
 impl<const D: usize> NurbsSurface<D> {
     /// A bound `d >= |self(u, v) - other(u, v)|` over the parameters `range` of `axis` and
     /// the whole domain across, for surfaces whose lines along `axis` pair up (one knot vector
-    /// across; module docs). Errs with the deviation's cause.
-    fn lines_bound(&self, other: &Self, axis: ParamAxis, range: [f64; 2]) -> Result<f64> {
+    /// across; module docs). `ask` is called before each line. Errs with its error, or the deviation's cause.
+    pub(crate) fn lines_bound(
+        &self,
+        other: &Self,
+        axis: ParamAxis,
+        range: [f64; 2],
+        ask: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<f64> {
         let across = axis.opposite();
         if self.knot_vector(across) != other.knot_vector(across) {
             return Err(NurbsSurfaceError::LinesUnpaired { axis });
@@ -120,6 +126,7 @@ impl<const D: usize> NurbsSurface<D> {
         );
         let (mut dp, mut dw) = (0.0_f64, 0.0_f64);
         for ((xp, xw), (yp, yw)) in a.iter().zip(&b) {
+            ask()?;
             dp = dp.max(deviation::distance_within(xp, yp, range).map_err(dev)?);
             if let (Some(xw), Some(yw)) = (xw, yw) {
                 dw = dw.max(deviation::distance_within(xw, yw, range).map_err(dev)?);
@@ -164,7 +171,7 @@ impl<const D: usize> NurbsSurface<D> {
     /// differ along `axis`, a bound that overflows, a weight lost to rounding).
     pub fn distance_along(&self, other: &Self, axis: ParamAxis) -> Result<f64> {
         let ends = self.knot_vector(axis).ends();
-        self.lines_bound(other, axis, [ends.0, ends.1])
+        self.lines_bound(other, axis, [ends.0, ends.1], &mut || Ok(()))
     }
 
     /// The surface with up to `times` copies of the interior knot `u` of `axis` removed, as
@@ -589,7 +596,10 @@ impl<const D: usize> Cells<D> {
             .current
             .edit_lines(axis, [[true; 2]], |c| Ok([c.without_knot(u)?]))
             .ok()?;
-        let bound = self.current.lines_bound(&surface, axis, [lo, hi]).ok()?;
+        let bound = self
+            .current
+            .lines_bound(&surface, axis, [lo, hi], &mut || Ok(()))
+            .ok()?;
         Some(Step {
             surface,
             axis,
