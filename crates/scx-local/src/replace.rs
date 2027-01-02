@@ -169,6 +169,7 @@ mod ends_short;
 mod flip;
 mod grown;
 mod held_line;
+mod in_turn;
 mod joints;
 mod kept;
 pub(crate) mod left_corner;
