@@ -231,7 +231,7 @@ impl Site<'_> {
         };
         let z = frame.z().as_vec();
         let end = |&(f, (o, n)): &(FaceId, (Point3, Vec3))| match lies(n, z, EFF_ZERO_RAD) {
-            Lies::Across(up) => Some((up, (z.dot(o - frame.origin()), f))),
+            Lies::Across(up) => Some((up, (on_axis(&frame, o, n), f))),
             _ => None,
         };
         Ok(match (end(a), end(b)) {
@@ -252,23 +252,22 @@ impl Site<'_> {
         };
         let z = pin.z().as_vec();
         let mut span = [low.0 + self.moves(low.1), high.0 - self.moves(high.1)];
-        // What leans by no more than the resolution over the pin's length and width is read as upright.
+        // A wall that leans by no more than the resolution over the pin's length is read as upright, where it is
+        // beside the middle of the pin: the axis' origin may be far from it.
         let lean = zone / (high.0 - low.0).max(2.0 * r);
-        let (mut walls, mut slanted) = (Vec::new(), Vec::new());
+        let middle = pin.origin() + z * ((low.0 + high.0) / 2.0);
+        let (mut walls, mut across) = (Vec::new(), Vec::new());
         for &a in self.boss.edges.keys() {
             pay(budget, stop, 1)?;
             let Some((o, n)) = self.rest.face(a).and_then(outward_plane) else {
                 return Ok(None);
             };
-            let at = z.dot(o - pin.origin());
             match lies(n, z, lean) {
-                Lies::Across(true) => span[1] = span[1].min(at - self.moves(a)),
-                Lies::Across(false) => span[0] = span[0].max(at + self.moves(a)),
                 Lies::Along if walls.len() < 2 && !self.opened.contains(&a) => {
                     walls.push((a, o, n));
                 }
                 Lies::Along => return Ok(None),
-                Lies::Slanted => slanted.push((o, n, self.moves(a))),
+                Lies::Across(_) | Lies::Slanted => across.push((o, n, self.moves(a))),
             }
         }
         let Some(&(_, _, n)) = walls.first() else {
@@ -284,7 +283,7 @@ impl Site<'_> {
         let mut sides = Vec::with_capacity(walls.len());
         for (face, o, n) in walls {
             let m = Vec2::new(-n.dot(x), -n.dot(y));
-            let c = -n.dot(o - frame.origin());
+            let c = -n.dot(o - middle);
             sides.push(Side { face, m, c });
         }
         let Some([left, right]) = self.corners(&sides, &frame, budget, stop)? else {
@@ -337,15 +336,19 @@ impl Site<'_> {
         ring.extend(over.corner());
         // Where the way is at its full width: the nearest of the ends over the whole outline.
         let mut whole = span;
-        let mut cuts = Vec::with_capacity(slanted.len());
-        for (o, n, by) in slanted {
+        let mut cuts = Vec::new();
+        for (o, n, by) in across {
             pay(budget, stop, ring.len())?;
             let Some([from, to]) = heights(&frame, &ring, o, n) else {
                 return Ok(None);
             };
             let (up, shift) = (n.dot(z) > 0.0, by / n.dot(z).abs());
-            // The pin goes through the face beside the whole way, before and after the move.
-            if from - shift <= low.0 || to + shift >= high.0 {
+            // Square where it is nowhere over the outline the resolution off its height on the axis.
+            let at = on_axis(&frame, o, n);
+            let square = (to - at).max(at - from) < zone;
+            let [from, to] = if square { [at, at] } else { [from, to] };
+            // The pin goes through a slanted face beside the whole way, before and after the move.
+            if !square && (from - shift <= low.0 || to + shift >= high.0) {
                 return Ok(None);
             }
             if up {
@@ -355,7 +358,9 @@ impl Site<'_> {
                 span[0] = span[0].max(from + shift);
                 whole[0] = whole[0].max(to + shift);
             }
-            cuts.push((o - n * by, n));
+            if !square {
+                cuts.push((o - n * by, n));
+            }
         }
         if whole[1] - whole[0] < zone {
             return Ok(None);
@@ -655,6 +660,12 @@ impl Way {
             },
         }
     }
+}
+
+/// Where the plane through `o` with the normal `n`, which is not along the axis of `frame`, meets that
+/// axis. `o` may lie anywhere on the plane: its own height says nothing where the plane leans.
+fn on_axis(frame: &Frame, o: Point3, n: Vec3) -> f64 {
+    n.dot(o - frame.origin()) / n.dot(frame.z().as_vec())
 }
 
 /// The lowest and the highest place along the axis of `frame` where the plane through `o` with the normal `n` is over

@@ -14,7 +14,7 @@ use std::sync::Mutex;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace, WarningKind};
-use scx_brep::{Brep, Document, Face, FaceId};
+use scx_brep::{Brep, Document, Face, FaceId, Vertex};
 use scx_check::{Class, Scope, check};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -339,8 +339,10 @@ fn a_post_of_twice_the_wall_on_a_corner_shells_but_for_a_seam_on_its_lines() {
     }
 }
 
-/// A post over the block's own corner with a hole close behind it, which the way would come too near to: the
-/// shell is refused by name, and not made with a film between the two hollows.
+/// A post over the block's own corner with a hole behind it, by the diagonal. At (45.7, 31.7) the hole's wall comes
+/// within 1.27 of the way, under the wall of 1.5. At (45, 31) there is room, 2.2, but it is not shown: each
+/// direction the clearance is asked along alone sees less. Both are refused by name, and not made with a film
+/// between the two hollows.
 #[test]
 fn a_corner_whose_way_is_not_clear_is_refused() {
     let post = round([51.2, 37.2, 8.0], 4.0, 14.0, 0.3);
@@ -349,7 +351,11 @@ fn a_corner_whose_way_is_not_clear_is_refused() {
         &post,
         BooleanOp::Union,
     );
-    for (at, builds) in [([45.0, 31.0], false), ([38.0, 20.0], true)] {
+    for (at, builds) in [
+        ([45.7, 31.7], false),
+        ([45.0, 31.0], false),
+        ([38.0, 20.0], true),
+    ] {
         let hole = round([at[0], at[1], -1.0], 2.0, 30.0, 0.0);
         let b = op(&b, &hole, BooleanOp::Subtract);
         for proofs in MODES {
@@ -590,19 +596,24 @@ fn a_pin_that_leans_by_a_hair_is_read_as_the_upright_one() {
 /// Issue 2765: a bar of radius 5 and length 24 lies across the edge y = 0, z = 20 of a 40 x 40 x 20 block, its
 /// middle 2 above the edge, `tilt` down and `lean` to the side.
 fn barred(tilt: f64, lean: f64) -> Brep {
+    barred_at(40.0, 20.0, tilt, lean)
+}
+
+/// [`barred`] with a block `long` in x and the bar's middle at `x`.
+fn barred_at(long: f64, x: f64, tilt: f64, lean: f64) -> Brep {
     let d = Vec3::new(
         fmath::sin(lean),
         -fmath::cos(lean) * fmath::cos(tilt),
         -fmath::cos(lean) * fmath::sin(tilt),
     );
-    let from = Point3::new(20.0, 0.0, 22.0) - d * 12.0;
-    let x = Vec3::new(d.y, -d.x, 0.0);
-    let at = Frame::new(from, d, x).unwrap();
+    let from = Point3::new(x, 0.0, 22.0) - d * 12.0;
+    let seam = Vec3::new(d.y, -d.x, 0.0);
+    let at = Frame::new(from, d, seam).unwrap();
     let (r, h) = (Length::from_mm(5.0), Length::from_mm(24.0));
     let bar = with_cx(Proofs::Sample, |cx| {
         scx_make::cylinder(&at, r, h, cx).unwrap().body
     });
-    op(&boxed([0.0; 3], [40.0, 40.0, 20.0]), &bar, BooleanOp::Union)
+    op(&boxed([0.0; 3], [long, 40.0, 20.0]), &bar, BooleanOp::Union)
 }
 
 /// Wall 2. With the top open the bar's hollow runs into the block's, and the volume is an integral over the
@@ -666,6 +677,89 @@ fn a_level_bar_across_an_edge_opens_into_the_block() {
                 let want = body - block - PI * 9.0 * 20.0 - way(5.0, 2.0, 2.0) * deep;
                 let got = vol(&made);
                 assert!((got - want).abs() < 1e-7 * want, "{what}: {got}, {want}");
+            }
+        }
+    }
+}
+
+/// On a long block the corner of the front may lie far from the bar, so a front a hair off square to the bar is at
+/// another height there than at the bar. The way ends at the moved front by the bar: its corners lie in y = 2,
+/// and the volume is the one worked out by hand to 1e-5, where a way too long by 6e-5 is off by 5e-4. Between 2e-6
+/// and 3e-6 radians the way's end changes from square to slanted.
+#[test]
+fn a_bar_a_hair_off_square_on_a_long_block_keeps_its_wall() {
+    let body = PI * 25.0 * 24.0 - segment(5.0, 3.0) * 12.0;
+    for (long, x) in [(400.0, 200.0), (2000.0, 1000.0), (2000.0, 1960.0)] {
+        for lean in [0.0, 1e-8, 3e-7, 2e-6, 2.4e-6, 3e-6, 1e-5] {
+            for lean in [lean, -lean] {
+                let b = barred_at(long, x, 0.0, lean);
+                let short = 10.0 - 2.0 / fmath::cos(lean);
+                for (open, wide, deep) in [(Vec::new(), 36.0, short), (on(&b, 1, 0.0), 38.0, 10.0)]
+                {
+                    for proofs in MODES {
+                        let what = format!("{long}, {x}, {lean}, {open:?}, {proofs:?}");
+                        let made = with_cx(proofs, |cx| {
+                            shell(&b, &open, Length::from_mm(-2.0), Join::Extend, cx)
+                        })
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                        .body;
+                        sound(&made, proofs, &what);
+                        let want = body + long * 800.0
+                            - (long - 4.0) * wide * 16.0
+                            - PI * 9.0 * 20.0
+                            - way(5.0, 2.0, 2.0) * deep;
+                        let got = vol(&made);
+                        assert!((got - want).abs() < 1e-5, "{what}: {got}, {want}");
+                        // the way's corners on the moved front, which lie off it by the lean over its width at most
+                        let front = if open.is_empty() { 2.0 } else { 0.0 };
+                        let ends: Vec<f64> = (made.vertices().map(Vertex::point))
+                            .filter(|p| (p.x - x).abs() < 7.0 && p.z > 15.0 && p.z < 24.0)
+                            .map(|p| p.y - front)
+                            .filter(|y| y.abs() < 0.01)
+                            .collect();
+                        assert!(ends.len() >= 4, "{what}: {ends:?}");
+                        let off = ends.iter().fold(0.0, |m: f64, y| m.max(y.abs()));
+                        assert!(off <= 7.0 * lean.abs() + 1e-9, "{what}: {ends:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A post cut from a rod 2000 longer, so that its axis starts far below it, over the corner of a block turned by a
+/// hair about y: the wall it stands over is beside the post where it is, not where it would be at the rod's start.
+/// So the shell is that of a post made where it stands.
+#[test]
+fn a_post_cut_from_a_long_rod_shells_as_one_made_in_place() {
+    for turn in [0.0, 3e-7, -3e-7, 6e-7, -6e-7] {
+        let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+        let at = Frame::new(Point3::ORIGIN, Vec3::new(s, 0.0, c), Vec3::new(c, 0.0, -s)).unwrap();
+        let size = [50.0, 36.0, 18.0].map(Length::from_mm);
+        let block = with_cx(Proofs::Sample, |cx| {
+            scx_make::block(&at, size, cx).unwrap().body
+        });
+        let rod = round([51.2, 37.2, -1992.0], 4.0, 2014.0, 0.3);
+        let below = boxed([40.0, 30.0, -2000.0], [60.0, 50.0, 8.0]);
+        let cut = op(&rod, &below, BooleanOp::Subtract);
+        let posts = [round([51.2, 37.2, 8.0], 4.0, 14.0, 0.3), cut];
+        for proofs in MODES {
+            let [near, far] = posts.each_ref().map(|post| {
+                let b = op(&block, post, BooleanOp::Union);
+                let made = shelled(&b, 1.5, proofs).unwrap_or_else(|e| panic!("{turn}: {e:?}"));
+                sound(&made, proofs, "a post on a turned block");
+                made
+            });
+            let (got, want) = (vol(&far), vol(&near));
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{turn}, {proofs:?}: {got}, {want}"
+            );
+            assert_eq!(far.vertices().len(), near.vertices().len(), "{turn}");
+            for v in far.vertices() {
+                let off = (near.vertices().map(|u| (u.point() - v.point()).length()))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(off < 1e-7, "{turn}, {proofs:?}: {off} at {:?}", v.point());
             }
         }
     }
