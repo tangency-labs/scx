@@ -61,7 +61,7 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{self, End, FitError};
-use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve, NurbsError};
+use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve, NurbsError};
 use scx_nurbs_surface::NurbsSurface;
 use scx_nurbs_surface::{Net, NurbsSurfaceError};
 use scx_surface::SurfaceError;
@@ -188,6 +188,26 @@ pub enum BlendRefusal {
         /// The section.
         section: usize,
     },
+    /// Places along `v`, held stations or slopes that do not describe the sections' stations
+    /// ([`HeldStations`]).
+    Held,
+    /// A section of a closed blend between held stations that does not leave its seam as it comes
+    /// back to it: its two slopes there differ, or at the first or last section what its order
+    /// holds (the direction it leaves in, its bend, the change of that).
+    Seam {
+        /// The section.
+        section: usize,
+    },
+    /// A blend between held stations whose numbers cannot hold what is asked at a section, or
+    /// beside it: a slope along `v` at a held station, or what an end's order holds, is so small
+    /// beside the coordinates that it is rounded away or turned, as with stations 1e-13 apart
+    /// 10,000 from the origin. Also a ring whose slope along `v` comes so near to nothing somewhere
+    /// along its seam that its two sides can't be shown to run on there, as where a section turned
+    /// by half a turn faces the one before.
+    Rounded {
+        /// The section.
+        section: usize,
+    },
 }
 
 /// Why no blend was made.
@@ -235,6 +255,9 @@ impl BlendError {
             Self::Refused(BlendRefusal::Meet { .. }) => "blend_meet",
             Self::Refused(BlendRefusal::Derivative { .. }) => "blend_derivative",
             Self::Refused(BlendRefusal::NotClosed { .. }) => "blend_not_closed",
+            Self::Refused(BlendRefusal::Held) => "blend_held",
+            Self::Refused(BlendRefusal::Seam { .. }) => "blend_seam",
+            Self::Refused(BlendRefusal::Rounded { .. }) => "blend_rounded",
             Self::Station(_) => "blend_station_fit",
             Self::Curves(_) => "blend_curves",
             Self::Net(_) => "blend_net",
@@ -283,6 +306,17 @@ impl fmt::Display for BlendError {
                     f,
                     "section {section} of a closed blend does not end where it starts"
                 ),
+                BlendRefusal::Held => {
+                    f.write_str("the held stations do not describe the sections' stations")
+                }
+                BlendRefusal::Seam { section } => write!(
+                    f,
+                    "section {section} of a closed blend leaves its seam another way than it comes back to it"
+                ),
+                BlendRefusal::Rounded { section } => write!(
+                    f,
+                    "what section {section} of a blend holds is lost in the rounding of its coordinates"
+                ),
             },
             Self::Station(_) => f.write_str("a section's stations could not be fitted"),
             Self::Curves(_) => f.write_str("the sections are not compatible curves"),
@@ -307,7 +341,7 @@ impl std::error::Error for BlendError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blended {
     /// The surface: section `i` of `n` is `S(i / (n - 1), .)`, the stations along `v` at
-    /// `s / (stations - 1)`.
+    /// `s / (stations - 1)`, or where [`HeldStations::at`] puts them.
     pub surface: NurbsSurface<3>,
     /// A bound of `|S(u_i, v) - C_i(v)|` over every section curve `C_i` and every `v`: zero,
     /// as the surface's row at each section is that section's curve (knots repeated there).
@@ -496,29 +530,150 @@ fn end_data(
     Ok(EndData { d })
 }
 
-/// How the stations run along `v`: from one end of a section to the other, or round a ring
-/// whose last station is its first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Along {
-    Open,
-    Closed,
+/// The stations of a blend whose sections' curvature jumps at some of them
+/// ([`section_blend_held`]).
+#[derive(Debug, Clone, Copy)]
+pub struct HeldStations<'a> {
+    /// Each station's place along `v`, rising from 0 to 1: evenly, to rounding, from each held
+    /// station to the next.
+    pub at: &'a [f64],
+    /// The stations, by number, where the curvature may jump: rising, the first and the last
+    /// station among them.
+    pub held: &'a [usize],
+    /// Each section's derivative along `v` at each held station: round a ring the last is the
+    /// first again, to rounding.
+    pub slopes: &'a [Vec<Vec3>],
+    /// Whether the sections are rings: the last station is the first again.
+    pub ring: bool,
 }
 
-impl Along {
+/// How far a station may lie from its even place, in parts of the spacing: a slope read there is
+/// off by about that part of itself. Beside it stands the rounding of a place in `0 ..= 1`.
+const UNEVEN: f64 = 1e-9;
+
+/// How far two vectors worked out in two ways may differ and be one, in parts of the larger: the
+/// rounding of a few operations.
+const ROUNDED: f64 = 16.0 * f64::EPSILON;
+
+/// How far a derivative of the blend as stored may lie from the one asked for, in parts of it:
+/// past that it was rounded away or turned. A control point's rounding 10,000 from the origin is
+/// some 2e-12, so a tangent handle of 1e-6 is kept and one of 1e-8 is not.
+const KEPT: f64 = 1e-5;
+
+/// What a bend or a change of bend that an end holds is measured by beside its own size, in parts
+/// of the tangent handle: with [`KEPT`] a slip of 1e-7 of the handle. A straight spline wall asks
+/// for a bend of some 1e-31 of it, which is none. Within that slip a bend can be lost whole, one of
+/// up to 1e-7 over the handle's length: 3e-3 per mm where the handle is 3e-5 long, 3e-7 at 0.3.
+/// Ends 0.05 apart and 10,000 from the origin slip by up to 3e-8 at G3.
+const BENT: f64 = 1e-2;
+
+impl HeldStations<'_> {
+    /// Whether this describes `sections` of `count` stations each ([`BlendRefusal::Held`]).
+    fn describes(&self, sections: usize, count: usize) -> bool {
+        let rising = self.at.len() == count
+            && self.at.windows(2).all(|w| matches!(w, [a, b] if a < b))
+            && self.at.first() == Some(&0.0)
+            && self.at.last() == Some(&1.0);
+        let held = self.held.windows(2).all(|w| matches!(w, [a, b] if a < b))
+            && self.held.first() == Some(&0)
+            && self.held.last().copied() == count.checked_sub(1);
+        let slopes = self.slopes.len() == sections
+            && (self.slopes.iter())
+                .all(|s| s.len() == self.held.len() && s.iter().all(|&d| finite(arr(d))));
+        // a ring of one other station goes there and back
+        rising && held && slopes && (count > 2 || !self.ring) && self.even()
+    }
+
+    /// Whether the stations between each held one and the next are even, as the slopes of what an
+    /// end holds are read ([`ONE_SIDED`]).
+    fn even(&self) -> bool {
+        self.held.windows(2).all(|w| {
+            let &[a, b] = w else { return false };
+            let Some(at @ [t0, .., t1]) = self.at.get(a..=b) else {
+                return false;
+            };
+            #[allow(clippy::cast_precision_loss)] // counts of stations
+            let each = (t1 - t0) / (b - a) as f64;
+            at.iter().enumerate().all(|(k, t)| {
+                #[allow(clippy::cast_precision_loss)]
+                let off = t - (t0 + each * k as f64);
+                off.abs() <= UNEVEN * each + 4.0 * f64::EPSILON
+            })
+        })
+    }
+}
+
+/// Whether `a` and `b` are one vector to rounding, by their components: no square to overflow.
+fn alike(a: Arr, b: Arr) -> bool {
+    let most = (a.iter().chain(&b)).fold(0.0_f64, |m, x| m.max(x.abs()));
+    a.iter()
+        .zip(b)
+        .all(|(x, y)| (x - y).abs() <= ROUNDED * most)
+}
+
+/// Whether what an end of `order` holds at its first station it holds at its last.
+fn holds_alike(frames: &[SectionFrame], order: EndOrder) -> bool {
+    let (Some(a), Some(b)) = (frames.first(), frames.last()) else {
+        return false;
+    };
+    let unit = |v: Vec3| scale(arr(v), 1.0 / length(arr(v)));
+    let c = order.conditions();
+    (c < 2 || alike(unit(a.leave), unit(b.leave)))
+        && (c < 3 || alike(arr(a.bend), arr(b.bend)))
+        && (c < 4 || alike(arr(a.bend_change), arr(b.bend_change)))
+}
+
+/// Gives a ring's last station the first one's value, which it has to rounding.
+fn shut(column: &mut [Arr]) {
+    if let [first, .., last] = column {
+        *last = *first;
+    }
+}
+
+/// How the stations run along `v`: from one end of a section to the other, round a ring
+/// whose last station is its first, or in stretches between held stations.
+#[derive(Debug, Clone, Copy)]
+enum Along<'a> {
+    Open,
+    Closed,
+    Held(HeldStations<'a>),
+}
+
+impl Along<'_> {
     /// The curve through `data` at `t` along `v`, of `degree`: the averaged-knot fit of an
     /// open run, or round a ring the periodic cubic through every station but the last (which
     /// is the first again), its derivatives equal at its two ends (the pin's
     /// `bridge_round`, `CurveN::interpolate_closed`, #3458). The knots depend on `t` only, so
     /// every column of one blend shares them.
-    fn fit(self, data: &[Arr], t: &[f64], degree: usize) -> Result<fit::Spline<3>, FitError> {
-        match self {
+    ///
+    /// Between held stations each stretch is the cubic spline through its stations with the
+    /// slopes `slopes` at its two ends (those the data have there, [`held_slopes`], where none
+    /// are given).
+    fn fit(
+        self,
+        data: &[Arr],
+        t: &[f64],
+        degree: usize,
+        slopes: Option<&[Arr]>,
+    ) -> Result<(KnotVector, Vec<Arr>), BlendError> {
+        let whole = match self {
             Self::Open => fit::interpolate(data, t, degree, &End::Point, &End::Point),
             Self::Closed => fit::interpolate_periodic(
                 data.get(..data.len().saturating_sub(1)).unwrap_or_default(),
                 t,
                 degree,
             ),
+            Self::Held(h) => {
+                return if let Some(slopes) = slopes {
+                    held_fit(data, t, degree, h.held, slopes)
+                } else {
+                    let slopes = held_slopes(data, t, h.held, h.ring)?;
+                    held_fit(data, t, degree, h.held, &slopes)
+                };
+            }
         }
+        .map_err(BlendError::Station)?;
+        Ok((whole.knot_vector().clone(), whole.points().to_vec()))
     }
 
     /// The control column of the curve through `data` at `t` on `knots` (the derivative
@@ -528,19 +683,116 @@ impl Along {
             Self::Open => fit::interpolate_on(knots, data, t, &End::Point, &End::Point)
                 .map(|s| s.points().to_vec())
                 .map_err(BlendError::Station),
-            Self::Closed => {
-                let s = self
-                    .fit(data, t, knots.degree())
-                    .map_err(BlendError::Station)?;
-                if s.knot_vector() != knots {
+            Self::Closed | Self::Held(_) => {
+                let (own, points) = self.fit(data, t, knots.degree(), None)?;
+                if own != *knots {
                     return Err(BlendError::Defect {
-                        why: "a ring's column fitted on other knots",
+                        why: "a column fitted on other knots",
                     });
                 }
-                Ok(s.points().to_vec())
+                Ok(points)
             }
         }
     }
+}
+
+/// The weights that give the slope at the first of 2 to 5 even stations, times the spacing:
+/// the one of the polynomial through them.
+const ONE_SIDED: [&[f64]; 4] = [
+    &[-1.0, 1.0],
+    &[-1.5, 2.0, -0.5],
+    &[-11.0 / 6.0, 3.0, -1.5, 1.0 / 3.0],
+    &[-25.0 / 12.0, 4.0, -3.0, 4.0 / 3.0, -0.25],
+];
+
+/// The slopes of `data` at the held stations: at each the mean of the two slopes the stretches
+/// beside it have there, each read from up to five of its own (even) stations; one alone at the
+/// end of an open run.
+fn held_slopes(
+    data: &[Arr],
+    t: &[f64],
+    held: &[usize],
+    ring: bool,
+) -> Result<Vec<Arr>, BlendError> {
+    let short = BlendError::Defect {
+        why: "a held stretch without its stations",
+    };
+    // each stretch's slopes at its two ends
+    let mut ends: Vec<[Arr; 2]> = Vec::with_capacity(held.len());
+    for w in held.windows(2) {
+        let &[a, b] = w else { return Err(short) };
+        let (Some(d), Some(&t0), Some(&t1)) = (data.get(a..=b), t.get(a), t.get(b)) else {
+            return Err(short);
+        };
+        let spans = b - a;
+        let weights = *ONE_SIDED.get(spans.min(4).wrapping_sub(1)).ok_or(short)?;
+        #[allow(clippy::cast_precision_loss)] // a count of stations
+        let each = spans as f64 / (t1 - t0);
+        let sum = |points: &mut dyn Iterator<Item = &Arr>| {
+            (points.zip(weights)).fold([0.0; 3], |s, (&q, &w)| add(s, scale(q, w)))
+        };
+        ends.push([
+            scale(sum(&mut d.iter()), each),
+            scale(sum(&mut d.iter().rev()), -each),
+        ]);
+    }
+    let (Some(first), Some(last)) = (ends.first(), ends.last()) else {
+        return Err(short);
+    };
+    let mean = |x: Arr, y: Arr| scale(add(x, y), 0.5);
+    let turn = mean(last[1], first[0]);
+    let mut out = vec![if ring { turn } else { first[0] }];
+    for w in ends.windows(2) {
+        let [x, y] = w else { return Err(short) };
+        out.push(mean(x[1], y[0]));
+    }
+    out.push(if ring { turn } else { last[1] });
+    Ok(out)
+}
+
+/// The curve through `data` at `t` in stretches between the `held` stations, each the cubic
+/// spline with `slopes` at its ends, on one knot vector with a double knot at every held station
+/// inside: the two sides have one tangent there and each its own curvature.
+fn held_fit(
+    data: &[Arr],
+    t: &[f64],
+    degree: usize,
+    held: &[usize],
+    slopes: &[Arr],
+) -> Result<(KnotVector, Vec<Arr>), BlendError> {
+    let short = BlendError::Defect {
+        why: "a held stretch without its stations",
+    };
+    let mut knots: Vec<f64> = Vec::with_capacity(t.len() + held.len() + 2 * degree);
+    let mut points: Vec<Arr> = Vec::with_capacity(t.len() + held.len() + degree);
+    for (w, d) in held.windows(2).zip(slopes.windows(2)) {
+        let (&[a, b], &[d0, d1]) = (w, d) else {
+            return Err(short);
+        };
+        let (Some(q), Some(at)) = (data.get(a..=b), t.get(a..=b)) else {
+            return Err(short);
+        };
+        let (start, end) = (End::Tangent { d1: d0 }, End::Tangent { d1 });
+        let s = fit::interpolate(q, at, degree, &start, &end).map_err(BlendError::Station)?;
+        // the clamped knots and the end point of the stretch before go: the point lies between
+        // its neighbours as the two knot spans do, since the slopes agree, so a double knot
+        // holds the same curve
+        if points.pop().is_some() {
+            knots.truncate(knots.len() - 2);
+            knots.extend(s.knot_vector().knots().iter().skip(degree + 1));
+            points.extend(s.points().iter().skip(1));
+        } else {
+            knots.extend(s.knot_vector().knots());
+            points.extend(s.points());
+        }
+    }
+    // the curve starts and ends at its first and last station: as given, not as the solve has them
+    // to rounding, so a ring is shut
+    if let ([start, .., end], [first, .., last]) = (points.as_mut_slice(), data) {
+        (*start, *end) = (*first, *last);
+    }
+    let knots = KnotVector::new(degree, knots).map_err(|e| BlendError::Station(e.into()))?;
+    Ok((knots, points))
 }
 
 /// The blend through `sections` (each a list of stations), holding `orders` at the first and
@@ -580,11 +832,54 @@ pub fn section_blend_closed(
     blend_along(sections, orders, crown, Along::Closed)
 }
 
+/// [`section_blend`] through sections whose curvature jumps at some stations, as where a line
+/// runs smoothly into an arc: a cubic without a knot of its own there smooths the jump over and
+/// strays from the section by about the square of its spacing, however it is refined (a slot of
+/// radius 3 by 7.5e-5 at 401 stations). Here every section is held to its slope at those
+/// stations and has a double knot there, so each stretch between them is fitted by itself: the
+/// surface's first derivatives run on across them and its second may jump, and it strays as the
+/// fourth power of the spacing. What an end holds is fitted on the same knots, its slopes there
+/// those of the stations beside them.
+///
+/// Within a stretch the stations are even. Round a ring the seam is one of the held stations, and
+/// each section leaves it as it comes back: with one slope and, at an end, one direction, bend
+/// and change of bend as far as its order holds them. Values that differ by rounding are taken
+/// as the first station's. The blend as stored has, to 1e-5 of each, the slopes asked for at the
+/// held stations and at every station the direction its ends hold. A bend or a change of bend an
+/// end holds it has to 1e-5 of itself and 1e-7 of the tangent handle together, the handle being the
+/// stored first derivative across an end times the run's step: a bend of less than 1e-7 over the
+/// handle's length can be lost. Round a ring the slopes on the two sides of the seam are one to
+/// 1e-5 all along it. Control points are rounded as their coordinates are, so all this is read from
+/// them and not taken from the fit.
+///
+/// # Errors
+///
+/// As [`section_blend`], with [`BlendRefusal::NotClosed`] as [`section_blend_closed`],
+/// [`BlendRefusal::Held`] for `along` that does not describe the stations (also where they are
+/// not even within a stretch, and for a ring of fewer than three), [`BlendRefusal::Seam`] for a
+/// ring that does not run on across its seam, and [`BlendRefusal::Rounded`] where the stored blend
+/// does not have what is asked.
+pub fn section_blend_held(
+    sections: &[Vec<SectionFrame>],
+    orders: [EndOrder; 2],
+    crown: [f64; 2],
+    along: HeldStations<'_>,
+) -> Result<Blended, BlendError> {
+    // what is wrong with the sections themselves is told by its own name
+    if let [first, _, ..] = sections
+        && first.len() >= MIN_STATIONS
+        && !along.describes(sections.len(), first.len())
+    {
+        return Err(BlendError::Refused(BlendRefusal::Held));
+    }
+    blend_along(sections, orders, crown, Along::Held(along))
+}
+
 fn blend_along(
     sections: &[Vec<SectionFrame>],
     orders: [EndOrder; 2],
     crown: [f64; 2],
-    along: Along,
+    along: Along<'_>,
 ) -> Result<Blended, BlendError> {
     let run = sections.len();
     let Some(first) = sections.first().filter(|_| run >= 2) else {
@@ -623,11 +918,23 @@ fn blend_along(
             }
         }
     }
-    if along == Along::Closed {
+    if matches!(
+        along,
+        Along::Closed | Along::Held(HeldStations { ring: true, .. })
+    ) {
         for (section, s) in sections.iter().enumerate() {
             if s.first().map(|f| f.p) != s.last().map(|f| f.p) {
                 return Err(BlendError::Refused(BlendRefusal::NotClosed { section }));
             }
+        }
+    }
+    let held_ring = match along {
+        Along::Held(h) if h.ring => Some(h),
+        _ => None,
+    };
+    for (section, s) in held_ring.iter().flat_map(|h| h.slopes).enumerate() {
+        if !matches!(s.as_slice(), [a, .., b] if alike(arr(*a), arr(*b))) {
+            return Err(BlendError::Refused(BlendRefusal::Seam { section }));
         }
     }
     for (section, w) in sections.windows(2).enumerate() {
@@ -643,9 +950,12 @@ fn blend_along(
     #[allow(clippy::cast_precision_loss)] // counts of sections and stations
     let (step, stations_t, section_t) = {
         let step = 1.0 / (run - 1) as f64;
-        let st: Vec<f64> = (0..samples)
-            .map(|s| s as f64 / (samples - 1) as f64)
-            .collect();
+        let st: Vec<f64> = match along {
+            Along::Held(h) => h.at.to_vec(),
+            Along::Open | Along::Closed => (0..samples)
+                .map(|s| s as f64 / (samples - 1) as f64)
+                .collect(),
+        };
         let su: Vec<f64> = (0..run).map(|i| i as f64 / (run - 1) as f64).collect();
         (step, st, su)
     };
@@ -653,19 +963,25 @@ fn blend_along(
     // round a ring the pin's closed cubic (odd, as the periodic fit needs)
     let degree_v = match along {
         Along::Open => 3.min(samples - 1),
-        Along::Closed => 3,
+        Along::Closed | Along::Held(_) => 3,
     };
     let mut curves: Vec<NurbsCurve<3>> = Vec::with_capacity(run);
     let mut knots = None;
-    for s in sections {
+    for (i, s) in sections.iter().enumerate() {
         let pts: Vec<Arr> = s.iter().map(|f| parr(f.p)).collect();
-        let spline = along
-            .fit(&pts, &stations_t, degree_v)
-            .map_err(BlendError::Station)?;
-        if knots.is_none() {
-            knots = Some(spline.knot_vector().clone());
+        let mut slopes: Option<Vec<Arr>> = match along {
+            Along::Held(h) => h
+                .slopes
+                .get(i)
+                .map(|d| d.iter().copied().map(arr).collect()),
+            Along::Open | Along::Closed => None,
+        };
+        if held_ring.is_some() {
+            slopes.as_deref_mut().map(shut);
         }
-        curves.push(spline.into_curve().map_err(BlendError::Curves)?);
+        let (own, points) = along.fit(&pts, &stations_t, degree_v, slopes.as_deref())?;
+        curves.push(NurbsCurve::new(own.clone(), points, None).map_err(BlendError::Curves)?);
+        knots.get_or_insert(own);
     }
     let knots = knots.ok_or(BlendError::Defect {
         why: "no section was fitted",
@@ -679,8 +995,17 @@ fn blend_along(
             why: "a section is missing",
         });
     };
-    let start_data = end_data(first, second, orders[0], crown[0], step, false, 0)?;
-    let end_data = end_data(last, before, orders[1], crown[1], step, true, 1)?;
+    let mut start_data = end_data(first, second, orders[0], crown[0], step, false, 0)?;
+    let mut end_data = end_data(last, before, orders[1], crown[1], step, true, 1)?;
+    if held_ring.is_some() {
+        let ends = [(0, first, &mut start_data), (run - 1, last, &mut end_data)];
+        for ((section, frames, data), order) in ends.into_iter().zip(orders) {
+            if !holds_alike(frames, order) {
+                return Err(BlendError::Refused(BlendRefusal::Seam { section }));
+            }
+            data.d.iter_mut().for_each(|d| shut(d));
+        }
+    }
     // The conditions each section holds: the ends what their orders ask; an interior section
     // position, tangent and curvature, and the change of curvature where a fourth section is
     // there to take the third difference over (the pin's `third_difference_available`).
@@ -749,6 +1074,10 @@ fn blend_along(
             net.extend(row);
         }
     }
+    if let Along::Held(h) = along {
+        let data = [&start_data, &end_data];
+        held_is_stored(h, &conditions, data, &knots, step, degree, &net)?;
+    }
     let count_u = net.len() / width;
     let net = Net::new(count_u, width, net).map_err(BlendError::Net)?;
     let u =
@@ -775,10 +1104,243 @@ struct Shape {
     conditions: usize,
 }
 
+/// Whether the blend with the rows `net` has what is asked of it, read from its control points:
+/// [`BlendRefusal::Rounded`] where a slope along `v` at a held station, in any row, or a derivative
+/// that an end holds at any station, lies past [`KEPT`] from the one asked for, a bend or a change
+/// of bend past that and [`BENT`]; and round a ring where the slopes on the two sides of the seam
+/// can't be shown to be one ([`runs_on`]).
+fn held_is_stored(
+    along: HeldStations<'_>,
+    conditions: &[usize],
+    ends: [&EndData; 2],
+    knots: &KnotVector,
+    step: f64,
+    degree: usize,
+    net: &[Arr],
+) -> Result<(), BlendError> {
+    let short = BlendError::Defect {
+        why: "a held blend without its rows",
+    };
+    let rounded = |section| BlendError::Refused(BlendRefusal::Rounded { section });
+    let rows: Vec<&[Arr]> = net.chunks_exact(knots.point_count()).collect();
+    let last = conditions.len() - 1;
+    // a row's slope at a held station is a combination of the sections' and of those of what they
+    // hold, the one the row itself is
+    let asked: Vec<Vec<Arr>> = (along.slopes.iter())
+        .map(|s| s.iter().copied().map(arr).collect())
+        .collect();
+    let columns: Vec<&[Arr]> = asked.iter().map(Vec::as_slice).collect();
+    let mut shapes: Vec<Shape> = Vec::with_capacity(asked.len());
+    for (i, (&c, p)) in conditions.iter().zip(&asked).enumerate() {
+        let d = if i == 0 || i == last {
+            let data = if i == 0 { ends[0] } else { ends[1] };
+            let mut out: [Vec<Arr>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            for (slot, d) in out.iter_mut().zip(&data.d).take(c - 1) {
+                *slot = held_slopes(d, along.at, along.held, along.ring)?;
+            }
+            out
+        } else {
+            interior_columns(&columns, i, step, c)?
+        };
+        shapes.push(Shape {
+            p: p.clone(),
+            d,
+            conditions: c,
+        });
+    }
+    for (j, w) in shapes.windows(2).enumerate() {
+        let [left, right] = w else { return Err(short) };
+        let want = span(left, right, step, degree, along.held.len())?;
+        // the span's slopes at the first held station and the last
+        let mut sides: [Vec<Arr>; 2] = [Vec::new(), Vec::new()];
+        for (m, &station) in along.held.iter().enumerate() {
+            let at = |row: &Vec<Arr>| row.get(m).copied().ok_or(short);
+            let most = (want.iter()).try_fold(0.0_f64, |s, row| Ok(s.max(norm(at(row)?))))?;
+            for (k, row) in want.iter().enumerate() {
+                let want = at(row)?;
+                // the rows between may meet in a point, where theirs is none
+                let own = norm(want);
+                let scale = if (k == 0 || k == degree) && own > 0.0 {
+                    own
+                } else {
+                    most
+                };
+                let got = (rows.get(j * degree + k))
+                    .and_then(|row| slope_at_held(row, knots.knots(), station + m))
+                    .ok_or(short)?;
+                if !kept(got, want, scale) {
+                    return Err(rounded(if 2 * k <= degree { j } else { j + 1 }));
+                }
+                if m == 0 {
+                    sides[0].push(got);
+                } else if m + 1 == along.held.len() {
+                    sides[1].push(got);
+                }
+            }
+        }
+        // a held station inside has one slope, its double knot's; a seam has two
+        if along.ring {
+            let [out, back] = sides;
+            runs_on(out, back).map_err(|u| rounded(if u < 0.5 { j } else { j + 1 }))?;
+        }
+    }
+    for (section, data) in [(0, ends[0]), (last, ends[1])] {
+        let held = conditions.get(section).ok_or(short)? - 1;
+        // the end's own row and those after it, into the blend
+        let near: Vec<&[Arr]> = if section == 0 {
+            rows.iter().take(held + 1).copied().collect()
+        } else {
+            rows.iter().rev().take(held + 1).copied().collect()
+        };
+        let sign = if section == 0 { 1.0 } else { -1.0 };
+        // the differences of the rows, each of those before it
+        let mut differences: Vec<Vec<Arr>> = near.iter().map(|r| r.to_vec()).collect();
+        // what the k-th derivative is times so that it is a length, and what the k-th difference is
+        let (mut each, mut size) = (1.0, 1.0);
+        for (k, asked) in data.d.iter().take(held).enumerate() {
+            differences = (differences.windows(2))
+                .filter_map(|w| match w {
+                    [a, b] => Some(a.iter().zip(b).map(|(&a, &b)| sub(b, a)).collect()),
+                    _ => None,
+                })
+                .collect();
+            each *= sign * step;
+            #[allow(clippy::cast_precision_loss)] // a degree of at most 7
+            {
+                size *= (degree - k) as f64;
+            }
+            let column = differences.first().ok_or(short)?;
+            let column =
+                NurbsCurve::new(knots.clone(), column.clone(), None).map_err(BlendError::Curves)?;
+            for ((&t, &want), &first) in along.at.iter().zip(asked).zip(&data.d[0]) {
+                let got = column
+                    .point(t, Approach::Below)
+                    .map_err(BlendError::Curves)?;
+                let want = scale(want, each);
+                let own = norm(want);
+                let room = if k == 0 {
+                    own
+                } else {
+                    own + BENT * (norm(first) * step)
+                };
+                if !kept(scale(got, size), want, room) {
+                    return Err(rounded(section));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `got` is `want` to [`KEPT`] of `size`; not where one of them, or what they are apart, is
+/// no finite number.
+fn kept(got: Arr, want: Arr, size: f64) -> bool {
+    let apart = sub(got, want);
+    size.is_finite() && finite(got) && finite(want) && finite(apart) && norm(apart) <= KEPT * size
+}
+
+/// The length of a finite `a`, its squares neither past the numbers nor lost below them.
+fn norm(a: Arr) -> f64 {
+    let most = a.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if most > 0.0 {
+        most * length(a.map(|x| x / most))
+    } else {
+        0.0
+    }
+}
+
+/// The most pieces of a span [`runs_on`] looks at, and the shortest, in parts of the span.
+const PIECES: u32 = 256;
+const SHORTEST: f64 = 1.0 / 1_073_741_824.0;
+
+/// Whether the curves with the Bezier points `out` and `back`, the slopes of a span on the two sides
+/// of a seam, are one to [`KEPT`] of the slope itself everywhere between the span's ends: else the
+/// place, from 0 to 1, where that could not be shown. Each row's two slopes may agree and the
+/// blend's not, where the rows' slopes cancel between them.
+///
+/// Over a piece the curves are apart by no more than their points are, and the slope is no less
+/// than the least its points reach along one direction; a piece where that does not settle it is
+/// halved.
+fn runs_on(out: Vec<Arr>, back: Vec<Arr>) -> Result<(), f64> {
+    if !out.iter().chain(&back).all(|&a| finite(a)) {
+        return Err(0.5);
+    }
+    let most = (out.iter().chain(&back)).fold(0.0_f64, |m, &a| m.max(norm(a)));
+    if most <= 0.0 {
+        return Err(0.5);
+    }
+    // the rounding of the slopes and of 30 halvings of a curve of degree 7 at most
+    let noise = 256.0 * f64::EPSILON * most;
+    let mut open = vec![(0.0, 1.0, out, back)];
+    let mut looked = 0;
+    while let Some((from, width, out, back)) = open.pop() {
+        looked += 1;
+        let apart = (out.iter().zip(&back)).fold(0.0_f64, |m, (&a, &b)| m.max(norm(sub(a, b))));
+        let (Some(&first), Some(&last)) = (out.first(), out.last()) else {
+            return Err(from);
+        };
+        // a part of each point, so that no sum is past the numbers
+        let part = 1.0 / most;
+        let along = out.iter().fold([0.0; 3], |s, &a| add(s, scale(a, part)));
+        let size = norm(along);
+        let least = if size > 0.0 {
+            let along = scale(along, 1.0 / size);
+            (out.iter()).fold(f64::INFINITY, |m, &a| m.min(dot(scale(a, part), along)))
+        } else {
+            f64::NEG_INFINITY
+        };
+        if apart + noise <= KEPT * (least * most - noise) {
+            continue;
+        }
+        for (at, a, b) in [
+            (from, Some(&first), back.first()),
+            (from + width, Some(&last), back.last()),
+        ] {
+            if let (Some(&a), Some(&b)) = (a, b)
+                && norm(sub(a, b)) > KEPT * norm(a) + 2.0 * noise
+            {
+                return Err(at);
+            }
+        }
+        if looked >= PIECES || width <= SHORTEST {
+            return Err(from + 0.5 * width);
+        }
+        let ((a0, a1), (b0, b1)) = (halves(out), halves(back));
+        let half = 0.5 * width;
+        open.push((from, half, a0, b0));
+        open.push((from + half, half, a1, b1));
+    }
+    Ok(())
+}
+
+/// The Bezier points of the two halves of the curve with the points `row`.
+fn halves(mut row: Vec<Arr>) -> (Vec<Arr>, Vec<Arr>) {
+    let (mut first, mut second) = (Vec::with_capacity(row.len()), Vec::with_capacity(row.len()));
+    while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
+        first.push(a);
+        second.push(b);
+        row = (row.windows(2))
+            .filter_map(|w| match w {
+                [a, b] => Some(add(scale(*a, 0.5), scale(*b, 0.5))),
+                _ => None,
+            })
+            .collect();
+    }
+    second.reverse();
+    (first, second)
+}
+
+/// The slope of the curve of degree 3 with control points `row` at a held station: the `i`-th
+/// control point of its derivative, which a double knot, or an end's, puts on that curve.
+fn slope_at_held(row: &[Arr], knots: &[f64], i: usize) -> Option<Arr> {
+    let over = knots.get(i + 4)? - knots.get(i + 1)?;
+    Some(scale(sub(*row.get(i + 1)?, *row.get(i)?), 3.0 / over))
+}
+
 /// An end's derivative columns: the derivatives `data` holds at the stations, each as the
 /// control column of the curve through them on `knots` (only those the `conditions` hold).
 fn end_columns(
-    along: Along,
+    along: Along<'_>,
     knots: &KnotVector,
     t: &[f64],
     conditions: usize,
