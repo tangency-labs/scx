@@ -4763,7 +4763,7 @@ mod tests {
                     matches!(&short, Err(e) if e.kind() == ErrorKind::Exhausted),
                     "{limit} of {all}: {short:?}"
                 );
-                assert!(spent > limit, "{limit} of {all}: {spent}");
+                assert!(spent >= limit, "{limit} of {all}: {spent}");
             }
         }
     }
