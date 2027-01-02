@@ -151,6 +151,7 @@ use crate::document::Document;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
 use crate::line_piece::LinePiece;
 use crate::op::Removed;
+use crate::paying::Purse;
 use crate::pcurve::{certified_gap, gap_budget};
 use crate::record::{
     CrossingRun, CrossingRuns, EdgeShape, EdgeUse, FaceRecord, LoopRecord, MadeOver, UseGeom,
@@ -1764,7 +1765,8 @@ impl Draft {
             at.find(|&f| t.faces.get(f).is_some_and(|r| r.surface == *w))
         };
         let edit = |x: &Along| ContactEdit {
-            outgrown: super::outgrown(x, t, log, reach),
+            // Nobody pays, so nothing ends it.
+            outgrown: super::outgrown(x, t, log, reach, &mut Purse::free()).unwrap_or(true),
             known: x.edges.iter().all(|&e| as_noted(x, e)),
             walls: x.walls.iter().filter_map(|w| face_on(x, w)).collect(),
             lengths: (x.edges.iter())

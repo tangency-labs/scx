@@ -128,7 +128,8 @@ mod window;
 /// `StoppedAtEnd` names what stays ([`PastEnd::Stop`]). **To make a saved feature again that was made before there was a
 /// choice, call [`move_faces_with`] with [`PastEnd::AsBefore`]:** this function may give it another shape. A face that a flat one went past and left
 /// where it was is said too (`LeftStanding`, row `PF8520`), and so is one whose end it ran on past
-/// (`EndRunsOn`, row `PF10599`). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
+/// (`EndRunsOn`, row `PF10599`), and a part of a face that went at once (`PartOfFaceGone`, row
+/// `PF13033`). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
 /// outside the work reported; where it ends early `EndRunsOnUnread` says so. A point at which the body
 /// now touches itself alone is said last (`Pinched`, row `PF11185`).
 pub fn move_faces(
@@ -406,6 +407,7 @@ fn said(
     // What stays has one word, and that a face was left standing goes first.
     let done = scx_local::say_left_standing(done, body, &asks, cx);
     let done = ends.said(done);
+    let done = scx_local::say_part_gone(done, body, &asks, cx).map_err(OffsetError::of_read)?;
     let done = scx_local::say_runs_on(done, body, &asks, cx).map_err(OffsetError::of_read)?;
     Ok(done.say_pinched(&[body]))
 }

@@ -29,7 +29,6 @@
 //! there is undecided. The rule runs after the faces' check, which has put each use's
 //! pcurve on the edge.
 
-use std::convert::Infallible;
 use std::f64::consts::TAU;
 
 use scx_curve::Curve;
@@ -44,9 +43,10 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::geometry::reach;
-use super::{Sel, each};
-use crate::finish::GeometryCause;
+use super::{Sel, each_by};
+use crate::finish::{FinishCause, GeometryCause};
 use crate::id::EdgeId;
+use crate::paying::Purse;
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, Fin, UseGeom};
 use crate::tables::Tables;
 
@@ -94,16 +94,19 @@ enum Order {
 }
 
 /// The rule on the selected edges with more than two fins, in id order: on success, the proof
-/// owed where an order was found right by an estimate ([`crate::radial_tie::Lens`]).
+/// owed where an order was found right by an estimate ([`crate::radial_tie::Lens`]). `purse` pays
+/// for each edge, for finding its fins' uses, and a unit for each face read at a sample.
 pub(super) fn check(
     t: &Tables,
     res: Resolution,
     edges: Sel<'_, EdgeId>,
-) -> Result<Option<Owed>, GeometryCause> {
+    purse: &mut Purse<'_>,
+) -> Result<Option<Owed>, FinishCause> {
     let mut owed = None;
-    each(&t.adjacency, edges, |id, adj| {
+    each_by(&t.adjacency, edges, purse, |id, adj, purse| {
+        purse.pass::<FinishCause>(|| 1)?;
         if adj.fins.len() > 2 {
-            let found = edge_order(t, res, id, &adj.fins)?;
+            let found = edge_order(t, res, id, &adj.fins, purse)?;
             owed = owed.or(found);
         }
         Ok(())
@@ -116,17 +119,27 @@ fn edge_order(
     res: Resolution,
     id: EdgeId,
     fins: &[Fin],
-) -> Result<Option<Owed>, GeometryCause> {
+    purse: &mut Purse<'_>,
+) -> Result<Option<Owed>, FinishCause> {
+    // Each fin's use is looked for among all of its face's, whose loops are paid for before the uses in
+    // them are counted: many fins may name one face.
+    let faces = || fins.iter().filter_map(|fin| t.faces.get(fin.face));
+    purse.count::<FinishCause>(|| faces().map(|f| f.loops.len()).sum())?;
+    purse.record::<FinishCause>(|| {
+        let loops = faces().flat_map(|f| &f.loops);
+        loops.map(|l| 1 + l.uses.len()).sum()
+    })?;
     let uses = uses_of(t, id, fins);
-    let Ok(found) = decided(t, res, id, &uses, &mut |_| Ok::<(), Infallible>(()));
-    match found {
+    let look = &mut |faces: usize| purse.units::<FinishCause>(|| faces);
+    let found = match decided(t, res, id, &uses, look)? {
         Some((Order::Right(owed), _)) => Ok(owed),
         Some((Order::Wrong(None), at)) => Err(GeometryCause::RadialOrder { edge: id, at }),
         Some((Order::Wrong(Some(owed)), at)) => {
             Err(GeometryCause::RadialOrderEstimated { edge: id, at, owed })
         }
         Some((Order::Undecided, _)) | None => Ok(None),
-    }
+    };
+    found.map_err(FinishCause::Geometry)
 }
 
 /// A fin's use, with its face; `None` where the face does not hold it.

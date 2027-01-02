@@ -2730,16 +2730,85 @@ pub(crate) fn flatten_beside_procedural(
                 .any(|u| u.edge().fins().any(|x| procedural(x.face)))
         })
     });
+    put_and_flattened(body, [&beside, &others], tol, cx)
+}
+
+/// [`flatten`] where a vertex may lie off the plane of a face at it by more than `tol`, as it may within the
+/// body's resolution: at the narrow strip a Boolean leaves where a cylinder touches a wall. Met again the
+/// planes would move it by more than [`flatten`] allows. So the edges of every face of `with` at such a vertex
+/// stay as they are ([`put_on`]), and the others are flattened after them.
+///
+/// perf: #4685: a unit for each use of the faces of `with`, and one more where there is such a vertex
+///
+/// # Errors
+///
+/// Those of [`flatten`]; a budget spent or a stop.
+pub(crate) fn flatten_holding(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
+    let mut own = cx.budget();
+    let (held, others) = noted(&mut own, cx, |own, cx| {
+        let mut pay = || {
+            cx.stop.check().map_err(|_| LocalError::Stopped)?;
+            own.charge(1)
+                .map_err(|e| LocalError::from(CurveError::Exhausted(e)))
+        };
+        let mut off: BTreeSet<VertexId> = BTreeSet::new();
+        for (face, s) in with {
+            let Surface::Plane(plane) = s else { continue };
+            let (o, n) = (plane.frame().origin(), Vec3::from(plane.frame().z()));
+            for u in body.face(*face).into_iter().flat_map(Face::uses) {
+                pay()?;
+                let e = u.edge();
+                let far = [e.start(), e.end()]
+                    .into_iter()
+                    .filter(|v| (v.point() - o).dot(n).abs() > tol);
+                off.extend(far.map(scx_brep::Vertex::id));
+            }
+        }
+        let (mut held, mut others) = (Vec::new(), Vec::new());
+        for (face, s) in with {
+            let mut at = false;
+            if !off.is_empty() {
+                for u in body.face(*face).into_iter().flat_map(Face::uses) {
+                    pay()?;
+                    at |= u.edge().ends().iter().any(|v| off.contains(v));
+                }
+            }
+            let to = if at { &mut held } else { &mut others };
+            to.push((*face, s.clone()));
+        }
+        Ok::<_, LocalError>((held, others))
+    })?;
+    put_and_flattened(body, [&held, &others], tol, cx)
+}
+
+/// `body` with the faces `beside` on their surfaces, every edge as it is ([`put_on`]), and then `others`
+/// flattened. The two edits are composed on what the first steps left of the context's budget, and the work is
+/// noted in the scratch.
+///
+/// # Errors
+///
+/// Those of [`flatten`]; a budget spent or a stop in the composition.
+fn put_and_flattened(
+    body: &Brep,
+    [beside, others]: [&[(FaceId, Surface)]; 2],
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
     if beside.is_empty() {
-        return flatten(body, with, tol, cx);
+        return flatten(body, others, tol, cx);
     }
     let since = cx.scratch.charged();
-    let (on, first) = put_on(body, &beside, cx)?;
-    let (on, first) = held_still(body, &beside, on, first, tol)?;
+    let (on, first) = put_on(body, beside, cx)?;
+    let (on, first) = held_still(body, beside, on, first, tol)?;
     if others.is_empty() {
         return Ok((on, first));
     }
-    let (done, then) = flatten(&on, &others, tol, cx)?;
+    let (done, then) = flatten(&on, others, tol, cx)?;
     let mut budget = cx.budget();
     budget.record(cx.scratch.charged().saturating_sub(since));
     let spent = budget.uncounted();

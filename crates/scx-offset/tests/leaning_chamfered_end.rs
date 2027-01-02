@@ -292,6 +292,8 @@ fn a_wall_on_the_outside_builds() {
             (2.0, 0.2, 641.0486),
             (-2.0, 0.2, 640.7205),
             (0.3, 1.0, 3433.6941),
+            // the chamfer's ruled part, run on, has no normal where its rulings meet
+            (0.3, 2.0, 7467.3484),
         ] {
             let bar = Bar::leaning(lean).chamfered(k);
             let copy = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
@@ -302,6 +304,25 @@ fn a_wall_on_the_outside_builds() {
                 wrong.solid((&what, k), made, (want, 5e-4), Some(faces));
             }
         }
+    }
+    wrong.done();
+}
+
+/// An end that leans 8 under a thick wall outside: the flat side's edge stops 7e-7 past a line its face
+/// is creased on, and the edge has a knot of its own there. Its trim is cut at the corner that makes,
+/// where a fit across it bent the trim to a radius of 4e-8. Worked out outside the kernel as the walls
+/// above, by the tangent planes of the chamfer's ruled part, which is not developable: that is short by
+/// 3e-5 of the wall cubed by the lean squared, 0.11 here, and by as much at the leans and walls beside.
+#[test]
+fn a_trim_that_ends_just_past_a_crease_of_its_face_is_not_bent() {
+    let mut wrong = Wrong::default();
+    let k = Kit(Proofs::Sample);
+    let bar = Bar::leaning(8.0).chamfered(k);
+    let copy = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
+    for (wall, want) in [(3.9, 17088.8629), (4.0, 17664.0574)] {
+        let made = grown(k, &copy, wall);
+        let what = format!("spline copy, lean 8, {wall} outside");
+        wrong.solid((&what, k), made, (want, 0.12), Some(20));
     }
     wrong.done();
 }
@@ -318,10 +339,10 @@ fn a_crossing_left_open_on_one_curve_is_found_on_the_other() {
     wrong.done();
 }
 
-/// The sampled net of the chamfer's ruled part misses for the spline copy, and the certified one is
-/// taken in its place: the shell says so. Proved from the start it owes nothing for it.
+/// The sampled net of the chamfer's ruled part is found at once for the spline copy too, with the knot it
+/// has beside its short end: no second fit, and none owed.
 #[test]
-fn a_net_fitted_again_is_owed() {
+fn a_spline_copys_chamfer_is_fitted_once() {
     for k in BOTH.map(Kit) {
         let bar = Bar::leaning(0.3).chamfered(k);
         let copy = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
@@ -333,7 +354,7 @@ fn a_net_fitted_again_is_owed() {
                 owed: Owed::PinRetry,
             };
             let said = made.report.warnings.iter().any(|w| w.kind == again);
-            assert_eq!(said, k.0 == Proofs::Sample, "{:?}", k.0);
+            assert!(!said, "{:?}", k.0);
         });
     }
 }

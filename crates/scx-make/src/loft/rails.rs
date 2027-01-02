@@ -328,7 +328,8 @@ fn unguided(planned: &Planned<'_>, budget: &mut Budget) -> Result<Option<Plan>, 
 
 /// The plain loft of `plan` with every one of `rails` proved on it: its guides, which ask nothing of it,
 /// and the skin the loop proved them on ([`proved`]). `None` where one of them leaves it, or where the
-/// loop doesn't get to a proof: the rails then guide the loft.
+/// loop doesn't get to a proof: the rails then guide the loft. A rail that misses a section is refused
+/// here ([`LoftRefusal::OffSection`]): it would be refused the same once it guides the loft.
 ///
 /// The places [`Railed::runs_along`] reads only save the loop where a rail is away at one of them. What
 /// a rail does between two of them the loop's bounds hold, over the whole of every span. A spent budget
@@ -364,6 +365,8 @@ fn proved_on<'a>(
             Ok(Some((along, done)))
         });
     match made {
+        // (it is as far off however the sections are matched)
+        Err(missed @ LoftError::Refused(LoftRefusal::OffSection { .. })) => Err(missed),
         Err(LoftError::Refused(_) | LoftError::Unbounded { .. }) => Ok(None),
         made => made,
     }

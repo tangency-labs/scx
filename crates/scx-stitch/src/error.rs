@@ -375,6 +375,19 @@ pub enum StitchDefect {
         /// marks nothing ([`Located`](scx_brep::Located)).
         cause: Box<StitchDefect>,
     },
+    /// The sheets put together failed at a face, edge or vertex of the result. The caller never
+    /// sees that result, so what is named is the entity it stands for in what the caller gave.
+    Joined {
+        /// The sheet that holds `at`, counted from 0: by its place in the list given to
+        /// [`stitch`](crate::stitch) and [`stitch_within`](crate::stitch_within). Of one body given to
+        /// [`sew`](crate::sew) and [`sew_within`](crate::sew_within) it is the connected piece, by the
+        /// lowest face of each, as in [`Sewn::pieces`](crate::Sewn::pieces).
+        operand: Operand,
+        /// The entity, by its id in that sheet as it was given; of a sew, by its id in the body given.
+        at: Entity,
+        /// The cause, its ids those of the result: it marks nothing, as in [`Self::Sheet`].
+        cause: Box<StitchDefect>,
+    },
 }
 
 /// The caller's name of a sheet's entity, by the sheet and the entity.
@@ -490,6 +503,7 @@ impl StitchDefect {
             Self::Pcurve { .. } => "pcurve",
             Self::Finish(_) => "finish",
             Self::Sheet { .. } => "sheet",
+            Self::Joined { cause, .. } => (**cause).name(),
         }
     }
 
@@ -511,6 +525,10 @@ impl StitchDefect {
                 }
                 None => Self::Sheet { operand, at, cause },
             },
+            Self::Joined { operand, at, cause } => {
+                let (operand, at) = name(operand, at);
+                Self::Joined { operand, at, cause }
+            }
             // The result's ids.
             Self::Draft | Self::Pcurve { .. } | Self::Finish(_) => self,
         }
@@ -521,12 +539,36 @@ impl StitchDefect {
         let at = match &self {
             Self::Pcurve { face, .. } => Some(Entity::Face(*face)),
             Self::Finish(_) => None,
-            Self::Draft | Self::Query { .. } | Self::Sheet { .. } => return self,
+            Self::Draft | Self::Query { .. } | Self::Sheet { .. } | Self::Joined { .. } => {
+                return self;
+            }
         };
         Self::Sheet {
             operand,
             at,
             cause: Box::new(self),
+        }
+    }
+
+    /// This failure of the result, as [`Self::Joined`] at the sheet's entity that `name` gives
+    /// for the first it names; itself where it names none that a sheet has.
+    fn of_result(self, name: &mut impl FnMut(Entity) -> Option<(Operand, Entity)>) -> Self {
+        if !matches!(self, Self::Pcurve { .. } | Self::Finish(_)) {
+            return self;
+        }
+        let at = scx_brep::Located::loci(&self)
+            .into_iter()
+            .find_map(|l| match l {
+                scx_brep::Locus::Entity(e) => name(e),
+                _ => None,
+            });
+        match at {
+            Some((operand, at)) => Self::Joined {
+                operand,
+                at,
+                cause: Box::new(self),
+            },
+            None => self,
         }
     }
 }
@@ -548,6 +590,18 @@ impl StitchError {
     pub(crate) fn of_sheet(self, operand: Operand) -> Self {
         match self {
             Self::Defect(d) => Self::Defect(d.of_sheet(operand)),
+            e => e,
+        }
+    }
+
+    /// The error of the sheets put together: a failure that names the result's entities names the
+    /// sheets' ([`StitchDefect::Joined`]), which `name` gives.
+    pub(crate) fn of_result(
+        self,
+        name: &mut impl FnMut(Entity) -> Option<(Operand, Entity)>,
+    ) -> Self {
+        match self {
+            Self::Defect(d) => Self::Defect(d.of_result(name)),
             e => e,
         }
     }
@@ -718,6 +772,22 @@ impl fmt::Display for StitchError {
                 }
                 write!(f, "the sheet failed on its own ({})", cause.name())
             }
+            Self::Defect(StitchDefect::Joined { operand, at, cause }) => {
+                write!(f, "{operand}: {at}: ")?;
+                match &**cause {
+                    StitchDefect::Pcurve { .. } => {
+                        f.write_str("the pcurve writer refused its face, rerouted onto a kept edge")
+                    }
+                    StitchDefect::Finish(cause) => {
+                        write!(
+                            f,
+                            "the stitched body did not finish there ({})",
+                            cause.name()
+                        )
+                    }
+                    cause => write!(f, "the stitched sheets failed there ({})", cause.name()),
+                }
+            }
         }
     }
 }
@@ -727,7 +797,7 @@ impl std::error::Error for StitchError {}
 impl scx_brep::Located for StitchDefect {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::Query { at, .. } => at.loci(),
+            Self::Query { at, .. } | Self::Joined { at, .. } => at.loci(),
             Self::Pcurve { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::Finish(c0) => c0.loci(),
             Self::Sheet { at, .. } => at.map_or_else(Vec::new, |at| at.loci()),
@@ -929,6 +999,44 @@ mod tests {
             cause: PcurveWriteError::NeedsFit { edge: e(3) },
         };
         assert_eq!(defect(written()), StitchError::Defect(written()));
+        // A result the sheets were being joined into is never given out: its failure is at the
+        // sheet's entity that the first one it names stands for, and marks that alone.
+        let mut of = |e: Entity| match e {
+            Entity::Face(x) => Some((op(2), Entity::Face(FaceId::from_raw(x.raw() - 1)))),
+            _ => None,
+        };
+        let joined = StitchError::Defect(written())
+            .of_result(&mut of)
+            .named(&name);
+        assert_eq!(
+            joined,
+            StitchError::Defect(StitchDefect::Joined {
+                operand: op(2),
+                at: Entity::Face(f(270)),
+                cause: Box::new(written()),
+            }),
+        );
+        assert_eq!(
+            scx_brep::Located::loci(&joined),
+            scx_brep::Located::loci(&f(270))
+        );
+        assert_eq!(joined.name(), "pcurve");
+        assert_eq!(
+            joined.to_string(),
+            "operand 2: f270: the pcurve writer refused its face, rerouted onto a kept edge"
+        );
+        // One that names nothing of a sheet, and one that names a sheet's entity, stay.
+        for e in [
+            StitchError::Defect(written()),
+            StitchError::Defect(StitchDefect::Draft),
+        ] {
+            assert_eq!(e.clone().of_result(&mut |_| None), e);
+        }
+        let turn = StitchError::Unsupported(StitchUnsupported::Turn {
+            operand: op(2),
+            face: f(1),
+        });
+        assert_eq!(turn.clone().of_result(&mut of), turn);
         // The same failure of a sheet's own draft marks the sheet's face alone.
         let own = StitchError::Defect(written()).of_sheet(op(1)).named(&name);
         assert_eq!(

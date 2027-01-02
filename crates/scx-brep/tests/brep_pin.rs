@@ -12,13 +12,15 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Brep, Document, EdgeId, UvSide, VertexId};
+use scx_brep::{Brep, Document, EdgeId, Face, UvSide, VertexId};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::{Kind, generate};
 
 fn doc() -> Document {
@@ -147,6 +149,50 @@ fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
     }
 }
 
+/// PF13126: a block's top raised by `h` and its rim left where it was, each edge recorded at 0.005
+/// and each of the top's uses at the gap: past the record by a hair (a hundredth of the zone) as by
+/// more, the gap is the top's accuracy, for its surface is that far off all along the rim.
+#[test]
+fn a_gap_a_hair_past_its_edges_records_is_the_faces() {
+    let block = body(Kind::Block, 1, 1);
+    let up = |f: &Face<'_>| match f.surface() {
+        Surface::Plane(p) => f.uses().next().is_some_and(|u| {
+            p.frame().origin().z.abs() > 1e-9
+                && p.frame().z().z.abs() > 0.5
+                && u.edge().ends().len() == 2
+        }),
+        _ => false,
+    };
+    let top = block.faces().find(up).unwrap();
+    let Surface::Plane(plane) = top.surface() else {
+        unreachable!()
+    };
+    let f = *plane.frame();
+    let rim: Vec<EdgeId> = top.uses().map(|u| u.edge().id()).collect();
+    assert_eq!(rim.len(), 4);
+    for h in [0.005_000_08, 0.005_000_18, 0.004_999] {
+        let mut d = block.edit();
+        for &e in &rim {
+            d.edge_mut(e).unwrap().accuracy = Some(measured(0.005));
+        }
+        let rec = d.face_mut(top.id()).unwrap();
+        let raised = Frame::new(f.origin() + Vec3::Z * h, *f.z(), *f.x());
+        rec.surface = Surface::Plane(Plane::new(raised.unwrap()));
+        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            u.bound = Some(measured(h + 1e-12));
+        }
+        let (b, _) = d.finish(&doc()).unwrap();
+        let face = b.face(top.id()).unwrap();
+        let mm = |a: Option<Accuracy>| a.map(|a| a.length().mm());
+        let past = h > 0.005;
+        assert_eq!(mm(face.accuracy()), past.then_some(h + 1e-12));
+        assert_eq!(
+            mm(face.rim_accuracy()),
+            Some(if past { h + 1e-12 } else { 0.005 })
+        );
+    }
+}
+
 /// Research 98 (PF2329): a face's accuracy is the largest pcurve bound of its uses, never its
 /// edges' or vertices' own records, and (step (a1e)) not a bound its edge's own record already
 /// holds. A block records wide bounds on one edge (1e-3) and its start vertex (2e-3), a tight
@@ -164,7 +210,7 @@ fn a_face_takes_its_pcurve_bounds_not_its_edges_records() {
     let users: Vec<_> = block
         .faces()
         .filter(|f| f.uses().any(|u| u.edge().id() == e))
-        .map(scx_brep::Face::id)
+        .map(Face::id)
         .collect();
     assert_eq!(users.len(), 2, "an edge of a block bounds two faces");
     let (tight, edge_wide, vertex_wide) = (5e-5, 1e-3, 2e-3);

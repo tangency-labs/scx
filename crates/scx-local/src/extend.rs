@@ -190,6 +190,7 @@ use crate::loops::{UvLoops, face_region, plane_frame, plane_region_loops, uv_loo
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
 use crate::replace::{NewCurve, Work, absent};
+use crate::runs_on::Meter;
 use crate::seams::ball::{self, Lifted, Unlaid};
 use crate::turns::{before, cut_range, holds_step, past, trimmed, whole_turn};
 
@@ -422,8 +423,9 @@ pub enum ExtendUnsupported {
     /// A mated rim of a ball comes so near one of the ball's poles that the pole's side of it is not
     /// told, or runs through a pole where the ball's seam can't end. The rim's edge.
     PoleOnRim(EdgeId),
-    /// The mated rims of a ball are not circles apart from each other, so its seam can't be laid
-    /// again between them. The face.
+    /// The mated rims of a ball are not circles apart from each other, or what the seam would leave of
+    /// one of their edges is too short to be an edge, so its seam can't be laid again between them. The
+    /// face.
     BallRims(FaceId),
     /// A ball's edges were mated onto more than one surface, or its rims are no circles, and where its
     /// seam and poles are now they don't bound a part of it: a pole came into the face or left it, or
@@ -756,7 +758,7 @@ fn mated_edges(
     };
     let owed = x.take_owed();
     let balls = core::mem::take(&mut x.work.balls);
-    let (mut made, changes, raised) = build(sheet, &plan, Some(&balls), budget, cx)?;
+    let (mut made, changes, raised) = build(sheet, &plan, Some(&balls.of), budget, cx)?;
     let work = budget.used();
     check_loops(&made, &plan.faces, &BTreeSet::new())?;
     for o in owed {
@@ -1213,7 +1215,7 @@ impl Grow<'_, '_> {
     /// after it, and one of them about another axis than the ball's. Its seam then meets the moved
     /// rim elsewhere or not at all, and the rim may pass over a pole.
     fn lift_balls(&mut self, picked: &BTreeSet<EdgeId>) -> Result<(), LocalError> {
-        let (body, zone) = (self.work.body, self.work.res.zone().mm());
+        let (body, res) = (self.work.body, self.work.res);
         let Some(mating) = &self.mating else {
             return Ok(());
         };
@@ -1230,8 +1232,8 @@ impl Grow<'_, '_> {
             }
             let face = body.face(fin.face).ok_or_else(|| absent(fin.face.into()))?;
             let onto = |u: &EdgeUse| mating.get(&u.edge);
-            let (budget, stop) = (&mut *self.work.budget, self.work.stop);
-            if let Some(own) = ball::lifted_onto(body, face, onto, zone, budget, stop)? {
+            let meter = &mut Meter::new(self.work.budget, self.work.stop);
+            if let Some(own) = ball::lifted_onto(body, face, onto, res, meter)? {
                 self.work.balls.insert(fin.face, own);
             }
         }
@@ -5028,18 +5030,18 @@ fn build(
     let (res, stop) = (cx.doc.resolution(), cx.stop);
     for (&g, ball) in balls.into_iter().flatten() {
         let own = &ball.own;
-        let laying = ball::read(&draft, &[g], own, res, budget, stop).map_err(|why| match why {
-            Unlaid::PoleOnRim(edge) => ExtendUnsupported::PoleOnRim(edge).into(),
-            Unlaid::Rims => ExtendUnsupported::BallRims(g).into(),
-            Unlaid::Unread(e) => e,
+        let meter = &mut Meter::new(budget, stop);
+        let laying = ball::read(&draft, &[g], own, res, meter)?.map_err(|why| match why {
+            Unlaid::PoleOnRim(edge) => ExtendUnsupported::PoleOnRim(edge),
+            Unlaid::Rims | Unlaid::Short(_) => ExtendUnsupported::BallRims(g),
         })?;
-        let laid = ball::write(&mut draft, g, own, laying, res, budget, stop)?;
+        let laid = ball::write(&mut draft, g, own, laying, meter)?;
         loose.extend(laid.loose);
         if laid.fits {
             through.insert(g);
         }
     }
-    ball::drop_loose(&mut draft, loose, budget, stop)?;
+    ball::drop_loose(&mut draft, loose, &mut Meter::new(budget, stop))?;
     let seam_lost = |f: FaceId, why: LocalDefect| ball_unbounded(body, f, balls, why);
     let mut raised = Vec::new();
     for f in &plan.faces {

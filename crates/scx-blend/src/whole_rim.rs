@@ -1005,7 +1005,7 @@ impl WholeRim {
                     | TraceError::Folds { .. },
                 ..
             }) if let Some(&edge) = self.rim.first() => self.refuse(KeepError::Planes { edge }),
-            e => e,
+            e => e.end_on_part_of(&self.rim),
         }
     }
 

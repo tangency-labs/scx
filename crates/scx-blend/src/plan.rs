@@ -5967,6 +5967,11 @@ fn plan_body(
                                 stop,
                             )?
                             .owing(&mut retried),
+                            (None, Some(v))
+                                if crate::runout::crown_before(body, run, l, v, budget, stop)? =>
+                            {
+                                Some(Past::Crown)
+                            }
                             _ => None,
                         });
                     }
@@ -5980,7 +5985,7 @@ fn plan_body(
                         let ((at_face, flat), exit) = match past {
                             Past::EndFace(exit) => ((true, exit.is_none()), exit),
                             Past::Cylinder => ((true, false), None),
-                            Past::Seam | Past::Split => ((false, false), None),
+                            Past::Seam | Past::Split | Past::Crown => ((false, false), None),
                             Past::Turned(end, side) => {
                                 if let Some(&v) = ev.get(l.end()) {
                                     turned.push((v, end, side));
@@ -9714,6 +9719,8 @@ enum Past {
     Turned(FaceId, EdgeId),
     /// Past the end face's surface carried on, on a support split at the vertex ([`past_split`]).
     Split,
+    /// Past the crown of the end face's edge, over which it leaves only behind it ([`crate::runout::crown_before`]).
+    Crown,
 }
 
 /// Rows `PF7673`, `PF7884`: whether leave `l` of `run` lies past the end face `F` at the edge's end

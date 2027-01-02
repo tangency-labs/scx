@@ -36,9 +36,9 @@
 
 use core::f64::consts::PI;
 
+use scx_num::binomial::bernstein_product;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3, sqrt};
-use scx_nurbs::bezier::binomial;
 
 use crate::space_path::{H, PathSeg, SpaceBezier, split_at};
 
@@ -492,9 +492,9 @@ impl Track {
         let across = match self.radius {
             Some(r) => {
                 let f = zip3(
-                    &product(&cell.u, &cell.u),
-                    &product(&cell.v, &cell.v),
-                    &product(&cell.u, &cell.w),
+                    &bernstein_product(&cell.u, &cell.u),
+                    &bernstein_product(&cell.v, &cell.v),
+                    &bernstein_product(&cell.u, &cell.w),
                     |uu, vv, uw| uu + vv + 2.0 * r * uw,
                 );
                 // |rho^2 - r^2| <= gap, so rho is at least the root of r^2 - gap, and |rho - r| =
@@ -517,7 +517,7 @@ impl Track {
             None => cell.w.clone(),
         };
         let (dp, dv) = (steps(&p), steps(&cell.v));
-        let (ahead, back) = (product(&p, &dv), product(&cell.v, &dp));
+        let (ahead, back) = (bernstein_product(&p, &dv), bernstein_product(&cell.v, &dp));
         let turn: Vec<f64> = ahead.iter().zip(&back).map(|(a, b)| a - b).collect();
         least(&turn) >= -SLACK * (most(&p) * most(&dv) + most(&cell.v) * most(&dp))
     }
@@ -570,27 +570,6 @@ fn cut(c: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
     }
     right.reverse();
     (left, right)
-}
-
-/// The Bernstein coefficients of the product of two Bernstein polynomials (Farouki and Rajan,
-/// "Algorithms for polynomials in Bernstein form", CAGD 5, 1988). A span's degree is at most 9,
-/// so every binomial here is exact.
-fn product(a: &[f64], b: &[f64]) -> Vec<f64> {
-    let (m, n) = (a.len().saturating_sub(1), b.len().saturating_sub(1));
-    let c = |n: usize, k: usize| binomial(n, k).unwrap_or(f64::NAN);
-    (0..=m + n)
-        .map(|l| {
-            let sum: f64 = a
-                .iter()
-                .enumerate()
-                .filter_map(|(i, p)| {
-                    let j = l.checked_sub(i)?;
-                    Some(c(m, i) * c(n, j) * p * b.get(j)?)
-                })
-                .sum();
-            sum / c(m + n, l)
-        })
-        .collect()
 }
 
 /// `f` of the coefficients of three polynomials of one degree, one by one.

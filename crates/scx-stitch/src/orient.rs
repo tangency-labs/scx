@@ -645,6 +645,65 @@ impl Build<'_> {
             .unwrap_or((Operand::from_raw(0), e))
     }
 
+    /// `e`, an error of the sheets put together, at the sheet's entity where it names one of the
+    /// draft ([`StitchError::of_result`]). What no sheet has is passed over. The look for it is paid
+    /// from `budget` before it is made; where that or `stop` ends it, the error is that.
+    pub(crate) fn of_sheets(
+        &self,
+        e: StitchError,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> StitchError {
+        let mut ended = None;
+        let told = e.of_result(&mut |at| {
+            let look = match at {
+                Entity::Edge(_) => self.edge_at.iter().map(BTreeMap::len).sum(),
+                Entity::Vertex(_) => self.ix.items.len(),
+                _ => 1,
+            };
+            if ended.is_none() {
+                ended = (stop.check().map_err(StitchError::from).err())
+                    .or_else(|| budget.charge(look as u64).map_err(StitchError::from).err());
+            }
+            if ended.is_some() {
+                return None;
+            }
+            let (operand, at) = match at {
+                Entity::Face(f) => {
+                    let (operand, f) = self.name_face(f);
+                    (operand, Entity::Face(f))
+                }
+                Entity::Edge(e) => {
+                    let (operand, e) = self.copied_edge(e).unwrap_or_else(|| self.name_edge(e));
+                    (operand, Entity::Edge(e))
+                }
+                Entity::Vertex(v) => {
+                    let (operand, v) = self.name_vertex(v);
+                    (operand, Entity::Vertex(v))
+                }
+                Entity::Shell(_) | Entity::Region(_) => return None,
+            };
+            let sheet = self.sheets.get(operand.index())?;
+            let has = match at {
+                Entity::Face(f) => sheet.face(f).is_some(),
+                Entity::Edge(e) => sheet.edge(e).is_some(),
+                Entity::Vertex(v) => sheet.vertex(v).is_some(),
+                Entity::Shell(_) | Entity::Region(_) => false,
+            };
+            has.then_some((operand, at))
+        });
+        ended.unwrap_or(told)
+    }
+
+    /// The sheet edge that draft edge `e` is the copy of, a pole's edge too, which
+    /// [`Self::name_edge`] does not know.
+    fn copied_edge(&self, e: EdgeId) -> Option<(Operand, EdgeId)> {
+        (0..).zip(&self.edge_at).find_map(|(i, copies)| {
+            let (&of, _) = copies.iter().find(|(_, copy)| **copy == e)?;
+            Some((Operand::from_raw(i), of))
+        })
+    }
+
     /// The sheet and sheet face a draft face stands for.
     pub(crate) fn name_face(&self, f: FaceId) -> (Operand, FaceId) {
         self.face_name

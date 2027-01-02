@@ -39,7 +39,7 @@ use core::iter;
 
 use scx_brep::op::{LoftFault, Mm, Warning, WarningKind};
 use scx_brep::{Entity, RegionId};
-use scx_curve::bounded_radius_tol;
+use scx_curve::{bounded_radius_tol, curve_radius_tol};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
@@ -95,6 +95,9 @@ const FOLD: f64 = 1e-4;
 const MOST_ROUNDING: f64 = 2.4;
 /// How many parts of each span across the sections a rim's radius is read at.
 const RIM: usize = 64;
+/// How often a stretch of two such parts is cut by a third to find its tightest place: to a
+/// 16,000th of it.
+const NARROWED: u32 = 24;
 /// A step sideways that is only rounding, over the one on the section's other side.
 const STILL: f64 = 1e-9;
 /// How many places visited cost one unit: one is a few additions.
@@ -872,6 +875,7 @@ pub(super) fn fault(
 fn sharp(skin: &NurbsSurface<3>, meter: &mut Meter<'_>) -> Result<Option<Point3>, LoftError> {
     let lost = |_| LoftError::Defect(LoftDefect::Matching);
     let rows = places(skin.knot_vector(ParamAxis::V), RIM - 1);
+    meter.step(rows.len())?;
     for u in places(skin.knot_vector(ParamAxis::U), 0) {
         meter.step(skin.points().points().len())?;
         let edge = skin
@@ -890,6 +894,86 @@ fn sharp(skin: &NurbsSurface<3>, meter: &mut Meter<'_>) -> Result<Option<Point3>
             let speed = d1.length();
             if speed * speed * speed < tight * d1.cross(d2).length() {
                 return Ok(Some(Point3::from_array(at)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Where an edge of the wall `skin`, one at each of `us`, turns on a radius the check refuses it for, as
+/// [`sharp`] but between the places read too: where a place turns tighter than the one on either side,
+/// the tightest between those two is looked for. The parameter across the sections, and the point.
+///
+/// What is found is so; that nothing is found is no proof.
+// perf: two derivatives of each edge at 64 places a span, and at some 50 for each place tighter than
+// its neighbours; only of a wall with conditioned ends spaced by its curves.
+pub(super) fn tight(
+    skin: &NurbsSurface<3>,
+    us: &[f64],
+    meter: &mut Meter<'_>,
+) -> Result<Option<(f64, Point3)>, LoftError> {
+    let lost = || LoftError::Defect(LoftDefect::Matching);
+    let knots = skin.knot_vector(ParamAxis::V);
+    meter.step(knots.knots().len() * RIM)?;
+    let rows = places(knots, RIM - 1);
+    for &u in us {
+        meter.step(skin.points().points().len())?;
+        let edge = skin.iso(ParamAxis::U, u).map_err(|_| lost())?;
+        let least = curve_radius_tol(&edge);
+        let radius = |v: f64, side: Approach, meter: &mut Meter<'_>| -> Result<f64, LoftError> {
+            meter.step(A_DERIVATIVE)?;
+            let [_, d1, d2] = edge.derivs::<3>(v, side).map_err(|_| lost())?;
+            let (d1, d2) = (Vec3::from_array(d1), Vec3::from_array(d2));
+            let (speed, turn) = (d1.length(), d1.cross(d2).length());
+            // (straight, or standing still: another test of the check's)
+            Ok(if turn == 0.0 {
+                f64::INFINITY
+            } else {
+                speed * speed * speed / turn
+            })
+        };
+        let found = |v: f64| {
+            let at = edge.point(v, Approach::Above).map_err(|_| lost())?;
+            Ok(Some((v, Point3::from_array(at))))
+        };
+        // Span by span, as the second derivative jumps at a knot.
+        for span in rows.windows(RIM + 1).step_by(RIM) {
+            let mut read = Vec::with_capacity(span.len());
+            for (i, &v) in span.iter().enumerate() {
+                let side = if i == RIM {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                };
+                let r = radius(v, side, meter)?;
+                if r < least {
+                    return found(v);
+                }
+                read.push((v, r));
+            }
+            for (i, &(v, r)) in read.iter().enumerate() {
+                let before = i.checked_sub(1).and_then(|i| read.get(i));
+                let after = read.get(i + 1);
+                if [before, after].into_iter().flatten().any(|n| n.1 < r) {
+                    continue;
+                }
+                let [mut lo, mut hi] = [before, after].map(|n| n.map_or(v, |n| n.0));
+                for _ in 0..NARROWED {
+                    let third = (hi - lo) / 3.0;
+                    let [p, q] = [lo + third, hi - third];
+                    let [at_p, at_q] = [
+                        radius(p, Approach::Above, meter)?,
+                        radius(q, Approach::Above, meter)?,
+                    ];
+                    if at_p.min(at_q) < least {
+                        return found(if at_p < at_q { p } else { q });
+                    }
+                    if at_p < at_q {
+                        hi = q;
+                    } else {
+                        lo = p;
+                    }
+                }
             }
         }
     }

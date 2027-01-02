@@ -165,7 +165,7 @@ fn a_stop_among_flat_faces_ends_the_walk() {
         let far = Extent::of(&low, &stop);
         let limit = Limit::new(ZONE, Resolution::default(), &far);
         assert_eq!(limit.bar(Vec3::Z, &mut Budget::unlimited()).is_none(), up);
-        let got = crate::clearance::run(&low, &mut Budget::unlimited(), &stop);
+        let got = crate::clearance::run(&low, None, &mut Budget::unlimited(), &stop);
         assert_eq!(got.is_err(), up);
     }
 }

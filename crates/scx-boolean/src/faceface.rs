@@ -78,6 +78,8 @@ use scx_ssi::general::{
     self, Certificate, CurveBound, Definitions, End, Ends, NodeKind, OnSurface, SharedRegion,
     Taken, Traced, refit_keeping,
 };
+use scx_surface::corner_touch::touches_at;
+use scx_surface::one_to_one::Halted;
 use scx_surface::{
     Aim, Closed, GapError, Short, Surface, SurfaceError, SurfaceKind, curve_point_past,
     curve_surface_end_gaps, curve_surface_gap, one_period, read_as,
@@ -456,6 +458,9 @@ pub(crate) struct FaceFace {
     /// The pairs of [`FaceFace::touching`] whose line is a union's crevice (two cylinders,
     /// PF3356) rather than a wall's.
     pub(crate) held_crevices: BTreeSet<[FaceId; 2]>,
+    /// The pairs whose touch was read on an edge of one of the faces, and so was not held: the
+    /// same touch may run on into a held pair ([`crate::mouth::sole_links`], #4718).
+    pub(crate) at_edge: BTreeSet<[FaceId; 2]>,
     /// The pairs of leaning cylinders a union keeps the lens of as their crossing
     /// (`analytic::ThinLens::Cross`, PF4035): they meet only along its two crossings, as an
     /// opened pair meets only along its mouth's, which stage 5 reads the same way (PF4183,
@@ -9904,6 +9909,9 @@ fn pairs<'o>(
                 stop,
             )?;
             closed = answer;
+            if mouth == crate::mouth::Answer::AtEdge {
+                out.at_edge.insert([fa, fb]);
+            }
             if let crate::mouth::Answer::Opened { crevice } = mouth {
                 out.opened.insert([fa, fb]);
                 if crevice {
@@ -10024,6 +10032,50 @@ fn pairs<'o>(
             if undecided(budget)?.is_none() {
                 continue;
             }
+            // A round that runs on over the end of a curvature-continuous one touches the plane both
+            // leave at one corner of its own, and only there (issue 3558, `scx_surface::corner_touch`): where
+            // stage 2 has the merged point there, nothing is left to trace.
+            let touches_at_a_corner =
+                |read: &crate::tangent_along::NetRead<'_>,
+                 (other, other_uv): (&Surface, &Extent2d),
+                 faces: [Face<'_>; 2],
+                 budget: &mut Budget|
+                 -> Result<bool, BooleanError> {
+                    let (Surface::Nurbs(net), Surface::Plane(plane), Some(gap)) =
+                        (read.net(), other, read.strayed())
+                    else {
+                        return Ok(false);
+                    };
+                    // no merged point, no corner: nothing to ask the net for
+                    let met = ix.through(fa, fb);
+                    if met.is_empty() {
+                        return Ok(false);
+                    }
+                    let net = (&**net, read.uv(), gap);
+                    // a lone vertex in a face, or a pole: not read
+                    let [Some(own), Some(others)] = faces.map(scx_bodyq::rims_as_drawn) else {
+                        return Ok(false);
+                    };
+                    let rims = [&own[..], &others[..]];
+                    budget
+                        .charge((own.len() + others.len()) as u64)
+                        .map_err(BooleanError::of_budget)?;
+                    let at = touches_at(net, (plane, other_uv), rims, reach, budget, stop)
+                        .map_err(|h| match h {
+                            Halted::Exhausted(e) => BooleanError::of_budget(e),
+                            Halted::Stopped => BooleanError::Cancelled,
+                        })?;
+                    let Some(p) = at else {
+                        return Ok(false);
+                    };
+                    budget
+                        .charge(met.len() as u64)
+                        .map_err(BooleanError::of_budget)?;
+                    // a merged point elsewhere is another place they meet: traced
+                    Ok(met
+                        .iter()
+                        .all(|&i| (found.points.get(i)).is_some_and(|q| q.at.distance(p) <= reach)))
+                };
             // A NURBS face standing on the plane of its own rim with the other face wholly
             // on the plane's far side meets it only along that rim, which stage 2's
             // edge-face tests answer (PF2714, `tangent_along::stands_clear`): nothing to
@@ -10057,6 +10109,14 @@ fn pairs<'o>(
                 }
                 if ix.crossed_by(net, wall, budget, stop)? {
                     return Ok(false);
+                }
+                let faces = if net.0 == Side::A {
+                    [face_a, face_b]
+                } else {
+                    [face_b, face_a]
+                };
+                if touches_at_a_corner(&read, (other, &other_uv), faces, budget)? {
+                    return Ok(true);
                 }
                 let mut pay = |n: u64| {
                     stop.check()?;

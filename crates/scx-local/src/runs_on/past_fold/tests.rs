@@ -338,3 +338,79 @@ fn heights_off_a_large_cylinder_hold_their_rounding() {
         .unwrap();
     assert!(least <= 1e-4 && 1e-4 <= most, "{least}, {most}");
 }
+
+/// A bar with a wall that widens from x = 0 on and a roof that falls from x = -1 to 1.
+fn bar(cx: &mut Cx<'_>) -> Brep {
+    let corners = [
+        [-5., 0., 0.],
+        [5., 0., 0.],
+        [5., 8.75, 0.],
+        [0., 8., 0.],
+        [-5., 8., 0.],
+        [-5., 0., 10.],
+        [-1., 0., 10.],
+        [1., 0., 5.],
+        [5., 0., 5.],
+        [5., 8.75, 5.],
+        [1., 8.15, 5.],
+        [0., 8., 7.5],
+        [-1., 8., 10.],
+        [-5., 8., 10.],
+    ]
+    .map(|[x, y, z]| Point3::new(x, y, z));
+    let rings = vec![
+        vec![0, 4, 3, 2, 1],
+        vec![0, 1, 8, 7, 6, 5],
+        vec![3, 4, 13, 12, 11],
+        vec![2, 3, 11, 10, 9],
+        vec![5, 6, 12, 13],
+        vec![6, 7, 10, 11, 12],
+        vec![7, 8, 9, 10],
+        vec![0, 5, 13, 4],
+        vec![1, 2, 9, 8],
+    ];
+    scx_make::polyhedron(&corners, &rings, cx).unwrap().body
+}
+
+/// The wall's first run and the roof's slope both moved out by 0.3: the corner between them goes over the valley at the roof's foot,
+/// which is no end. The reading ends with its grant, and at a stop.
+#[test]
+fn a_valley_beside_another_moved_face_is_no_end() {
+    let body = on(u64::MAX, bar);
+    let facing = |n: Vec3| {
+        let n = n.normalized().unwrap().as_vec();
+        let f = (body.faces()).find(|f| {
+            f.outward_flat()
+                .is_some_and(|(_, m)| (m - n).length() < 1e-9)
+        });
+        f.unwrap().id()
+    };
+    let (wall, slope) = (facing(Vec3::Y), facing(Vec3::new(2.5, 0., 1.)));
+    let look = |ids: &[FaceId], grant: u64, stop_after: Option<u64>| {
+        let asks: Vec<_> = ids.iter().map(|&f| (f, Goes::Out(0.3))).collect();
+        let picks = ids.iter().copied().collect();
+        on(grant, |cx| {
+            let mut budget = cx.budget();
+            let mut meter = Meter::new(&mut budget, cx.stop);
+            meter.stop_after = stop_after;
+            let found = read(&body, (&asks, &picks), PastEnd::Stop, &mut meter);
+            let found = found.map(|f| {
+                let ends = f.places.iter().filter(|p| p.takes != Takes::Along);
+                (ends.count(), f.undecided.len(), f.held.len())
+            });
+            let found = found.map_err(|e| (e.kind(), matches!(e, LocalError::Stopped)));
+            (found, budget.used())
+        })
+    };
+    for ids in [[wall, slope], [slope, wall]] {
+        let (found, spent) = look(&ids, u64::MAX, None);
+        assert_eq!(found, Ok((0, 0, 0)), "{ids:?}");
+        assert_eq!(look(&ids, spent, None).0, found);
+        for grant in 0..spent {
+            let got = look(&ids, grant, None).0;
+            assert_eq!(got, Err((ErrorKind::Exhausted, false)), "{grant}");
+            let got = look(&ids, u64::MAX, Some(grant)).0;
+            assert_eq!(got, Err((ErrorKind::Cancelled, true)), "stop {grant}");
+        }
+    }
+}

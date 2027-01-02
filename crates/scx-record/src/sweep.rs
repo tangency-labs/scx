@@ -53,25 +53,29 @@ use std::sync::Arc;
 use scx_num::extent1d::Extent1d;
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
-use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::vector3d::UnitVec3;
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::frames::{Path, Piece};
 use scx_surface::{
-    Carry, Definition, Ended, Generator, Motion, NetProof, PathMotion, Procedural, ProceduralError,
-    RadialLaw, Screw, Surface, SurfaceError, Sweep,
+    Carry, Definition, Ended, Generator, Motion, NetProof, PathMotion, Procedural, RadialLaw,
+    Screw, Surface, Sweep,
 };
 
 use crate::binary::{Reader, Writer};
-use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
-use crate::geom::{Record, put_all, surface_at, take_n};
+use crate::error::{ReadCause, ReadError, WriteError};
+use crate::geom::{
+    Record, face_range, face_refused, no_record, not_canonical, put_all, put_point, put_vec,
+    take_n, take_point, take_vec, unit_vec,
+};
 use crate::offset::{ended_of, ended_tag, put_place, take_place};
 use crate::tag::Tag;
 use crate::tags;
 use crate::wire::{Sink, Source};
 
 tags! {
-    /// A sweep's generator kind ([`Generator`]).
+    /// A sweep's generator kind ([`Generator`]). The other records' table, `GeneratorKind`, gives
+    /// the same kinds other codes, and both are in stored records: the two stay apart.
     pub(crate) enum GeneratorTag: "sweep_generator" {
         Line = 0, "line";
         Conic = 1, "conic";
@@ -112,42 +116,9 @@ tags! {
     }
 }
 
-fn put_vec<S: Sink>(w: &mut S, v: Vec3) -> Result<(), WriteError> {
-    put_all(w, &[v.x, v.y, v.z])
-}
-
-fn take_vec<R: Source>(r: &mut R) -> Result<Vec3, ReadError> {
-    let [x, y, z] = take_n::<3, R>(r)?;
-    Ok(Vec3::new(x, y, z))
-}
-
-fn put_point<S: Sink>(w: &mut S, p: Point3) -> Result<(), WriteError> {
-    put_all(w, &[p.x, p.y, p.z])
-}
-
-fn take_point<R: Source>(r: &mut R) -> Result<Point3, ReadError> {
-    let [x, y, z] = take_n::<3, R>(r)?;
-    Ok(Point3::new(x, y, z))
-}
-
-fn put_f64s<S: Sink>(w: &mut S, xs: &[f64]) -> Result<(), WriteError> {
-    w.count(xs.len())?;
-    put_all(w, xs)
-}
-
-fn take_f64s<R: Source>(r: &mut R) -> Result<Vec<f64>, ReadError> {
-    let n = r.count()?;
-    let mut out = Vec::with_capacity(n.min(crate::wire::ROOM));
-    for _ in 0..n {
-        out.push(r.f64()?);
-    }
-    Ok(out)
-}
-
-/// Which reversals of a sweep its record states, in the order a writer tries them: none, `u`,
-/// `v`, both.
-pub(crate) const FLIPS: [[bool; 2]; 4] =
-    [[false, false], [true, false], [false, true], [true, true]];
+/// The reversals a record can state of a face it stores as its definition, in the order a writer
+/// tries them ([`first_flip`]): none, `u`, `v`, both.
+const FLIPS: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [true, true]];
 
 /// `p` reversed by `flips` (`u` first): an exact involution, its own inverse in the other
 /// order.
@@ -172,10 +143,40 @@ pub(crate) fn built(q: &Procedural) -> bool {
     q.rebuilds_exactly()
 }
 
+/// The reversals the record of `p` states, and `p` without them: the first of [`FLIPS`] that
+/// takes it back to a face `chosen` by its kind's record. `None` where none does.
+pub(crate) fn first_flip(
+    p: &Procedural,
+    mut chosen: impl FnMut(&Procedural) -> bool,
+) -> Option<([bool; 2], Procedural)> {
+    FLIPS
+        .iter()
+        .find_map(|&f| Some((f, flipped(p, f, false))).filter(|(_, q)| chosen(q)))
+}
+
+/// The face of a `record` that started at `at` and states `flips`: `base`, the face its
+/// definition builds, reversed by them. A record the writer would have stated an earlier choice
+/// of [`FLIPS`] in ([`first_flip`] with the same `chosen`) is not its own ([`not_canonical`]).
+pub(crate) fn canonical_face(
+    base: &Procedural,
+    flips: [bool; 2],
+    mut chosen: impl FnMut(&Procedural) -> bool,
+    at: usize,
+    record: &'static str,
+) -> Result<Surface, ReadError> {
+    let p = flipped(base, flips, true);
+    for &f in FLIPS.iter().take_while(|&&f| f != flips) {
+        if chosen(&flipped(&p, f, false)) {
+            return Err(not_canonical(at, record));
+        }
+    }
+    Ok(Surface::Procedural(Arc::new(p)))
+}
+
 /// A screw sweep's face: the reversals that take it back to the surface its definition
 /// builds (a reversed sweep's net is the net reversed, which can differ from the reversed
 /// definition's own net in the last bit), then that definition, as described in the
-/// [module](self) docs. A face no reversal takes back is [`WriteCause::NoRecord`]: nothing
+/// [module](self) docs. A face no reversal takes back is `WriteCause::NoRecord`: nothing
 /// is written that would not read back to the bit.
 pub(crate) fn put_face<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteError> {
     if let Definition::Sweep(s) = p.definition()
@@ -184,10 +185,7 @@ pub(crate) fn put_face<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteEr
     {
         return put_path_net(w, p);
     }
-    let base = FLIPS
-        .iter()
-        .find_map(|&f| Some((f, flipped(p, f, false))).filter(|(_, q)| built(q)));
-    let (Some(([fu, fv], q)), Definition::Sweep(_)) = (base, p.definition()) else {
+    let (Some(([fu, fv], q)), Definition::Sweep(_)) = (first_flip(p, built), p.definition()) else {
         return Err(no_record(w, "sweep"));
     };
     let Definition::Sweep(s) = q.definition() else {
@@ -201,12 +199,9 @@ pub(crate) fn put_face<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteEr
 /// A path sweep's face with its net (row PF4175): the reversals that take it to a sweep whose
 /// motion runs forward and whose definition its record states to the bit ([`net_form`]), then
 /// that definition, its placement, its net, bound and why its fit stopped, as described in
-/// the [module](self) docs. A face no reversal takes there is [`WriteCause::NoRecord`].
+/// the [module](self) docs. A face no reversal takes there is `WriteCause::NoRecord`.
 fn put_path_net<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteError> {
-    let found = FLIPS
-        .iter()
-        .find_map(|&f| Some((f, flipped(p, f, false))).filter(|(_, q)| net_form(q)));
-    let Some(([fu, fv], q)) = found else {
+    let Some(([fu, fv], q)) = first_flip(p, net_form) else {
         return Err(no_record(w, "sweep"));
     };
     let Definition::Sweep(s) = q.definition() else {
@@ -295,10 +290,6 @@ fn same_bits(a: &Affine, b: &Affine) -> bool {
     })
 }
 
-fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
-    WriteError::new(w.at(), WriteCause::NoRecord { record })
-}
-
 /// The face [`put_face`] wrote: its definition built (a path sweep's net form proved with the
 /// net it holds), then reversed as the record says. A record that states reversals an earlier
 /// choice of [`FLIPS`] would also have reached is not the writer's
@@ -306,18 +297,9 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
 pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
     let flips = [r.bool()?, r.bool()?];
     let (base, with_net) = take_sweep(r, at)?;
-    let p = flipped(&base, flips, true);
     // a net form's choice is [`net_form`]'s, the others' [`built`]'s
     let chosen = |q: &Procedural| if with_net { net_form(q) } else { built(q) };
-    for &f in FLIPS.iter().take_while(|&&f| f != flips) {
-        if chosen(&flipped(&p, f, false)) {
-            return Err(ReadError::new(
-                at,
-                ReadCause::NonCanonical { record: "sweep" },
-            ));
-        }
-    }
-    Ok(Surface::Procedural(Arc::new(p)))
+    canonical_face(&base, flips, chosen, at, "sweep")
 }
 
 /// A screw or path sweep's definition, as described in the [module](self) docs; `q` is the
@@ -383,12 +365,7 @@ fn put_generator<S: Sink>(w: &mut S, s: &Sweep) -> Result<(), WriteError> {
             fit.put(w)?;
         }
         _ => {
-            return Err(WriteError::new(
-                w.at(),
-                WriteCause::NoRecord {
-                    record: GeneratorTag::RECORD,
-                },
-            ));
+            return Err(no_record(w, GeneratorTag::RECORD));
         }
     }
     let range = s.range();
@@ -472,19 +449,19 @@ fn put_screw<S: Sink>(w: &mut S, screw: &Screw) -> Result<(), WriteError> {
         Some(l) => {
             w.bool(true);
             put_vec(w, l.direction().as_vec())?;
-            put_f64s(w, l.angles())?;
-            put_f64s(w, l.offsets())?;
+            w.list(l.angles(), |w, &x| w.f64(x))?;
+            w.list(l.offsets(), |w, &x| w.f64(x))?;
         }
     }
     w.line();
-    put_f64s(w, screw.stations())
+    w.list(screw.stations(), |w, &x| w.f64(x))
 }
 
 /// The surface of the definition [`put_sweep`] or [`put_path_net`] wrote, and whether it is
 /// the net form: its screw, sweep and net built and checked again, or for the net form its
 /// sweep built and the net given proved against it ([`Procedural::path_written`]).
 fn take_sweep<R: Source>(r: &mut R, at: usize) -> Result<(Procedural, bool), ReadError> {
-    let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
+    let refused = face_refused(at);
     let (generator, range) = take_generator(r, at)?;
     let at_motion = r.at();
     let mut placed = None;
@@ -496,12 +473,7 @@ fn take_sweep<R: Source>(r: &mut R, at: usize) -> Result<(Procedural, bool), Rea
             let place = take_place(r)?;
             // the writer puts a path with no placement under the other tag
             if place == Affine::IDENTITY {
-                return Err(ReadError::new(
-                    at_motion,
-                    ReadCause::NonCanonical {
-                        record: MotionTag::RECORD,
-                    },
-                ));
+                return Err(not_canonical(at_motion, MotionTag::RECORD));
             }
             r.line();
             let net = NurbsSurface::take(r)?;
@@ -520,12 +492,7 @@ fn take_sweep<R: Source>(r: &mut R, at: usize) -> Result<(Procedural, bool), Rea
             r.line();
             // a path sweep's fit is never deferred
             if deferred {
-                return Err(ReadError::new(
-                    at_motion,
-                    ReadCause::NonCanonical {
-                        record: MotionTag::RECORD,
-                    },
-                ));
+                return Err(not_canonical(at_motion, MotionTag::RECORD));
             }
             let sweep = Sweep::from_generator(&generator, range, Motion::Path(m))
                 .and_then(|s| s.run_on(net_turn(&net)))
@@ -551,16 +518,11 @@ fn take_sweep<R: Source>(r: &mut R, at: usize) -> Result<(Procedural, bool), Rea
 /// The definition [`put_path_definition`] wrote: the unplaced sweep and the placement, the
 /// path and motion built, no net.
 fn take_path_definition<R: Source>(r: &mut R, at: usize) -> Result<(Sweep, Affine), ReadError> {
-    let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
+    let refused = face_refused(at);
     let (generator, range) = take_generator(r, at)?;
     let at_motion = r.at();
     let MotionTag::PathNet = r.tag()? else {
-        return Err(ReadError::new(
-            at_motion,
-            ReadCause::NonCanonical {
-                record: MotionTag::RECORD,
-            },
-        ));
+        return Err(not_canonical(at_motion, MotionTag::RECORD));
     };
     let m = take_path(r, at_motion, at)?;
     let place = take_place(r)?;
@@ -570,7 +532,6 @@ fn take_path_definition<R: Source>(r: &mut R, at: usize) -> Result<(Sweep, Affin
 
 /// The generator and its range [`put_generator`] wrote.
 fn take_generator<R: Source>(r: &mut R, at: usize) -> Result<(Generator, Extent1d), ReadError> {
-    let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
     let generator = match r.tag()? {
         GeneratorTag::Line => Generator::Line {
             origin: take_point(r)?,
@@ -587,14 +548,7 @@ fn take_generator<R: Source>(r: &mut R, at: usize) -> Result<(Generator, Extent1
         }
         GeneratorTag::Meridian => {
             // a unit vector kept to the bit, as the screw's axis is
-            let radial = UnitVec3::checked(take_vec(r)?).ok_or_else(|| {
-                ReadError::new(
-                    at,
-                    ReadCause::NonCanonical {
-                        record: GeneratorTag::RECORD,
-                    },
-                )
-            })?;
+            let radial = unit_vec(take_vec(r)?, at, GeneratorTag::RECORD)?;
             let aim = r.f64()?;
             r.line();
             let source = Arc::new(NurbsCurve::take(r)?);
@@ -610,28 +564,17 @@ fn take_generator<R: Source>(r: &mut R, at: usize) -> Result<(Generator, Extent1
     };
     let (lo, hi) = (r.f64()?, r.f64()?);
     r.line();
-    let range = Extent1d::new(lo, hi)
-        .ok_or_else(|| refused(ProceduralError::Range { min: lo, max: hi }))?;
-    Ok((generator, range))
+    Ok((generator, face_range(lo, hi, at)?))
 }
 
-/// A unit vector kept to the bit ([`UnitVec3::checked`]); one a constructor would
-/// normalize again would write back as another record, so it is refused.
+/// A motion's unit vector ([`unit_vec`]).
 fn unit<R: Source>(r: &mut R, at: usize) -> Result<UnitVec3, ReadError> {
-    let v = take_vec(r)?;
-    UnitVec3::checked(v).ok_or_else(|| {
-        ReadError::new(
-            at,
-            ReadCause::NonCanonical {
-                record: MotionTag::RECORD,
-            },
-        )
-    })
+    unit_vec(take_vec(r)?, at, MotionTag::RECORD)
 }
 
 /// The path motion [`put_path`] wrote, its path and motion built again.
 fn take_path<R: Source>(r: &mut R, at_motion: usize, at: usize) -> Result<PathMotion, ReadError> {
-    let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
+    let refused = face_refused(at);
     let carry = match r.tag()? {
         CarryTag::Minimising => Carry::Minimising,
         // a record written before PF5873 keeps the motion it was written as
@@ -651,14 +594,7 @@ fn take_path<R: Source>(r: &mut R, at_motion: usize, at: usize) -> Result<PathMo
     // resolution, both exact; the motion's aim is made again from it
     let res = Resolution::new(Length::from_mm(approx * 2.0))
         .filter(|res| res.approx().mm().to_bits() == approx.to_bits())
-        .ok_or_else(|| {
-            ReadError::new(
-                at_motion,
-                ReadCause::NonCanonical {
-                    record: MotionTag::RECORD,
-                },
-            )
-        })?;
+        .ok_or_else(|| not_canonical(at_motion, MotionTag::RECORD))?;
     let n = r.count()?;
     let mut pieces = Vec::with_capacity(n.min(1024));
     for _ in 0..n {
@@ -691,31 +627,21 @@ fn take_path<R: Source>(r: &mut R, at_motion: usize, at: usize) -> Result<PathMo
 
 /// The screw [`put_screw`] wrote.
 fn take_screw<R: Source>(r: &mut R, at_screw: usize, at: usize) -> Result<Screw, ReadError> {
-    let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
+    let refused = face_refused(at);
     let origin = take_point(r)?;
     let axis = take_vec(r)?;
     let pitch = r.f64()?;
-    // A unit vector is kept to the bit ([`UnitVec3::checked`]); one a constructor would
-    // normalize again would write back as another record, so it is refused.
-    let not_canonical = || {
-        ReadError::new(
-            at_screw,
-            ReadCause::NonCanonical {
-                record: MotionTag::RECORD,
-            },
-        )
-    };
-    let axis = UnitVec3::checked(axis).ok_or_else(not_canonical)?;
+    // judged after the pitch is read: a record that ends before it is truncated, whatever its axis
+    let axis = unit_vec(axis, at_screw, MotionTag::RECORD)?;
     let law = if r.bool()? {
-        let direction = take_vec(r)?;
-        let direction = UnitVec3::checked(direction).ok_or_else(not_canonical)?;
-        let angles = take_f64s(r)?;
-        let offsets = take_f64s(r)?;
+        let direction = unit(r, at_screw)?;
+        let angles = r.list(Source::f64)?;
+        let offsets = r.list(Source::f64)?;
         Some(RadialLaw::along(direction, angles, offsets).map_err(refused)?)
     } else {
         None
     };
     r.line();
-    let stations = take_f64s(r)?;
+    let stations = r.list(Source::f64)?;
     Screw::stationed(origin, axis, pitch, law, stations).map_err(refused)
 }

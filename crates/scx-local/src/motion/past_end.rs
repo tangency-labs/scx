@@ -16,8 +16,11 @@ use super::AtPlate;
 /// a lip and says so.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum PastEnd {
-    /// The moved face reaches as far as the planes of the faces that are beside it now. What lies past the end of one stays
-    /// as it is, and [`WarningKind::StoppedAtEnd`](scx_brep::op::WarningKind::StoppedAtEnd) names it.
+    /// The moved face reaches as far as the planes of the faces beside it that it draws back along. What lies past the end
+    /// of one stays as it is, and [`WarningKind::StoppedAtEnd`](scx_brep::op::WarningKind::StoppedAtEnd) names it.
+    ///
+    /// Only such a face has an end here. One that gets longer as the moved face goes has none: a wall that goes out under a
+    /// roof takes the roof along, past a fold of it too, and no gap is left under the roof's next part.
     #[default]
     Stop,
     /// The moved face goes on past the end to the next face there, and no further. Refused by name where that is not

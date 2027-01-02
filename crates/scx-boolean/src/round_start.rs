@@ -184,8 +184,10 @@ pub(crate) fn level_within(
         points.iter().all(|&p| off(p) <= most)
     });
     // the rounding is a coordinate's: along a unit way it is the three's shares of it
-    let share = up.x.abs() + up.y.abs() + up.z.abs();
-    let bound = (Ivl::from(most) + Ivl::from(share) * Ivl::from(rounding)).hi;
+    let share = [up.y, up.z]
+        .iter()
+        .fold(Ivl::from(up.x.abs()), |s, x| s + Ivl::from(x.abs()));
+    let bound = (Ivl::from(most) + share * Ivl::from(rounding)).hi;
     Ok((read(walked)? == Some(true) && bound.is_finite()).then_some(bound))
 }
 

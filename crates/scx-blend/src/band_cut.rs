@@ -136,9 +136,9 @@ pub(crate) fn whole_mouth(
 ) -> Result<crate::Blended, InsertError> {
     stop.check().map_err(|_| InsertError::Stopped)?;
     let blend = match built {
-        // A build that fails in any way leaves the sampled answer standing. Only a stop and
-        // a spent budget are answers of their own.
-        Err(e) if !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
+        // A build that fails leaves the sampled answer standing, unless its error is final
+        // ([`InsertError::is_final`]): that is an answer of its own.
+        Err(e) if !e.is_final() => {
             return Err(cut.unwrap_or(e));
         }
         other => other?,

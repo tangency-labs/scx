@@ -1606,6 +1606,17 @@ pub enum GeomError {
         /// The end vertex whose rail it is; `None` where the refusal is not one end's.
         end: Option<VertexId>,
     },
+    /// Where a rail that runs out at an end face ends was not told: the search along its support's edge on
+    /// `face` could not finish. Nothing is known of a crossing there, or of none, so the blend is declined and
+    /// no other route is tried after it: one could run on past an end nobody saw.
+    EndUnread {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The end face.
+        face: FaceId,
+        /// The end vertex whose rail it is.
+        end: VertexId,
+    },
     /// A run-out rail comes nearest its support's edge on end face `face` short of it by
     /// `gap`, too little for the crest's cap (row `NG4`) to have any thickness: a radius
     /// below `fits` reaches the edge (the pin's `describe_end_edge_grazing_rail`).
@@ -1875,6 +1886,7 @@ impl GeomError {
         | Self::AtSeam { edge, .. }
         | Self::PastEnd { edge, .. }
         | Self::RunOut { edge, .. }
+        | Self::EndUnread { edge, .. }
         | Self::Grazes { edge, .. }
         | Self::MidRun { edge, .. }
         | Self::OpenOffSection { edge, .. }
@@ -1940,6 +1952,7 @@ impl GeomError {
             | Self::AtSeam { .. }
             | Self::PastEnd { .. }
             | Self::RunOut { .. }
+            | Self::EndUnread { .. }
             | Self::PoleEnd { .. }
             | Self::HandOff { .. }
             | Self::HandedShort { .. }
@@ -1982,6 +1995,7 @@ impl GeomError {
             Self::AtSeam { .. } => "geom_rail_at_seam",
             Self::PastEnd { .. } => "geom_past_end",
             Self::RunOut { .. } => "geom_run_out",
+            Self::EndUnread { .. } => "geom_end_unread",
             Self::Grazes { .. } => "geom_grazes",
             Self::EndsCross { .. } => "geom_ends_cross",
             Self::PastSideEdge { .. } => "geom_past_side_edge",
@@ -2092,6 +2106,11 @@ impl fmt::Display for GeomError {
                 f,
                 "the rail along the edge that runs out does not cross its support's edge \
                  on the end face (row BL35)"
+            ),
+            Self::EndUnread { .. } => write!(
+                f,
+                "where the rail along the edge ends on the end face was not told: the search along its \
+                 support's edge there could not finish"
             ),
             Self::Grazes { gap, fits, .. } if *fits > 0.0 => write!(
                 f,
@@ -2352,6 +2371,7 @@ pub(crate) fn passes_over(
             | GeomError::MidRun { .. }
             | GeomError::OverflowsSideEdge { .. }
             | GeomError::RailPastEndFace { .. }
+            | GeomError::EndUnread { .. }
     ) {
         return failed;
     }
@@ -4227,7 +4247,10 @@ fn ready(
     let open = !law_varies(blend)
         && !run.closes().iter().any(Option::is_some)
         && run.closed().and_then(|c| c.pole).is_none();
-    let crestable = open && (run.exact().is_some() || revolves);
+    let exact = open && (run.exact().is_some() || revolves);
+    // A straight round between flat faces is a net where a face is written as a spline: its sections are plane
+    // there too, each square to the edge. Read once, and only where an end asks.
+    let mut flat = (!open || exact || !may_be_between_flats(blend)).then_some(false);
     // an end whose rail crossed the end face's surface beyond the face (row TB16)
     let mut crossed_past = [false; 2];
     let mut mixed = [false; 2];
@@ -4298,11 +4321,12 @@ fn ready(
             };
             // an end whose side edge runs on across seams' vertices to the chain's other
             // end: its crest may lie on the pieces beyond (row PF4831)
-            let facing = crestable
+            let facing = (exact || flat != Some(false))
                 && run
                     .faces()
                     .get(k)
-                    .is_some_and(|&sk| faces_chain_end(body, plan, e, v, sk, f));
+                    .is_some_and(|&sk| faces_chain_end(body, plan, e, v, sk, f))
+                && (exact || told_flat(&mut flat, blend, tol, budget, stop)?);
             let crossed = crate::runout::crossing(
                 body,
                 run,
@@ -4342,22 +4366,11 @@ fn ready(
                 }
                 t
             });
-            // a rail nearest its dipping edge short of it ends there, capped (row NG4); one
-            // per end
-            let oblique = open
-                && !crestable
-                && matches!(crossed, Err(crate::runout::Missed::Crest(_)))
-                && crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex)
-                && matches!(
-                    body.face(f).map(scx_brep::Face::surface),
-                    Some(Surface::Plane(_))
-                )
-                && rim_section(blend, k);
-            let free = (crestable || oblique) && crests.get(end).is_some_and(Option::is_none);
-            // but where the rim runs on, asked, across an opening of several walls, the round
+            let crested = matches!(crossed, Err(crate::runout::Missed::Crest(_)));
+            // where the rim runs on, asked, across an opening of several walls, the round
             // passes over them to its other side (row PF8692): a cap here would leave what
             // stands between the walls and the rail
-            if matches!(crossed, Err(crate::runout::Missed::Crest(_)))
+            if crested
                 && let Some(&on) = run.faces().get(k)
                 && crate::past_opening::runs_on_across(body, |x| holds(plan, x), (e, v), on)
             {
@@ -4367,6 +4380,20 @@ fn ready(
                     fits: 0.0,
                 });
             }
+            // a rail nearest its dipping edge short of it ends there, capped (row NG4); one
+            // per end
+            let free = crested && crests.get(end).is_some_and(Option::is_none);
+            let crestable = free && (exact || told_flat(&mut flat, blend, tol, budget, stop)?);
+            let oblique = free
+                && open
+                && !crestable
+                && crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex)
+                && matches!(
+                    body.face(f).map(scx_brep::Face::surface),
+                    Some(Surface::Plane(_))
+                )
+                && rim_section(blend, k);
+            let free = crestable || oblique;
             let found = match spoke_or(body, run, (k, f, v), reach, crossed, spokes.get_mut(end)) {
                 Err(crate::runout::Missed::Crest(t)) if free => {
                     if let Some(slot) = crests.get_mut(end) {
@@ -4384,6 +4411,8 @@ fn ready(
                     } else {
                         t
                     };
+                    #[cfg(test)]
+                    let t = crate::end_unread::beside(t, end, stop);
                     Ok(t)
                 }
                 found => found,
@@ -4582,7 +4611,14 @@ fn ready(
                 budget,
                 stop,
             )
-            .map_err(|m| fit_missed(m, GeomError::EndPlane { edge: e, face }))?;
+            .map_err(|m| match m {
+                crate::runout::Missed::Unread => GeomError::EndUnread {
+                    edge: e,
+                    face,
+                    end: v,
+                },
+                m => fit_missed(m, GeomError::EndPlane { edge: e, face }),
+            })?;
             if rolled.is_some() {
                 *slot = rolled;
                 break;
@@ -4676,9 +4712,12 @@ fn ready(
             stop,
         )
         .map_err(|m| match m {
-            crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
-            crate::runout::Missed::Stopped => GeomError::Stopped,
-            _ => refused,
+            crate::runout::Missed::Unread => GeomError::EndUnread {
+                edge: e,
+                face: h.face,
+                end: v,
+            },
+            m => fit_missed(m, refused),
         })?
         .ok_or(refused)?;
         // past the leave the rail is off its support: the surface does not cut it there
@@ -7663,11 +7702,22 @@ impl Ctx<'_> {
             Err(_) => return Err(GeomError::Stopped),
         }
         let own = Curve::Nurbs(own);
-        match within(net, on_net, &own, over, &[self.tol], budget, self.stop) {
-            Ok(_) => Ok(Some(own)),
-            Err(Off::Gap(_)) => Ok(None),
-            Err(Off::Exhausted(e)) => Err(GeomError::Exhausted(e)),
-            Err(Off::Stopped) => Err(GeomError::Stopped),
+        // perf: searched on until decided, but for a gap within a thousandth of the tolerance of it
+        // ([`Aim::near`]). A search that may end on a bracket as wide as the tolerance ([`within`]) was
+        // left undecided by a sampled net, whose spans are few and lie up to most of the tolerance off
+        // (row PF13965: 4.10e-6 against 5e-6)
+        let aim = Aim::near(self.tol);
+        match pcurve_edge_gap(net, on_net, &own, &over, aim, budget, self.stop) {
+            Ok(b) if b.exceeds(self.tol) == Some(false) => Ok(Some(own)),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => Err(GeomError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(GeomError::Stopped),
+            Ok(_) | Err(_) => Ok(None),
         }
     }
 
@@ -14141,6 +14191,32 @@ pub(crate) fn foot(run: &Run, s: &Support, t: f64, reach: f64) -> Point3 {
         .unwrap_or(traced)
 }
 
+/// Whether `blend` runs along a line between supports written as planes or nets: no net is read.
+fn may_be_between_flats(blend: &Blend) -> bool {
+    blend.spine().single().and_then(Curve::as_line).is_some()
+        && (blend.supports().iter())
+            .all(|s| matches!(s.surface(), Surface::Plane(_) | Surface::Nurbs(_)))
+}
+
+/// Whether the supports of `blend` are planes within `tol`, however they are written: as `told`, else read and told.
+fn told_flat(
+    told: &mut Option<bool>,
+    blend: &Blend,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GeomError> {
+    if let Some(flat) = *told {
+        return Ok(flat);
+    }
+    let mut flat = true;
+    for s in blend.supports() {
+        flat = flat && crate::flat_end::is_flat_paid(s.surface(), tol, budget, stop)?;
+    }
+    *told = Some(flat);
+    Ok(flat)
+}
+
 /// The rail on support `s` of an analytic round over `over`: the spine moved rigidly through the traced foot
 /// at the run's middle (a line along a line, a coaxial circle along a circle), where it
 /// stands within the traced rail's bound plus `tol` of the traced rail at [`CHECKS`]
@@ -14900,7 +14976,7 @@ const SPOKE_BOXES: usize = 16;
 /// whose end `m` was not found, its trace from `inner` past the vertex at `t_v` to
 /// `reached`: a rail that crosses no point of its side edge (or a crest that is not capped)
 /// is refused as the pin refuses it, naming the radius that fits ([`end_fit`]). Neither
-/// found, or a cause other than a miss: [`GeomError::RunOut`].
+/// found: [`GeomError::RunOut`]. A search that did not finish says neither: [`GeomError::EndUnread`].
 #[allow(clippy::too_many_arguments)]
 fn missed_end(
     body: &Brep,
@@ -14919,11 +14995,16 @@ fn missed_end(
         face: f,
         end: Some(v),
     };
-    if !matches!(
-        m,
-        Missed::NoCrossing | Missed::SecondFar | Missed::PastFar(_) | Missed::Crest(_)
-    ) {
-        return fit_missed(m, refused);
+    match m {
+        Missed::NoCrossing | Missed::SecondFar | Missed::PastFar(_) | Missed::Crest(_) => {}
+        Missed::Unread => {
+            return GeomError::EndUnread {
+                edge: e,
+                face: f,
+                end: v,
+            };
+        }
+        Missed::Exhausted(_) | Missed::Stopped => return fit_missed(m, refused),
     }
     // only a rail that crossed nothing may have missed the end face's surface; a crossing
     // past the side edge's far end, or a crest, is on it (the pin's edges failing)
@@ -14943,8 +15024,9 @@ fn missed_end(
     }
 }
 
-/// A run-out end's failure `m` while it was judged: running out of budget or stopped stands
-/// as itself, any other `refused`.
+/// A run-out end's failure `m` while the size that fits was looked for, its end already known to
+/// fail: running out of budget or stopped stands as itself, any other `refused`. A search for the
+/// end itself is not for this one where it did not finish ([`GeomError::EndUnread`]).
 fn fit_missed(m: crate::runout::Missed, refused: GeomError) -> GeomError {
     match m {
         crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
@@ -15153,10 +15235,10 @@ fn stopped_past(
             Err(crate::runout::Missed::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
             Err(crate::runout::Missed::Stopped) => return Err(GeomError::Stopped),
             Err(crate::runout::Missed::Unread) => {
-                return Err(GeomError::RunOut {
+                return Err(GeomError::EndUnread {
                     edge: run.lead(),
                     face: f,
-                    end: Some(v),
+                    end: v,
                 });
             }
             // the pin's vertices failing: the rail misses the end face's surface, so the
@@ -16892,6 +16974,7 @@ impl scx_brep::Located for GeomError {
             | Self::AtSeam { edge, face }
             | Self::PastEnd { edge, face }
             | Self::RunOut { edge, face, .. }
+            | Self::EndUnread { edge, face, .. }
             | Self::Grazes { edge, face, .. }
             | Self::MidRun { edge, face }
             | Self::RailPastEndFace { edge, face }

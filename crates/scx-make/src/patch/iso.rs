@@ -103,6 +103,7 @@ use scx_brep::{
 };
 use scx_forms::fill::basis::{TensorBasis, Term};
 use scx_forms::fill::linkage::{Jet, MAX_CONTINUITY};
+use scx_num::binomial::binomial;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
@@ -3257,14 +3258,13 @@ fn energy_of(patch: &Patch, m: usize) -> Result<Vec<(usize, usize, f64)>, PatchE
             .unwrap_or(0.0)
     };
     let [cu, cv] = patch.counts;
-    let binom = |k: usize| (0..k).fold(1.0, |c, i| c * (m - i) as f64 / (i + 1) as f64);
     let mut out = Vec::new();
     for i in 0..cu {
         for k in 0..cu {
             for j in 0..cv {
                 for l in 0..cv {
                     let e: f64 = (0..=m)
-                        .map(|r| binom(r) * at(&gu, r, i, k) * at(&gv, m - r, j, l))
+                        .map(|r| binomial(m, r) * at(&gu, r, i, k) * at(&gv, m - r, j, l))
                         .sum();
                     if e != 0.0 {
                         out.push((i * cv + j, k * cv + l, e));

@@ -46,13 +46,14 @@ use scx_num::Length;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{
     CanalError, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin, SpineMap,
 };
 use scx_surface::{
-    Cone, Cylinder, Definition, Motion, Plane, Sphere, Surface, SurfaceError, Torus,
+    Cone, Cylinder, Definition, Motion, Plane, ProceduralError, Sphere, Surface, SurfaceError,
+    Torus,
 };
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
@@ -202,6 +203,26 @@ pub(crate) fn take_n<const N: usize, R: Source>(r: &mut R) -> Result<[f64; N], R
     Ok(out)
 }
 
+/// A point's three numbers, `x` first.
+pub(crate) fn put_point<S: Sink>(w: &mut S, p: Point3) -> Result<(), WriteError> {
+    put_all(w, &[p.x, p.y, p.z])
+}
+
+pub(crate) fn take_point<R: Source>(r: &mut R) -> Result<Point3, ReadError> {
+    let [x, y, z] = take_n::<3, R>(r)?;
+    Ok(Point3::new(x, y, z))
+}
+
+/// A vector's three numbers, `x` first.
+pub(crate) fn put_vec<S: Sink>(w: &mut S, v: Vec3) -> Result<(), WriteError> {
+    put_all(w, &[v.x, v.y, v.z])
+}
+
+pub(crate) fn take_vec<R: Source>(r: &mut R) -> Result<Vec3, ReadError> {
+    let [x, y, z] = take_n::<3, R>(r)?;
+    Ok(Vec3::new(x, y, z))
+}
+
 pub(crate) fn put_sense<S: Sink>(w: &mut S, sense: Sense) {
     w.tag(match sense {
         Sense::Forward => SenseTag::Forward,
@@ -234,9 +255,32 @@ pub(crate) fn surface_at(at: usize) -> impl FnOnce(SurfaceError) -> ReadError {
     move |e| ReadError::new(at, ReadCause::Surface(Box::new(e)))
 }
 
-/// The error for a value of a kind this crate has no record for: a variant added to a
-/// `#[non_exhaustive]` enum after this module.
-fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
+/// The error of a procedural face's record that started at `at`.
+pub(crate) fn face_refused(at: usize) -> impl Fn(ProceduralError) -> ReadError + Copy {
+    move |e| surface_at(at)(SurfaceError::Procedural(e))
+}
+
+/// The range of a procedural face's record that started at `at`; one that is not in order is
+/// [`ProceduralError::Range`].
+pub(crate) fn face_range(min: f64, max: f64, at: usize) -> Result<Extent1d, ReadError> {
+    Extent1d::new(min, max).ok_or_else(|| face_refused(at)(ProceduralError::Range { min, max }))
+}
+
+/// The error at `at` for a spelling the writer of `record` never makes.
+pub(crate) fn not_canonical(at: usize, record: &'static str) -> ReadError {
+    ReadError::new(at, ReadCause::NonCanonical { record })
+}
+
+/// `v` as the unit vector a `record` holds, kept to the bit ([`UnitVec3::checked`]). One a
+/// constructor would normalize again would write back as another record, so it is refused
+/// ([`not_canonical`]).
+pub(crate) fn unit_vec(v: Vec3, at: usize, record: &'static str) -> Result<UnitVec3, ReadError> {
+    UnitVec3::checked(v).ok_or_else(|| not_canonical(at, record))
+}
+
+/// The error for a value this crate has no record for: a variant added to a
+/// `#[non_exhaustive]` enum after this crate, or a face its definition does not build again.
+pub(crate) fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
     WriteError::new(w.at(), WriteCause::NoRecord { record })
 }
 

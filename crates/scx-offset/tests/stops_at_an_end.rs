@@ -1197,6 +1197,42 @@ fn a_step_lowered_by_a_translation_is_the_offset() {
     }
 }
 
+/// #3183: where the top of the step stops does not hang on lines drawn on the slope: none, one across it, and a rectangle
+/// on it that divides the edge at the riser. Lowered by 2.5 it takes 250 from each, and says that the slope stays.
+#[test]
+fn a_lowered_step_stops_the_same_with_lines_on_the_slope() {
+    let p = step();
+    let lined = |from: [f64; 3], to: [f64; 3]| {
+        let edges = scx_boolean::Imprint::Edges;
+        let made = with_cx(|cx| scx_boolean::imprint(&p.body, &slab(from, to), edges, cx));
+        let b = made.unwrap().body;
+        assert!(b.faces().len() > p.body.faces().len());
+        b
+    };
+    let bodies = [
+        ("plain", p.body.clone()),
+        (
+            "a line across",
+            lined([5.0, -5.0, -5.0], [30.0, 15.0, 90.0]),
+        ),
+        ("a rectangle", lined([5.0, 2.0, 0.0], [30.0, 8.0, 9.0])),
+    ];
+    for (name, b) in bodies {
+        let f = face_at(&b, p.at);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for call in CALLS {
+                let made = moved(call, &b, f, -2.5, PastEnd::Stop, proofs);
+                let (made, warnings) = made.unwrap_or_else(|e| panic!("{name} {call}: {e}"));
+                let got = vol(&made);
+                assert!((got - 1450.0).abs() < 1e-6, "{name} {call}: {got}");
+                let left = [(Entity::Face(f), LeftAtEnd::Stock)];
+                assert_eq!(said(&warnings), left, "{name} {call}");
+                sound(name, &made);
+            }
+        }
+    }
+}
+
 /// A plate with a rib on it, 10 wide, its foot at x = 25 rounded by 3.
 fn rib() -> Brep {
     let both = union(

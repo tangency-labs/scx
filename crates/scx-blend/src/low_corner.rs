@@ -1272,6 +1272,11 @@ fn on_part(e: InsertError, on: &BTreeMap<EdgeId, EdgeId>, low: &LowTop) -> Inser
     if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) {
         return e;
     }
+    if e.end_unread()
+        && let Some(edge) = on.values().next()
+    {
+        return e.end_on_part(*edge);
+    }
     if let InsertError::TooLarge { edge, fits, .. } = e
         && let Some(edge) = on.get(&edge)
     {

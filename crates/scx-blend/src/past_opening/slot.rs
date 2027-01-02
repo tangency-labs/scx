@@ -21,6 +21,21 @@
 //! floor is refused by name. Over a hole in the floor or a step down that the blend does not reach the
 //! filling lies and leaves it as it is; one that it reaches is that refusal.
 //!
+//! **Which chamfers are one** is told by what each takes on each side of the edge, not by how it was
+//! asked: two lengths are the same from either piece where each lies on the face that the two pieces
+//! share ([`super::BySide`]). How far a blend reaches is its larger length.
+//!
+//! **A floor that begins farther in** ([`Reader::step`], #4685) lies over the nearer floors, as behind a
+//! deeper front. Under it a wedge of the part is left that the blend takes its share of. Where the blend
+//! reaches such a floor, by a bound of its border, and it goes on past the blend, the filling goes down
+//! past the blend round all that stands there. What hangs together with the floor is the part's own up to
+//! the floor's level; what rises over that, or stands apart, is a post and is kept whole
+//! ([`Slot::posts`]). A floor that ends before the blend does is a sill, which is a post too. Two such
+//! floors count where one leads down from the other; else the blend is refused by name.
+//! A slot whose floor is not read so is refused by name too, since ends on its walls would leave what the
+//! blend reaches of it. Not where both ends are run on ([`crate::EndStyle::RunOn`]) and each piece is built on
+//! over the floor after the blend ([`crate::crease::rising`]), or refused by that.
+//!
 //! **Where something stands in it** (a post on the floor, #3597), what counts at a convex edge is
 //! whether the blend reaches it, in a slot that the blend passes under. Before what begins past the
 //! blend, by the points read of it, the filling stops, whatever that is. What stands beside or over
@@ -48,8 +63,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use scx_base::union_find;
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, Loop, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, Loop, RegionId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
@@ -61,10 +77,10 @@ use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
-use super::lone_piece::{BesideWhy, Feet, Forms, Side, about, allowance, resolved};
+use super::lone_piece::{BesideWhy, Feet, Forms, Side, about, allowance, resolved, widest};
 use super::{
-    FIND, MARGIN, Meter, PastOpening, Quadric, Step, alike, constant, end_onward, faces_of,
-    free_ends,
+    FIND, MARGIN, Meter, PastOpening, Quadric, Step, alike_across, end_onward, faces_of, free_ends,
+    reach_of,
 };
 use crate::carry_on::{stopped, stops};
 use crate::insert::InsertError;
@@ -123,6 +139,9 @@ pub(crate) struct Slot {
     own: bool,
     /// What the blend takes beside the edge.
     takes: Takes,
+    /// The flat floors that begin farther in, over the ones before them, and that the blend reaches: a point
+    /// of each and its outward normal. What of the part lies under all of them there is no post.
+    step: Vec<Level>,
     /// The opening read along another edge of its wall, where that gives a section too.
     other: Option<Box<Self>>,
 }
@@ -222,6 +241,12 @@ struct End<'a> {
 }
 
 impl End<'_> {
+    /// Whether the two ask one blend, the first face of one going on as the first of the other, or,
+    /// `turned`, as its second.
+    fn alike(&self, o: &Self, turned: bool) -> bool {
+        alike_across((self.ask, self.faces), (o.ask, o.faces), turned)
+    }
+
     /// How far `p` lies from the edge in the section through it: across a line, or outward from a
     /// circle's axis there and along the axis.
     fn away(&self, p: Point3) -> Option<Vec3> {
@@ -532,6 +557,12 @@ struct Reader<'a> {
     blocked: bool,
     /// Whether the blend reaches such a hole or step down, or comes too near it to tell.
     pit: bool,
+    /// Whether the opening is read along a floor that begins farther in ([`Reader::step`]): its section goes
+    /// down past the blend, and a face that leads down from the floor or the walls bounds nothing.
+    lowered: bool,
+    /// Whether a floor the blend reaches ends before it does, in a face that leads down: a sill, which stands
+    /// in the blend's way as a post does.
+    sill: bool,
     /// Where the blend being read begins on a straight convex edge between flat faces, and what it takes
     /// there.
     takes: Option<(Point3, Wedge)>,
@@ -550,6 +581,8 @@ impl<'a> Reader<'a> {
             stands: false,
             blocked: false,
             pit: false,
+            lowered: false,
+            sill: false,
             takes: None,
         }
     }
@@ -901,10 +934,17 @@ pub(super) fn out_of(q: &Quadric, (at, n): (Point3, Vec3), points: &[Point3]) ->
         })
 }
 
+/// Which ends of the picked edges are asked to stop there, and from which the blend is built on up after it is made.
+#[derive(Clone, Copy)]
+pub(crate) struct Styles<'a> {
+    pub(crate) stops_at: AtEnd<'a>,
+    pub(crate) built_on: AtEnd<'a>,
+}
+
 /// The slots between picked pieces of one edge that their blend reaches past
 /// ([module docs](self)). A pair is read by its own two asks, one constant size and section;
 /// what else the call asks, and at what size, does not matter to it. `spent` is what the reading of
-/// the lone ends took of the same limit; `stops_at` tells the ends asked to stop.
+/// the lone ends took of the same limit; `style` tells the ends asked to stop, and those the blend is built on from.
 ///
 /// # Errors
 ///
@@ -912,7 +952,7 @@ pub(super) fn out_of(q: &Quadric, (at, n): (Point3, Vec3), points: &[Point3]) ->
 /// read as simpler ones, a spent budget and a stop.
 pub(crate) fn slots(
     body: &Brep,
-    (asks, stops_at): (&[BlendAsk], &dyn Fn(EdgeId, VertexId) -> bool),
+    (asks, style): (&[BlendAsk], Styles<'_>),
     forms: &mut Forms,
     spent: u64,
     cx: &mut Cx<'_>,
@@ -932,7 +972,7 @@ pub(crate) fn slots(
     let found = read_all(
         body,
         (&ask_of, &picked, free),
-        stops_at,
+        style,
         forms,
         (spent, &mut budget),
         cx,
@@ -952,7 +992,7 @@ type Free = (EdgeId, VertexId, [FaceId; 2], FaceId);
 fn read_all(
     body: &Brep,
     (ask_of, picked, free): (&BTreeMap<EdgeId, &BlendAsk>, &BTreeSet<EdgeId>, Vec<Free>),
-    stops_at: &dyn Fn(EdgeId, VertexId) -> bool,
+    style: Styles<'_>,
     forms: &mut Forms,
     (spent, budget): (u64, &mut Budget),
     cx: &Cx<'_>,
@@ -985,13 +1025,13 @@ fn read_all(
         }
     }
     let pairs = pairs(body, &ends, budget, cx)?;
-    let slots = read_pairs(body, (&pairs, picked), forms, budget, cx)?;
+    let slots = read_pairs(body, (&pairs, picked, style.built_on), forms, budget, cx)?;
     let paired: BTreeSet<(EdgeId, VertexId)> = pairs
         .iter()
         .flat_map(|(a, b, _)| [(a.edge, a.v), (b.edge, b.v)])
         .collect();
     for end in ends.iter().filter(|e| !paired.contains(&(e.edge, e.v))) {
-        open_end(body, (end, picked), stops_at, forms, budget, cx)?;
+        open_end(body, (end, picked), style.stops_at, forms, budget, cx)?;
     }
     Ok(slots)
 }
@@ -1012,7 +1052,7 @@ fn pairs<'e, 'a>(
     let mut out = Vec::new();
     let mut seen: BTreeSet<[usize; 2]> = BTreeSet::new();
     for (i, a) in ends.iter().enumerate() {
-        let Some(reach) = constant(&a.ask.size) else {
+        let Some(reach) = reach_of(&a.ask.size) else {
             continue;
         };
         // the next end along the line, or round the circle the way `a` runs on, whoever asked it
@@ -1036,7 +1076,7 @@ fn pairs<'e, 'a>(
         if let Some((_, j, b, way)) = next
             && (b.edge != a.edge || matches!(way, Way::Turn { .. }))
             && b.wall != a.wall
-            && alike(a.ask, b.ask)
+            && [false, true].into_iter().any(|t| a.alike(b, t))
             && seen.insert([i.min(j), i.max(j)])
         {
             out.push((a, b, way));
@@ -1045,6 +1085,12 @@ fn pairs<'e, 'a>(
     Ok(out)
 }
 
+/// Two ends that face each other, and the way from one to the other.
+type Facing<'a> = (&'a End<'a>, &'a End<'a>, Way);
+
+/// What is asked of an end of an edge.
+type AtEnd<'a> = &'a dyn Fn(EdgeId, VertexId) -> bool;
+
 /// The slots of `pairs` that are read ([`Reader::slot`]).
 ///
 /// # Errors
@@ -1052,14 +1098,14 @@ fn pairs<'e, 'a>(
 /// As [`slots`].
 fn read_pairs(
     body: &Brep,
-    (pairs, picked): (&[(&End<'_>, &End<'_>, Way)], &BTreeSet<EdgeId>),
+    (pairs, picked, built_on): (&[Facing<'_>], &BTreeSet<EdgeId>, AtEnd<'_>),
     forms: &mut Forms,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Pairs, InsertError> {
     let (mut found, mut high) = Pairs::default();
     for &(a, b, way) in pairs {
-        let Some(reach) = constant(&a.ask.size) else {
+        let Some(reach) = reach_of(&a.ask.size) else {
             continue;
         };
         let mut reader = Reader::new(body, forms, budget);
@@ -1074,7 +1120,9 @@ fn read_pairs(
             });
         }
         // so it would where a slot is not read for a hole in its floor
-        if reader.blocked && reader.under && slot.is_none() {
+        // (run on, each piece is built on from there over the floor, or refused by that)
+        let joined = built_on(a.edge, a.v) && built_on(b.edge, b.v);
+        if reader.blocked && reader.under && slot.is_none() && !joined {
             return Err(InsertError::BesideOpening {
                 edge: a.edge,
                 wall: a.wall,
@@ -1121,13 +1169,13 @@ fn read_pairs(
 fn open_end(
     body: &Brep,
     (end, picked): (&End<'_>, &BTreeSet<EdgeId>),
-    stops_at: &dyn Fn(EdgeId, VertexId) -> bool,
+    stops_at: AtEnd<'_>,
     forms: &mut Forms,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
     let d = end.onward;
-    let Some(reach) = constant(&end.ask.size).filter(|_| !matches!(end.on, Carrier::Other)) else {
+    let Some(reach) = reach_of(&end.ask.size).filter(|_| !matches!(end.on, Carrier::Other)) else {
         return Ok(());
     };
     let near = allowance(body, end.at, reach, cx);
@@ -1350,6 +1398,29 @@ type Sided = (Quadric, Vec3);
 /// A floor, or the wall the walk over them ends on: the face, the edge it is met in, its form.
 type Floor = (FaceId, EdgeId, Quadric);
 
+/// A floor that begins farther in ([`Reader::step`]): the run it is met along, the walk over it to the other
+/// wall, and its plane.
+type Farther = (Vec3, Vec<Floor>, Level);
+
+/// The plane of a floor that begins farther in.
+#[derive(Debug, Clone, Copy)]
+struct Level {
+    /// A point of it, and its outward normal.
+    on: Point3,
+    n: Vec3,
+    /// The run it goes in along, and how far the blend reaches along that, from the edge.
+    run: Vec3,
+    need: [f64; 2],
+}
+
+impl Level {
+    /// Whether `p`, seen from the edge at `at`, lies past the blend along the run.
+    fn is_past(&self, p: Point3, at: Point3, fine: f64) -> bool {
+        let h = (p - at).dot(self.run);
+        h < self.need[0] - fine || h > self.need[1] + fine
+    }
+}
+
 /// The filling's end on one side of the blend, along the run.
 #[derive(Default)]
 struct Stop {
@@ -1461,6 +1532,10 @@ impl Reader<'_> {
         if !(in_order || (one(f0, g1)? && one(f1, g0)?)) {
             return Ok(None);
         }
+        // the same lengths on the other sides are another blend, which ends on its wall
+        if !a.alike(b, !in_order) {
+            return Ok(None);
+        }
         // one surface to a millionth of the gap, and no step between the pieces that is seen
         let steps = faces.iter().any(|(q, n)| {
             let [lo, hi] = out_of(q, (a.at, *n), &[b.at]);
@@ -1483,6 +1558,7 @@ impl Reader<'_> {
         let Some(corners) = about(&sides, a.onward, size, bend) else {
             return Ok(None);
         };
+        let reach = widest(size, &corners);
         // what goes on over a ceiling is left out by a blend that ends on the walls
         if bend == Bend::Concave
             && matches!(way, Way::Line(_))
@@ -1516,6 +1592,58 @@ impl Reader<'_> {
             (way, flat_rails.is_some()),
         );
         self.takes = takes.wedge().map(|wedge| (a.at, wedge));
+        // a floor that begins farther in, over what lies before it, and that the blend reaches there
+        // perf: #4685: at a wall with more than one border along a run, the walk over each that begins
+        // farther in; the heights of a floor's border where that leads to the other wall at once
+        let mut steps: Vec<Farther> = Vec::new();
+        if let Some(wedge) = takes.wedge() {
+            for &(e, _) in &starts {
+                let Some(run) = self.straight(e, near) else {
+                    continue;
+                };
+                if run.dot(walls[1].0).abs() > FIND
+                    || !self.is_farther(e, (a, run), &starts, (near, fine), cx)?
+                {
+                    continue;
+                }
+                let Some((chain, on)) = self.step(
+                    (a, b, way),
+                    (e, run, &starts),
+                    (wedge, &corners, &walls),
+                    (near, fine),
+                    cx,
+                )?
+                else {
+                    continue;
+                };
+                let known = |c: &[Floor]| c.first().map(|c| c.0) == chain.first().map(|c| c.0);
+                if !steps.iter().any(|(_, c, _)| known(c)) {
+                    steps.push((run, chain, on));
+                }
+            }
+        }
+        if !steps.is_empty() && !self.sill {
+            self.lowered = true;
+            let mut read = None;
+            if let Some(step) = self.one_step(&steps, fine, cx)? {
+                for (run, chain, _) in &steps {
+                    read = self.prism(
+                        (a, way, &corners),
+                        (&walls, &faces, bend),
+                        (*run, chain),
+                        (reach, near, fine),
+                        cx,
+                    )?;
+                    if let Some(read) = &mut read {
+                        (read.takes, read.step) = (takes, step);
+                        break;
+                    }
+                }
+            }
+            // the ordinary blend would leave what it reaches of the floor
+            (self.under, self.blocked) = (true, true);
+            return Ok(read);
+        }
         for &(e, _) in &starts {
             let Some(run) = self.straight(e, near) else {
                 continue;
@@ -1779,7 +1907,7 @@ impl Reader<'_> {
         (near, fine): (f64, f64),
         cx: &Cx<'_>,
     ) -> Result<bool, InsertError> {
-        let Some(reach) = constant(&end.ask.size) else {
+        let Some(reach) = reach_of(&end.ask.size) else {
             return Ok(false);
         };
         let [f, g] = end.faces;
@@ -2292,9 +2420,12 @@ impl Reader<'_> {
         let rise = self.rises((e, at), [g, f], cx)?;
         let rises = rise > FIND;
         self.stands |= rises;
-        self.blocked |= !rises;
+        self.blocked |= !rises && !self.lowered;
         if past || rises {
             return Ok(Amid::Stands);
+        }
+        if self.lowered {
+            return Ok(Amid::Under);
         }
         if rise >= -FIND {
             return Ok(Amid::Unread);
@@ -2329,6 +2460,184 @@ impl Reader<'_> {
             let border = self.border(*f, cx)?;
             if border.iter().any(|p| wedge.takes(*p - end.at, fine, 0.0)) {
                 return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The floors of the `steps` that what stands out of them is told by: of one its own. A floor and the face
+    /// that leads down from it, both reached, are one step: what is under both is the part's own, and where one
+    /// of the two goes on past the other, as the top of a nose that stands out of the step does, what lies
+    /// under it there is too. `None` of more, or of two that lie otherwise.
+    fn one_step(&mut self, steps: &[Farther], fine: f64, cx: &Cx<'_>) -> Step<Vec<Level>> {
+        let (one, two) = match steps {
+            [(.., on)] => return Ok(Some(vec![*on])),
+            [one, two] => (one, two),
+            _ => return Ok(None),
+        };
+        if one.2.n.cross(two.2.n).length() <= FIND {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(2);
+        for ((.., level), (_, other, _)) in [(one, two), (two, one)] {
+            let Some(other) = other.first() else {
+                return Ok(None);
+            };
+            let border = self.border(other.0, cx)?;
+            if !border.iter().any(|p| (*p - level.on).dot(level.n) > fine) {
+                out.push(*level);
+            }
+        }
+        Ok((!out.is_empty()).then_some(out))
+    }
+
+    /// The flat floor that the wall of `a` meets in its edge `e` along `run`, with the walk over it to the
+    /// other wall, a point of it and its outward normal: where it goes from wall to wall, lies over every one
+    /// of the borders `all` that begins nearer the picked edge, is reached by the `wedge` the blend takes,
+    /// and goes on past the blend, whose section lies within `corners`. One that ends before that is a sill,
+    /// and stands in the slot.
+    #[allow(clippy::type_complexity)]
+    fn step(
+        &mut self,
+        (a, b, way): (&End<'_>, &End<'_>, Way),
+        (e, run, all): (EdgeId, Vec3, &[(EdgeId, FaceId)]),
+        (wedge, corners, walls): (Wedge, &[Vec3], &[Flat; 2]),
+        (near, fine): (f64, f64),
+        cx: &Cx<'_>,
+    ) -> Step<(Vec<Floor>, Level)> {
+        let Some(chain) = self.chain((a, b, way), (e, run, Bend::Convex), (near, fine), cx)? else {
+            return Ok(None);
+        };
+        let [(f, _, Quadric::Plane { .. }), _] = chain[..] else {
+            return Ok(None);
+        };
+        self.pay(POINTS, cx)?;
+        let Some(&on) = self.points(e).first() else {
+            return Ok(None);
+        };
+        let Some(n) = self.out(f, on, cx)? else {
+            return Ok(None);
+        };
+        let from = self.short_of(e, (a.at, run), cx)?;
+        for &(x, g) in all {
+            self.pay(2 * POINTS, cx)?;
+            let along = self
+                .straight(x, near)
+                .is_some_and(|d| d.cross(run).length() <= FIND);
+            if x != e
+                && along
+                && !a.faces.contains(&g)
+                && self.short_of(x, (a.at, run), cx)? + fine < from
+                && !self.points(x).iter().all(|p| (*p - on).dot(n) < -fine)
+            {
+                return Ok(None);
+            }
+        }
+        let Some(need) = extent(way, (a.at, run), corners, walls) else {
+            return Ok(None);
+        };
+        let level = Level { on, n, run, need };
+        let border = self.border(f, cx)?;
+        let goes_on = border.iter().any(|p| level.is_past(*p, a.at, fine));
+        if !self.is_reached((f, level), (a.at, wedge), fine, cx)? {
+            return Ok(None);
+        }
+        if !goes_on {
+            self.sill |= self.drops((f, e), (a.at, run), (from, fine), cx)?;
+            return Ok(None);
+        }
+        Ok(Some((chain, level)))
+    }
+
+    /// Whether the floor `f`, met in `e` and beginning `from` the edge at `at` along `run`, ends farther on in
+    /// a face that leads down from it: a sill.
+    fn drops(
+        &mut self,
+        (f, e): (FaceId, EdgeId),
+        (at, run): (Point3, Vec3),
+        (from, fine): (f64, f64),
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        for (x, g) in self.across(f, cx)? {
+            self.pay(2 * POINTS, cx)?;
+            let on = self.points(x);
+            let farther = |p: &Point3| (*p - at).dot(run).abs() > from + fine;
+            let Some(&middle) = on.get(3) else { continue };
+            if x != e && on.iter().all(farther) && self.rises((x, middle), [g, f], cx)? < -FIND {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the border of the flat face `f`, in the plane of `level`, comes by more than `fine` into what the
+    /// `wedge` takes from the edge at `at`: by a bound of each of its edges, not by points of them. Of a round
+    /// over a floor that leans along the edge the chord's side is asked, which holds all it takes.
+    fn is_reached(
+        &mut self,
+        (f, level): (FaceId, Level),
+        (at, wedge): (Point3, Wedge),
+        fine: f64,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let [r0, r1] = wedge.rails;
+        let along = r0.cross(r1);
+        // from the edge toward the chord, and how far that is
+        let chord = (r1 - r0).cross(along).normalized().map(|toward| {
+            let far = Vec3::from(toward).dot(r0);
+            if far < 0.0 {
+                (-toward, -far)
+            } else {
+                (toward, far)
+            }
+        });
+        let Some(chord) = chord else {
+            return Ok(false);
+        };
+        let circle = || {
+            // on the floor, square to the edge and away from it: where the round's circle comes up through it,
+            // no farther than the chord does
+            let toward = along.cross(level.n).normalized()?;
+            let toward = if (r0 + r1).dot(toward.into()) < 0.0 {
+                -toward
+            } else {
+                toward
+            };
+            let centre = (r0 + r1) * (r0.dot(r0) / (r0.dot(r0) + r0.dot(r1)));
+            let high = (level.on - at - centre).dot(level.n);
+            let half = (r0 - centre).length_squared() - high * high;
+            let to_chord = Vec3::from(chord.0);
+            let share = to_chord.dot(toward.into());
+            let straight = along.dot(level.n).abs() <= FIND * along.length();
+            (wedge.round && straight && half >= 0.0 && share > FIND).then(|| {
+                let on_chord =
+                    (chord.1 - (level.on - at).dot(level.n) * level.n.dot(to_chord)) / share;
+                (
+                    toward,
+                    on_chord.min(centre.dot(toward.into()) - half.sqrt()),
+                )
+            })
+        };
+        let (toward, far) = circle().unwrap_or(chord);
+        let body = self.body;
+        let loops = body.face(f).into_iter().flat_map(scx_brep::Face::loops);
+        for u in loops.flat_map(Loop::uses) {
+            self.pay(1, cx)?;
+            let Some(EdgeShape::Curve { curve, interval }) =
+                body.edge(u.edge().id()).map(scx_brep::Edge::shape)
+            else {
+                continue;
+            };
+            let read = curve.heights_over(*interval, at, toward, 0.25 * fine, self.budget, cx.stop);
+            match read {
+                // (one not read counts as reached)
+                Ok(read) if read.as_ref().is_none_or(|h| h.least.hi < far - fine) => {
+                    return Ok(true);
+                }
+                Ok(_) => {}
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                Err(CurveError::Exhausted(x)) => return Err(x.into()),
+                Err(_) => return Ok(true),
             }
         }
         Ok(false)
@@ -2937,6 +3246,19 @@ impl Reader<'_> {
             [reaches(last, rise_b, y), reaches(first, rise_a, y)]
         };
         let mut outline = feet.clone();
+        if self.lowered {
+            // down past the blend: what of the part lies there, under the floor too, is filled round
+            let low = corners
+                .iter()
+                .map(|c| flat(o + *c).y)
+                .fold(first.y.min(last.y), f64::min)
+                - past;
+            let (left, right) = (reaches(first, rise_a, low), reaches(last, rise_b, low));
+            if right.x - left.x <= fine {
+                return Ok(None);
+            }
+            outline = vec![left, right];
+        }
         outline.extend(tops);
         let area: f64 = outline
             .iter()
@@ -3076,6 +3398,7 @@ impl Reader<'_> {
             round: false,
             own: below_own,
             takes: Takes::Untold,
+            step: Vec::new(),
             other: None,
         }))
     }
@@ -3089,7 +3412,158 @@ fn meet((p, a, b): (Point2, f64, f64), (q, c, d): (Point2, f64, f64)) -> Option<
     (det.abs() > FIND).then(|| Point2::new((s * d - b * t) / det, (a * t - s * c) / det))
 }
 
+/// How far along `run` from `o` the lines of a blend whose section has the `corners` lie between the two
+/// `walls`; `None` where one does not meet both.
+fn extent(
+    way: Way,
+    (o, run): (Point3, Vec3),
+    corners: &[Vec3],
+    walls: &[Flat; 2],
+) -> Option<[f64; 2]> {
+    let [(n0, w0), (n1, w1)] = *walls;
+    let mut need = [f64::INFINITY, f64::NEG_INFINITY];
+    for c in corners {
+        let p = o + *c;
+        let ends = [way.meets(p, n0, w0)?, way.meets(p, n1, w1)?];
+        let [lo, hi] = way.heights(p, ends, (o, run));
+        need = [need[0].min(lo), need[1].max(hi)];
+    }
+    Some(need)
+}
+
 impl Slot {
+    /// Whether the opening was read along a floor that begins farther in, which the blend takes its share of.
+    pub(super) fn has_step(&self) -> bool {
+        !self.step.is_empty()
+    }
+
+    /// Of what is `stood` in the filling, the bodies that the blend may take nothing of. Where a floor begins
+    /// farther in, what hangs together with it is the part's own up to its level, and only what rises over
+    /// that stands there. What is apart from it, as a post before it, stands there whole.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    pub(super) fn posts(&self, stood: Brep, meter: &mut Meter, cx: &mut Cx<'_>) -> Step<Vec<Brep>> {
+        if self.step.is_empty() {
+            return Ok(Some(vec![stood]));
+        }
+        // perf: #4685: where a floor begins farther in, a pass over what of the part is in the filling, and a
+        // copy of each piece of it; where something rises over that floor, a prism and a Boolean
+        let size = (stood.face_slots() + stood.edge_slots() + stood.vertex_slots()) as u64;
+        meter.pay(size, cx)?;
+        let lumps: Vec<RegionId> = stood.lumps().collect();
+        let mut parent: Vec<usize> = (0..lumps.len()).collect();
+        if lumps.len() > 1 {
+            meter.pay(size, cx)?;
+            for c in stood.region_contacts() {
+                meter.pay(lumps.len() as u64, cx)?;
+                let at = c.regions.map(|r| lumps.iter().position(|l| *l == r));
+                if let [Some(i), Some(j)] = at {
+                    union_find::join(&mut parent, i, j);
+                }
+            }
+        }
+        // the floor's own faces there, past the blend
+        let mut floors: Vec<FaceId> = Vec::new();
+        for f in stood.faces() {
+            meter.pay(1, cx)?;
+            let Some(Quadric::Plane { origin, normal }) = Quadric::of(&stood, f.id()) else {
+                continue;
+            };
+            let on: Vec<&Level> = (self.step.iter())
+                .filter(|l| {
+                    normal.cross(l.n).length() <= FIND
+                        && (l.on - origin).dot(l.n).abs() <= self.fine
+                })
+                .collect();
+            if on.is_empty() {
+                continue;
+            }
+            for u in f.loops().flat_map(Loop::uses) {
+                meter.pay(1, cx)?;
+                let past = u.edge().ends().into_iter().any(|v| {
+                    stood.vertex(v).is_some_and(|v| {
+                        on.iter().any(|l| l.is_past(v.point(), self.at, self.fine))
+                    })
+                });
+                if past {
+                    floors.push(f.id());
+                    break;
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for group in union_find::groups(&mut parent, lumps.iter().copied().enumerate()) {
+            let piece = if group.len() == lumps.len() {
+                stood.clone()
+            } else {
+                meter.pay(size, cx)?;
+                match stood.part(&group, cx.doc) {
+                    Ok((piece, _)) => piece,
+                    Err(_) => return Ok(None),
+                }
+            };
+            let of: BTreeSet<RegionId> = group.into_iter().collect();
+            if !floors.iter().any(|f| super::in_lumps(&stood, *f, &of)) {
+                out.push(piece);
+                continue;
+            }
+            for at in &self.step {
+                let Some(over) = self.over_the_step(&piece, *at, meter, cx)? else {
+                    return Ok(None);
+                };
+                out.extend(over);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// What of `piece` rises over the floor's plane: none where that is not seen.
+    fn over_the_step(
+        &self,
+        piece: &Brep,
+        Level { on, n, run, .. }: Level,
+        meter: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Step<Option<Brep>> {
+        let Some(frame) = Frame::new(on, n, run) else {
+            return Ok(None);
+        };
+        let Some((moved, _)) = super::in_frame(piece, &frame, meter, cx)? else {
+            return Ok(None);
+        };
+        let (mut rises, mut far) = (false, self.reach);
+        for f in moved.faces() {
+            meter.pay(1, cx)?;
+            let Some(held) = meter.tight_box(&moved, f.id(), cx)? else {
+                return Ok(None);
+            };
+            // (a face's box is wider than the face by the resolution itself)
+            rises |= held.max().z > 2.0 * self.fine;
+            for p in [held.min(), held.max()] {
+                far = far.max(p.x.abs()).max(p.y.abs()).max(p.z.abs());
+            }
+        }
+        if !rises {
+            return Ok(Some(None));
+        }
+        let far = 2.0 * far;
+        let corners = [[-far, -far], [far, -far], [far, far], [-far, far]];
+        let corners = corners.map(|[x, y]| Point2::new(x, y));
+        let next = corners.iter().cycle().skip(1);
+        let outline = corners
+            .iter()
+            .zip(next)
+            .map(|(p, q)| Segment::line(*p, *q))
+            .collect();
+        let Some(under) = meter.prism(&frame, outline, Vec::new(), [-far, 0.0], cx)? else {
+            return Ok(None);
+        };
+        let over = meter.op(piece, &under, scx_boolean::BooleanOp::Subtract, cx)?;
+        Ok(over.map(|o| Some(o.body).filter(|b| b.faces().len() > 0)))
+    }
+
     /// Whether `stood`, that stands in the filling, is in the blend's way. Between flat faces a chamfer or
     /// a round is seen to take something of it at a corner of it or at one of the points read of its edges,
     /// each edge paid for first; and of another section it is not shown to be clear ([`Self::is_clear`]).
@@ -3256,6 +3730,12 @@ mod tests {
     use super::*;
     use crate::Chamfer;
 
+    /// No end asked for a style.
+    const UNASKED: Styles<'static> = Styles {
+        stops_at: &|_, _| false,
+        built_on: &|_, _| false,
+    };
+
     /// Of three pieces of a block's edge, two parted by a slot 1 deep and the third by a bore, the
     /// two beside the slot are picked for a chamfer of 2: one pair across a slot and one lone end.
     /// Both readings are on one balance: what they take together is enough, a unit less is not,
@@ -3299,7 +3779,7 @@ mod tests {
             let mut forms = Forms::default();
             let ends = lone_ends(&body, &asks, &mut forms, &mut cx).unwrap();
             let first = cx.scratch.charged();
-            let found = slots(&body, (&asks, &|_, _| false), &mut forms, first, &mut cx);
+            let found = slots(&body, (&asks, UNASKED), &mut forms, first, &mut cx);
             (
                 ends.len(),
                 first,
@@ -3362,13 +3842,7 @@ mod tests {
         let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
         let mut scratch = Scratch::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-        let found = slots(
-            body,
-            (asks, &|_, _| false),
-            &mut Forms::default(),
-            0,
-            &mut cx,
-        );
+        let found = slots(body, (asks, UNASKED), &mut Forms::default(), 0, &mut cx);
         (cx.scratch.charged(), found.map(|(s, _)| s.len()))
     }
 
@@ -3453,10 +3927,8 @@ mod tests {
             },
             ..ask
         }];
-        let (mut found, _) = in_cx(|cx| {
-            let none = |_, _| false;
-            slots(&body, (&asks, &none), &mut Forms::default(), 0, cx).unwrap()
-        });
+        let (mut found, _) =
+            in_cx(|cx| slots(&body, (&asks, UNASKED), &mut Forms::default(), 0, cx).unwrap());
         (body, found.remove(0))
     }
 
@@ -3567,13 +4039,7 @@ mod tests {
             let settings = Settings::new().with_budget(limit);
             let mut scratch = Scratch::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-            let found = slots(
-                &body,
-                (&asks, &|_, _| false),
-                &mut Forms::default(),
-                0,
-                &mut cx,
-            );
+            let found = slots(&body, (&asks, UNASKED), &mut Forms::default(), 0, &mut cx);
             (cx.scratch.charged(), found.map(|(s, _)| s.len()))
         };
         let (whole, found) = read(u64::MAX / 2, &Stop::new());

@@ -132,6 +132,9 @@ impl Implicit {
 /// decided within them is not taken as planar.
 const LEAN_CELLS: usize = 256;
 
+/// The most control points [`Implicit::planar_paid`] reads between two asks of its `pay`.
+const BLOCK: usize = 256;
+
 /// Whether every normal of `s` over `e` is proved within 45 degrees of the third axis of
 /// `axes`, on one side of the plane of the other two: with the partials read along the axes,
 /// `S_u = (a, b, p)` and `S_v = (c, d, q)`, the normal's part along the third is `a d - b c`
@@ -139,17 +142,32 @@ const LEAN_CELLS: usize = 256;
 /// ([`Surface::along_form`], the surface's own partials, not the clipped net's differences,
 /// which are rounding on a strip a few ulps wide), and over quarters where that does not
 /// settle a cell.
-fn leans_under(s: &Surface, e: Extent2d, axes: [Vec3; 3]) -> bool {
+///
+/// `pay` is asked before each cell is read.
+///
+/// # Errors
+///
+/// `pay`'s, at once.
+fn leans_under<E>(
+    s: &Surface,
+    e: Extent2d,
+    axes: [Vec3; 3],
+    pay: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
     let mut up = None;
     let mut read = 0;
     let mut cells = vec![e];
     while let Some(cell) = cells.pop() {
         read += 1;
-        let Some(form) = s.along_form(cell).filter(|_| read <= LEAN_CELLS) else {
-            return false;
+        if read > LEAN_CELLS {
+            return Ok(false);
+        }
+        pay()?;
+        let Some(form) = s.along_form(cell) else {
+            return Ok(false);
         };
         let [Some(x), Some(y), Some(z)] = axes.map(|d| form.along(d)) else {
-            return false;
+            return Ok(false);
         };
         let j = x.du * y.dv - y.du * x.dv;
         let size = |p: Ivl, q: Ivl| (p * p + q * q).sqrt();
@@ -158,7 +176,7 @@ fn leans_under(s: &Surface, e: Extent2d, axes: [Vec3; 3]) -> bool {
         let least = j.lo.max(-j.hi);
         if least > 0.0 && lean.hi <= least {
             if *up.get_or_insert(j.lo > 0.0) != (j.lo > 0.0) {
-                return false;
+                return Ok(false);
             }
             continue;
         }
@@ -173,18 +191,37 @@ fn leans_under(s: &Surface, e: Extent2d, axes: [Vec3; 3]) -> bool {
         for us in us.windows(2) {
             for vs in vs.windows(2) {
                 let (&[u0, u1], &[v0, v1]) = (us, vs) else {
-                    return false;
+                    return Ok(false);
                 };
                 let Some(part) =
                     Extent2d::from_bounds(u0, v0, u1, v1).filter(|_| u0 < u1 && v0 < v1)
                 else {
-                    return false;
+                    return Ok(false);
                 };
                 cells.push(part);
             }
         }
     }
-    true
+    Ok(true)
+}
+
+/// The last of `points` whose `size` no other exceeds, `pay` asked before each [`BLOCK`] of them.
+fn farthest<E>(
+    points: &[Vec3],
+    size: impl Fn(Vec3) -> f64,
+    pay: &mut dyn FnMut(u64) -> Result<(), E>,
+) -> Result<Option<Vec3>, E> {
+    let mut most: Option<(f64, Vec3)> = None;
+    for block in points.chunks(BLOCK) {
+        pay(block.len() as u64)?;
+        for &p in block {
+            let d = size(p);
+            if most.is_none_or(|(m, _)| m.total_cmp(&d).is_le()) {
+                most = Some((d, p));
+            }
+        }
+    }
+    Ok(most.map(|(_, p)| p))
 }
 
 impl Implicit {
@@ -282,51 +319,77 @@ impl Implicit {
     /// and its fence there (row PF4778: a plane's NURBS twin is crossed as the plane is).
     #[must_use]
     pub fn planar(s: &Surface, e: &Extent2d) -> Option<Self> {
-        let Surface::Nurbs(own) = s else {
-            return None;
-        };
-        let n = s.to_nurbs(e).ok()?;
-        if let Some(w) = n.weights()
-            && !w.points().iter().all(|&w| w.is_finite() && w > 0.0)
-        {
-            return None;
+        let read = Self::planar_paid(s, e, &mut |_| Ok::<_, core::convert::Infallible>(()));
+        match read {
+            Ok(form) => form,
+            Err(never) => match never {},
         }
-        let points: Vec<Vec3> = n
-            .points()
-            .points()
-            .iter()
-            .map(|p| Vec3::new(p[0], p[1], p[2]))
-            .collect();
-        if !points
-            .iter()
-            .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
-        {
-            return None;
+    }
+
+    /// [`Self::planar`] for a caller that pays for the read or may stop it: `pay` is asked for the
+    /// control points of each walk over the net before they are read, by blocks of a few hundred,
+    /// by the patch and by the cell. Only the net's copy over `e`, and the one more where its
+    /// rounding has to be read, are each paid whole.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s, at once.
+    pub fn planar_paid<E>(
+        s: &Surface,
+        e: &Extent2d,
+        pay: &mut dyn FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<Self>, E> {
+        let Surface::Nurbs(own) = s else {
+            return Ok(None);
+        };
+        let all = own.points().points().len() as u64;
+        pay(all)?;
+        let Ok(n) = s.to_nurbs(e) else {
+            return Ok(None);
+        };
+        if let Some(w) = n.weights() {
+            for block in w.points().chunks(BLOCK) {
+                pay(block.len() as u64)?;
+                if !block.iter().all(|&w| w.is_finite() && w > 0.0) {
+                    return Ok(None);
+                }
+            }
+        }
+        let mut points: Vec<Vec3> = Vec::with_capacity(n.points().points().len());
+        for block in n.points().points().chunks(BLOCK) {
+            pay(block.len() as u64)?;
+            for p in block {
+                let p = Vec3::new(p[0], p[1], p[2]);
+                if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+                    return Ok(None);
+                }
+                points.push(p);
+            }
         }
         #[allow(clippy::cast_precision_loss)]
         let count = points.len() as f64;
-        let centre = points
-            .iter()
-            .fold(Vec3::new(0.0, 0.0, 0.0), |c, p| c + *p / count);
-        let length = points
-            .iter()
-            .fold(0.0_f64, |m, p| cmax(m, (*p - centre).length()));
-        if !(length.is_finite() && length > 0.0) {
-            return None;
+        let mut centre = Vec3::new(0.0, 0.0, 0.0);
+        for block in points.chunks(BLOCK) {
+            pay(block.len() as u64)?;
+            centre = block.iter().fold(centre, |c, p| c + *p / count);
         }
-        let a = *points
-            .iter()
-            .max_by(|p, q| (**p - centre).length().total_cmp(&(**q - centre).length()))?
-            - centre;
-        let b = *points.iter().max_by(|p, q| {
-            a.cross(**p - centre)
-                .length()
-                .total_cmp(&a.cross(**q - centre).length())
-        })? - centre;
-        let z = a.cross(b).normalized()?.as_vec();
-        let x = a.normalized()?.as_vec();
-        let y = z.cross(x).normalized()?.as_vec();
-        let x = y.cross(z);
+        let Some(a) = farthest(&points, |p| (p - centre).length(), pay)?.map(|p| p - centre) else {
+            return Ok(None);
+        };
+        let length = a.length();
+        if !(length.is_finite() && length > 0.0) {
+            return Ok(None);
+        }
+        let b = farthest(&points, |p| a.cross(p - centre).length(), pay)?.map(|p| p - centre);
+        let axes = b.and_then(|b| {
+            let z = a.cross(b).normalized()?.as_vec();
+            let x = a.normalized()?.as_vec();
+            let y = z.cross(x).normalized()?.as_vec();
+            Some((y.cross(z), y, z))
+        });
+        let Some((x, y, z)) = axes else {
+            return Ok(None);
+        };
         let rows = [[x.x, x.y, x.z], [y.x, y.y, y.z], [z.x, z.y, z.z]];
         let mut eta = 0.0_f64;
         for (i, r) in rows.iter().enumerate() {
@@ -342,11 +405,14 @@ impl Implicit {
         // value over `|z|`, at least `1 - eta`.
         let zi = [Ivl::from(z.x), Ivl::from(z.y), Ivl::from(z.z)];
         let mut off = 0.0_f64;
-        for p in &points {
-            let d = zi[0] * (Ivl::from(p.x) - Ivl::from(centre.x))
-                + zi[1] * (Ivl::from(p.y) - Ivl::from(centre.y))
-                + zi[2] * (Ivl::from(p.z) - Ivl::from(centre.z));
-            off = cmax(off, d.mag());
+        for block in points.chunks(BLOCK) {
+            pay(block.len() as u64)?;
+            for p in block {
+                let d = zi[0] * (Ivl::from(p.x) - Ivl::from(centre.x))
+                    + zi[1] * (Ivl::from(p.y) - Ivl::from(centre.y))
+                    + zi[2] * (Ivl::from(p.z) - Ivl::from(centre.z));
+                off = cmax(off, d.mag());
+            }
         }
         let norm = Ivl::from(1.0) - Ivl::from(eta);
         let slack = (Ivl::from(off) / norm).hi;
@@ -355,17 +421,25 @@ impl Implicit {
         // stand past `PROOF` of the window, and a flat sheet was not taken as one.
         // perf: one net more for a patch past `PROOF` of its size.
         let by_shape = slack <= PROOF * length;
-        let by_rounding = || Net::of(s, e).is_some_and(|net| slack <= PROOF * length + net.delta);
-        let flat = slack.is_finite() && norm.lo > 0.0 && eta <= 1e-6 && (by_shape || by_rounding());
-        if !flat {
-            return None;
+        if !(slack.is_finite() && norm.lo > 0.0 && eta <= 1e-6) {
+            return Ok(None);
+        }
+        if !by_shape {
+            pay(all)?;
+            if !Net::of(s, e).is_some_and(|net| slack <= PROOF * length + net.delta) {
+                return Ok(None);
+            }
         }
         // The surface's own distance: over a patch, no more than the most of `z . (H - c W) / W`
         // over its coefficients. Never read from the clipped points, which round apart from it.
         // perf: one more reading of the window's spans for a patch taken as a plane.
         let c = [centre.x, centre.y, centre.z].map(Ivl::from);
         let (mut own_off, mut far, mut lean) = (0.0_f64, 0.0_f64, 1.0_f64);
-        for held in Held::over(own, e)? {
+        let Some(patches) = Held::over_paid(own, e, pay)? else {
+            return Ok(None);
+        };
+        for held in patches {
+            pay(held.net.len() as u64)?;
             for (h, w) in &held.net {
                 let d = h
                     .iter()
@@ -382,20 +456,21 @@ impl Implicit {
         let own_slack = (Ivl::from(own_off) / norm).hi;
         let room = PROOF * length + rounds;
         if !own_slack.is_finite() || !room.is_finite() || own_slack > room {
-            return None;
+            return Ok(None);
         }
         let slack = cmax(slack, own_slack);
-        if !leans_under(s, *e, [x, y, z]) || super::algebraic::wraps(s, e, slack) {
-            return None;
+        if !leans_under(s, *e, [x, y, z], &mut || pay(all))? || super::algebraic::wraps(s, e, slack)
+        {
+            return Ok(None);
         }
-        Some(Self {
+        Ok(Some(Self {
             origin: [centre.x, centre.y, centre.z],
             rows,
             shape: Shape::Plane,
             eta,
             slack,
             by_rounding: !by_shape,
-        })
+        }))
     }
 
     /// Whether the form is the plane of a patch so small that only the rounding of its points keeps

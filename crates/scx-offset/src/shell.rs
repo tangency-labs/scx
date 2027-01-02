@@ -404,6 +404,7 @@ fn shelled(
     // solidcraft#32524, pin #32578, row `PF4579`). Decided up front from the body's regions
     // and the open faces, not after a refusal.
     let read = tried.refused(cx);
+    let mut whole = BTreeSet::new();
     let made = match crate::by_shell::shell_by_shell(body, open, thickness, join, cx) {
         Ok(Some(done)) => Ok(done),
         Err(e) => Err(e),
@@ -431,7 +432,7 @@ fn shelled(
     }
     .map(|done| read.told(done, cx))
     .and_then(|done| crate::skins::with_lost_pieces(body, open, thickness, join, done, cx))
-    .and_then(|done| over_ledges(body, open, nets, (thickness, join), done, cx))
+    .and_then(|done| over_ledges(body, open, nets, (thickness, join), done, &mut whole, cx))
     .and_then(|done| {
         on_balance(done, cx, |done, budget, cx| {
             declared_openings(body, open, t, done, budget, cx)
@@ -503,7 +504,7 @@ fn shelled(
     }
     .and_then(|done| {
         on_balance(done, cx, |done, budget, cx| {
-            said_thin(body, open, t, done, budget, cx)
+            said_thin(body, open, t, &whole, done, budget, cx)
         })
     })
     .map(|(done, ())| done)
@@ -564,7 +565,8 @@ fn shelled(
 }
 
 /// `done`, the shell of `body` open at `open`, with the whole wall over the ledges beside its openings that
-/// the wall is too wide for (`crate::ledge`).
+/// the wall is too wide for (`crate::ledge`). Each of them that was made whole between planes alone goes into `whole`, with
+/// the side its wall is behind.
 ///
 /// # Errors
 ///
@@ -575,6 +577,7 @@ fn over_ledges(
     nets: Option<&BTreeSet<FaceId>>,
     (thickness, join): (Length, Join),
     done: Done<Shelled>,
+    whole: &mut BTreeSet<[FaceId; 2]>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     if open.is_empty() {
@@ -586,7 +589,7 @@ fn over_ledges(
         crate::ledge::short(body, made, ledges, read, proofs, budget, cx.stop)
     };
     let (mut done, ledges) = on_balance(done, cx, |done, budget, cx| {
-        let found = crate::ledge::narrow(body, &opened, thickness.mm(), budget, cx.stop)?;
+        let found = crate::ledge::narrow(body, &opened, thickness.mm(), *cx.doc, budget, cx.stop)?;
         short(&done.body, found, true, budget, cx)
     })?;
     let Some(refused) = crate::ledge::refusal(&ledges) else {
@@ -601,12 +604,18 @@ fn over_ledges(
     };
     let opened_before = shut(&done, &mut budget, cx);
     let walled = opened_before.and_then(|before| {
-        let walled = crate::ledge::walled(done, &opened, &ledges, &mut budget, cx, |stay, cx| {
-            match crate::by_shell::shell_by_shell(body, stay, thickness, join, cx)? {
+        let walled = crate::ledge::walled(
+            body,
+            done,
+            (&opened, &ledges),
+            thickness.mm() > 0.0,
+            &mut budget,
+            cx,
+            |stay, cx| match crate::by_shell::shell_by_shell(body, stay, thickness, join, cx)? {
                 Some(done) => Ok(done),
                 None => hollowed_once_or_twice(body, stay, nets, (thickness, join), cx),
-            }
-        })?;
+            },
+        )?;
         // the whole wall may not close an opening the shell has, nor be thin over a ledge for all that
         if !shut(&walled, &mut budget, cx)?.is_subset(&before) {
             return Err(refused);
@@ -617,6 +626,7 @@ fn over_ledges(
         Ok(walled)
     });
     done = walled.inspect_err(|_| cx.scratch.note_unreported(budget.used()))?;
+    whole.extend(ledges.iter().filter_map(crate::ledge::Ledge::told));
     // every step of it is on this one balance
     done.report = Report {
         work: budget.used(),
@@ -933,7 +943,8 @@ fn kept_thin(
 }
 
 /// Says of every lip of `done`, the shell of `body` by `t` open at `open`, beside which an inward wall
-/// came out thinner than asked (`crate::strip::opening`, row `PF9220`).
+/// came out thinner than asked (`crate::strip::opening`, row `PF9220`), but for the walls `whole`, each a lip and its side,
+/// that the shell has all of.
 ///
 /// # Errors
 ///
@@ -942,14 +953,16 @@ fn said_thin(
     body: &Brep,
     open: &[FaceId],
     t: f64,
+    whole: &BTreeSet<[FaceId; 2]>,
     done: &mut Done<Shelled>,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(), OffsetError> {
     if t < 0.0 {
         let opened = open.iter().copied().collect();
-        let thin =
-            crate::strip::opening::thin_lips(body, &opened, -t, &done.body, budget, cx.stop)?;
+        let thin = crate::strip::opening::thin_lips(
+            body, &opened, whole, -t, &done.body, budget, cx.stop,
+        )?;
         pay(budget, thin.len() + done.report.warnings.len(), cx.stop)?;
         // a shell made part by part has said its own
         let mut said: BTreeSet<Warning> = done.report.warnings.iter().copied().collect();

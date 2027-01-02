@@ -111,7 +111,8 @@ fn unfolded(part: &(Brep, Vec<EdgeId>), got: Result<Blended, InsertError>) {
     let body = got.unwrap().done.body;
     let doc = Document::default();
     let mut plain = PlainCx::new();
-    let check = scx_check::check_edit(&body, &part.0, &mut plain.cx(&doc), Scope::Feature).unwrap();
+    let check =
+        scx_check::check_edit(&body, &part.0, None, &mut plain.cx(&doc), Scope::Feature).unwrap();
     let folds = |f: &Finding| matches!(f, Finding::FaceFolds { .. });
     assert!(!check.list.iter().any(folds), "{:?}", check.list);
     assert!(check.list.is_empty(), "{:?}", check.list);

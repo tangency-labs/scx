@@ -15,6 +15,7 @@ circles about one axis with those radii at those heights.
 |---|---|---|---|
 | 2026-12-31 | Where do stations go when a rail winds around a pipe at a mitre? | Take equal shares of the chord and the mitre slope for a new loft. | [`LoftRules::mitre_chords`](#a-winding-rail-at-a-mitre) |
 | 2026-12-31 | How is a free loft through three or more curved sections spaced, and how do its ends leave? | As in solidcore, both, for a new loft. A saved one keeps the way it was made. | [`LoftRules::curve_spacing`, `LoftRules::cubic_ends`](#spacing-and-ends) |
+| 2027-01-01 | And one whose ends leave at an angle, with a strength, square or drafted? | The same spacing, for a new loft. A saved one, by 0.11.0 too, keeps the way it was made. | [`LoftRules::curve_spacing_at_ends`](#ends-with-a-condition) |
 | 2026-12-31 | Does it change a loft how a section is drawn: where a circle is cut, or whether a side is one line or two? | No, in a new loft: it is made through the curves drawn whole. Where a whole circle starts can still count, [off one axis](#spacing-and-ends). A saved one keeps the way it was made. | [`LoftRules::whole_curves`](#sections-drawn-in-parts) |
 | 2026-12-31 | Two rails or more run on the walls that the loft has without them, but far round it or at their own pace. What do they do to it? | Nothing, in a new loft. A saved one keeps the way it was made. | [`LoftRules::own_walls`](#rails-on-the-lofts-own-walls) |
 | 2026-12-28 | One rail beside sections that lean to each other: where does the middle run? | It bends along with the sections, in every loft, with no option. | [One rail in a bend](#one-rail-in-a-bend) |
@@ -121,10 +122,14 @@ before it looks at the sections.
 
 **To make a saved loft again**, start from `as_saved()` and ask for the rules that are stored with it, and
 for no others. A rule that isn't stored is off. Never take one from another: that `curve_spacing` is stored
-says nothing of `cubic_ends` or `steady_halves`. So store all of them with every loft.
+says nothing of `cubic_ends` or `steady_halves`. So store all of them with every loft. In version 0.11.0
+`curve_spacing` was for free ends alone, and it was stored with lofts whose ends have a condition too. Those keep the
+spacing by the control points: what they lack is [`curve_spacing_at_ends`](#ends-with-a-condition), which must
+not be given to them.
 
-They are for free ends and closed sections on parallel planes. Sections of straight lines keep their
-spacing. Rails (but for [the walls they are compared with](#rails-on-the-lofts-own-walls)), given stations, motions, end conditions, corners, points and surface lofts are not touched.
+They are for closed sections on parallel planes, the spacing with free ends and
+[with conditioned ones](#ends-with-a-condition). Sections of straight lines keep their
+spacing. Rails (but for [the walls they are compared with](#rails-on-the-lofts-own-walls)), given stations, motions, corners, points, leaning planes and surface lofts are not touched.
 An open surface loft of degree 2 keeps the degree it is asked for.
 
 **How a section is written.** With `curve_spacing`:
@@ -158,6 +163,36 @@ All begun at 0 degrees, by the curves: whole 17,341.842, halves 17,905.767, thir
 sixths 17,698.569. Solidcore gives the same volume in every one of these cases. With `whole_curves` all of them give
 the 17,341.842 of the whole circle. Where a whole circle starts still counts: begun at 90, 180 and 270 degrees it gives
 17,649.414, 17,905.767 and 17,818.196. That is open.
+
+### Ends with a condition
+
+**The question.** An end may leave at an angle, with a strength, square or drafted. Is such a loft spaced by points
+on the curves too? And what of one that only holds together by the control points?
+
+**2027-01-01, in force.** Yes, as in solidcore, for a new loft. It has a rule of its own,
+`LoftRules::curve_spacing_at_ends`, which counts together with `curve_spacing`: `for_new_loft()` asks for it,
+`as_saved()` doesn't, and it isn't among the rules that 0.11.0 stored. A wall that folds, crosses
+itself, comes back through an end or turns too sharply for an edge, so spaced, is refused by name, also where the
+other spacing gives a wall: it never falls back on the control points. As without the rule, a wall that would leave
+the space between the end planes is first taken by the planes' heights, without a word, and then tested. Solidcore
+refuses a conditioned wall that folds too.
+A saved loft keeps the way it was made. Circles 20, 10, 20 at 0, 5, 40, the middle one 3 off the axis and both ends
+square of order 2, were 28,286.149 in 0.11.0 and are so again by its stored rules; new, the wall crosses itself
+and is refused.
+
+Circles 20, 10, 20 at 0, 5, 40, in mm³. By hand, apart from any kernel, the new column is the same to every digit shown:
+
+| First end | By control points | By the curves |
+|---|---|---|
+| strength 1.2 | 19,031.916 | 17,998.965 |
+| 10 degrees | 18,100.978 | 16,785.336 |
+
+A square of 20 with sides bowed in by arcs of radius 26, to circles of 5 and 8 at 20 and 35, with 15 and 30 degrees
+held at the control points, has 5,513.317887 and 5,513.323552, and solidcore saves the second.
+
+**Known when it was decided**, and no reason to ask again by itself: some lofts that were built are refused now.
+Circles 12, 10, 3 at 0, 0.3, 30 with 10 degrees at the first end gave 496.728 drawn whole and 313.731 in thirds, and
+by the curves the wall runs through its own axis. Fewer that were refused are built now.
 
 ## Sections drawn in parts
 

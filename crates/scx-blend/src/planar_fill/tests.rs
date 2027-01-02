@@ -6,8 +6,9 @@
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 
+use super::mvs::{at_degree, mvs_fill_g2};
 use super::saddle::{clear_of_faces, clear_of_kept_face, past_plane, proved_side};
-use super::{FacePlane, FillSide, HomNet, PlanarFill, Work, basis, planar_fill};
+use super::{FacePlane, FillSide, HomNet, PlanarFill, PlanarFillRefusal, Work, basis, planar_fill};
 use crate::fill::FillError;
 
 const TOLERANCE: f64 = 1e-9;
@@ -419,5 +420,119 @@ fn the_box_corner_s_sides_on_its_faces_keep_off_the_rails_and_turn_one_way() {
                 }
             }
         }
+    }
+}
+
+/// The tolerance of a body of the default resolution.
+const APPROX: f64 = 5e-6;
+
+/// A corner of six edges at the origin, 60 degrees apart from above, in turn concave and falling
+/// 0.8 and convex and falling 0.1 for each unit out: rounds of radius 0.5 of the order-2 quintic
+/// section, ended at 1.5.
+fn six_corner() -> Vec<FillSide> {
+    let h = 0.75_f64.sqrt();
+    let edges = [
+        [1.0, 0.0, -0.8],
+        [0.5, h, -0.1],
+        [-0.5, h, -0.8],
+        [-1.0, 0.0, -0.1],
+        [-0.5, -h, -0.8],
+        [0.5, -h, -0.1],
+    ]
+    .map(|e| Vec3::from_array(e).normalized().unwrap().as_vec());
+    (0..6)
+        .map(|m| {
+            let (before, edge, after) = (edges[(m + 5) % 6], edges[m], edges[(m + 1) % 6]);
+            let across = |x: Vec3| (x - edge * x.dot(edge)).normalized().unwrap().as_vec();
+            let (a, b) = (across(before), across(after));
+            // the rails are `r cot` of half the angle between the faces off the edge
+            let off = 0.5 * ((1.0 + a.dot(b)) / (1.0 - a.dot(b))).sqrt();
+            let e = edge * 1.5;
+            let (a, b) = (e + a * off, e + b * off);
+            let section = [a, (a + e) * 0.5, e, e, (e + b) * 0.5, b]
+                .into_iter()
+                .zip([1.0, 0.4, 0.1, 0.1, 0.4, 1.0])
+                .map(|(p, w)| [p.x * w, p.y * w, p.z * w, w])
+                .collect();
+            FillSide {
+                section,
+                toward: -edge,
+                face: FacePlane {
+                    point: Point3::ORIGIN,
+                    normal: before.cross(edge).normalized().unwrap().as_vec(),
+                },
+            }
+        })
+        .collect()
+}
+
+/// The minimum-variation fill takes the least of its degrees that passes every check. At the
+/// step's corner that is 6, its nets those of degree 6 alone to the bit. At six rounds degree 6
+/// has no map; 7 and 8 have one and fold, which does not end the search; 9 is taken.
+#[test]
+fn the_minimum_variation_fill_takes_the_least_degree_that_passes() {
+    let bits = |fill: &PlanarFill| -> Vec<u64> {
+        let nets = fill.nets.iter().flat_map(|net| &net.pts);
+        nets.flatten().map(|x| x.to_bits()).collect()
+    };
+    for (sides, least) in [(step_corner(), 6), (six_corner(), 9)] {
+        let at = |d| worked(|w| at_degree(&sides, Point3::ORIGIN, APPROX, d, w));
+        for d in 6..least {
+            let why = if d == 6 {
+                PlanarFillRefusal::MinimumVariationNoInteriorMap
+            } else {
+                PlanarFillRefusal::MinimumVariationMayFold
+            };
+            assert_eq!(at(d).unwrap_err(), FillError::Planar(why), "degree {d}");
+        }
+        let fill = worked(|w| mvs_fill_g2(&sides, Point3::ORIGIN, APPROX, w)).unwrap();
+        assert_eq!(fill.degree, least);
+        assert_eq!(fill.nets.len(), 2 * sides.len());
+        assert_eq!(bits(&fill), bits(&at(least).unwrap()));
+    }
+}
+
+/// The fill of the step's corner keeps every bit it had before degrees past 6 were tried: a digest
+/// of its nets, taken on the fill of degree 6 alone.
+#[test]
+fn the_minimum_variation_fill_of_degree_6_keeps_its_bits() {
+    let fill = worked(|w| mvs_fill_g2(&step_corner(), Point3::ORIGIN, APPROX, w)).unwrap();
+    let nets = fill.nets.iter().flat_map(|net| &net.pts).flatten();
+    let digest = nets.fold(0_u64, |h, x| {
+        (h.rotate_left(5) ^ x.to_bits()).wrapping_mul(0x517c_c1b7_2722_0a95)
+    });
+    assert_eq!(digest, 0xf706_f084_7792_1775, "{digest:#x}");
+}
+
+/// The round the corner is read from does not choose the degree: each of the six starts has the
+/// same one.
+#[test]
+fn the_degree_does_not_depend_on_the_first_round() {
+    for (mut sides, least) in [(step_corner(), 6), (six_corner(), 9)] {
+        for _ in 0..sides.len() {
+            sides.rotate_left(1);
+            let fill = worked(|w| mvs_fill_g2(&sides, Point3::ORIGIN, APPROX, w)).unwrap();
+            assert_eq!(fill.degree, least);
+        }
+    }
+}
+
+/// Each degree of the minimum-variation fill is paid for and can be stopped: at six rounds, where
+/// degree 6 is given up after one unit and one for each round, a budget of these seven runs out at
+/// degree 7.
+#[test]
+fn every_degree_of_the_minimum_variation_fill_is_charged() {
+    let sides = six_corner();
+    let (stop, set) = (Stop::new(), Stop::new());
+    set.set();
+    for (limit, stop, used) in [(7, &stop, 8), (100, &set, 0)] {
+        let mut budget = Budget::new(limit);
+        let mut work = Work {
+            budget: &mut budget,
+            stop,
+        };
+        let out = mvs_fill_g2(&sides, Point3::ORIGIN, APPROX, &mut work);
+        assert!(matches!(out, Err(FillError::Patch(_))), "{out:?}");
+        assert_eq!(budget.used(), used);
     }
 }

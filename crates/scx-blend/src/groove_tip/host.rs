@@ -491,6 +491,7 @@ impl Slit<'_> {
             // the blend's own chamfer of the wall's whole rim (row PF6269 holds its setbacks)
             let chamfered = cx.metered(budget, |cx| {
                 crate::insert::step_within(&alone, &[whole], &keeping_creases(opts, host), cx)
+                    .map_err(|e| e.end_on_part_of(rim))
             })?;
             if !holds(host, (t0, axis), &chamfered.made, s, zone) {
                 return Err(refused(GrooveTipError::NotHeld, tip, cx));
@@ -632,6 +633,7 @@ impl Slit<'_> {
                     &keeping_creases(opts, host),
                     cx,
                 )
+                .map_err(|e| e.end_on_part_of(rim))
             })?;
             if !holds(host, wall.plane(), &chamfered.made, s, zone) {
                 return Err(refused(GrooveTipError::NotHeld, tip, cx));

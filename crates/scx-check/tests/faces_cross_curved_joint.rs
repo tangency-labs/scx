@@ -10,8 +10,9 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::indexing_slicing)]
 
-use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_check::faces_cross_pairs;
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, FaceId, VertexId};
+use scx_check::{faces_cross, faces_cross_pairs};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::math::Affine;
@@ -25,18 +26,23 @@ struct Bend {
     high: f64,
     lift: f64,
     low: f64,
+    /// How much steeper the wall leaves the edge, over its `y`, at the edge's start; twice that at
+    /// its end.
+    lean: f64,
 }
 
 const BEND: Bend = Bend {
     high: 2.0,
     lift: 0.5,
     low: 0.0,
+    lean: 0.0,
 };
 /// A low arch, a sheet with no lift, and a wall half the resolution under its edge.
 const SUNK: Bend = Bend {
     high: 0.0005,
     lift: 0.0,
     low: 5e-6,
+    lean: 0.0,
 };
 
 /// A wall's `y` and height over the edge at its control points across it, after the first (0, 0).
@@ -118,7 +124,13 @@ fn bent(bend: Bend, round: &[[f64; 2]], wall: Wall, m: &Affine, turned_round: bo
     let across = |u: f64, h: f64| -> Vec<[f64; 3]> {
         core::iter::once([0.0; 2])
             .chain(wall.iter().copied())
-            .map(|[y, g]| [10.0 * u, y, h + g - bend.low])
+            .map(|[y, g]| {
+                [
+                    10.0 * u,
+                    y,
+                    h + g - bend.low + y.abs() * bend.lean * (1.0 + u),
+                ]
+            })
             .collect()
     };
     // Its sides start on the edge's ends, not under them.
@@ -235,6 +247,40 @@ fn a_sheet_trimmed_off_the_crossing_is_clear_and_one_notched_over_most_of_it_is_
         [0.0, 1.0],
     ];
     each_place(|m, round| body(notched, THROUGH, m, round), crossed);
+}
+
+/// 100 m from the origin a wall leaves its sheet, by 1.72e-5 at the edge's start and twice that at
+/// its end, on the sheet's own side and on the other. Both faces stand over the edge by the same
+/// square of the way from it, the wall by `lean (1 + u)` times that way more, so on the one side
+/// they part and on the other they have no `y` in common. The proof clears the pair; turned away
+/// from it for the rounding of such points, the first wall's was left open at this grant.
+#[test]
+fn a_shallow_curved_joint_far_from_the_origin_is_clear_in_few_units() {
+    const X: f64 = 1e5;
+    let lean = 0.97 * 8.0 * f64::EPSILON * X / 1e-5;
+    let bend = Bend {
+        high: 0.0,
+        lift: 1e-4,
+        low: 0.0,
+        lean,
+    };
+    let far = Affine::translation(scx_num::vector3d::Vec3::new(X, 0.0, 0.0));
+    let walls: [Wall; 2] = [&[[-1.0, 0.0], [-2.0, 2.5e-5]], &[[1.0, 0.0], [2.0, 2.5e-5]]];
+    for wall in walls {
+        for turned_round in [false, true] {
+            let b = bent(bend, WHOLE, wall, &far, turned_round);
+            let doc = Document::with_resolution(b.resolution());
+            let settings = Settings::new()
+                .with_proofs(Proofs::Prove)
+                .with_budget(5_000);
+            let (mut scratch, stop) = (Scratch::default(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let found = faces_cross(&b, &mut cx).unwrap();
+            let name = format!("{wall:?}, turned round {turned_round}");
+            clear(&name, &found);
+            assert!(found.spent.work < 1_000, "{name}: {}", found.spent.work);
+        }
+    }
 }
 
 /// Under any budget the pair is clear only where it is proved, and one that crosses is found or

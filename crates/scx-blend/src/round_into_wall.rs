@@ -116,6 +116,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, nurbs_segments};
 use scx_surface::{Plane, Surface};
 
+mod fronts;
 mod other_ends;
 mod run_into;
 mod standing;
@@ -655,9 +656,40 @@ struct EndWall {
     /// Whether the blend ends on the wall's own plane ([`Bound::Around`]): all behind that plane is given
     /// back then, in the edge's own span too, where the wall leans in along the edge (row PF11453).
     on_plane: bool,
+    /// Where the pick's own end is cut on the wall's plane whatever stands at its other end, what of the run stands
+    /// ahead of that plane (#4657).
+    front: Option<fronts::Front>,
     /// The picked edge, its end on the wall, and its unit direction out of it there.
     pick: EdgeId,
     beyond: (Point3, Vec3),
+}
+
+/// The regions `a` of one face with `b` by `how`, as outlines of prisms. `None` where they are not made, or one
+/// is pinched.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn on_face(
+    a: &[Region],
+    b: &Region,
+    how: RegionOp,
+    res: scx_num::units::Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Region>>, InsertError> {
+    let a: Vec<&Region> = a.iter().collect();
+    if a.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    match scx_planar::boolean(&a, &[b], how, res, budget, stop) {
+        // a column whose walls touch along a line is no solid
+        Ok(pieces) if pieces.iter().any(|p| !p.region.pinches().is_empty()) => Ok(None),
+        Ok(pieces) => Ok(Some(pieces.into_iter().map(|p| p.region).collect())),
+        Err(RegionBooleanError::Exhausted(e)) => Err(InsertError::Exhausted(e)),
+        Err(RegionBooleanError::Stopped) => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
+    }
 }
 
 /// A region of the face whose wall is given back, and the one pick it is for (`None`: every pick the
@@ -682,6 +714,7 @@ impl EndWall {
             rounds: Vec::new(),
             ran: Some(0.0),
             on_plane: false,
+            front: None,
             pick,
             beyond: end_on(body, g, pick)?,
         })
@@ -715,20 +748,7 @@ impl EndWall {
             return Ok(None);
         };
         let mut budget = cx.budget();
-        let mut op = |a: &[Region], b: &Region, how| -> Result<Option<Vec<Region>>, InsertError> {
-            let a: Vec<&Region> = a.iter().collect();
-            if a.is_empty() {
-                return Ok(Some(Vec::new()));
-            }
-            match scx_planar::boolean(&a, &[b], how, res, &mut budget, cx.stop) {
-                // a column whose walls touch along a line is no solid
-                Ok(pieces) if pieces.iter().any(|p| !p.region.pinches().is_empty()) => Ok(None),
-                Ok(pieces) => Ok(Some(pieces.into_iter().map(|p| p.region).collect())),
-                Err(RegionBooleanError::Exhausted(e)) => Err(InsertError::Exhausted(e)),
-                Err(RegionBooleanError::Stopped) => Err(InsertError::Stopped),
-                Err(_) => Ok(None),
-            }
-        };
+        let mut op = |a: &[Region], b: &Region, how| on_face(a, b, how, res, &mut budget, cx.stop);
         let mut out = Vec::new();
         let mut give = |found: Vec<Region>, own| out.extend(found.into_iter().map(|r| (r, own)));
         if within {
@@ -824,6 +844,23 @@ impl EndWall {
         };
         leaning_solid(column, outline, &walls, cx)
     }
+}
+
+/// The prism of `column` above the face over `region`, with its outline.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn region_above(
+    column: &WallColumn,
+    region: &Region,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Vec<Segment>, Brep)>, InsertError> {
+    let outline = region.outer().segments().to_vec();
+    let holes = region.holes().iter().map(|h| h.segments().to_vec());
+    let span = [-column.above, 0.0];
+    let made = prism(&column.frame, outline.clone(), holes.collect(), span, cx)?;
+    Ok(made.map(|made| (outline, made)))
 }
 
 /// Where the edge `pick` ends on the foot `g`, and its unit direction out of itself there; `None`
@@ -3285,7 +3322,8 @@ fn clear_of_end_walls(
 /// none.
 ///
 /// `stand`: a pick standing low on the wall's side ([`standing`]) leaves its wall a wall, the
-/// column naming it ([`WallColumn::standing`], row PF6819); `false`, such a wall is none.
+/// column naming it ([`WallColumn::standing`], row PF6819); `false`, such a wall is none. `fronts`: the ends that stop
+/// on their front's plane whatever stands at the others ([`fronts::stopping`]).
 ///
 /// # Errors
 ///
@@ -3294,10 +3332,12 @@ fn plan(
     body: &Brep,
     picked: &[EdgeId],
     (opts, size, carry, stand): (&BlendOptions, f64, Cones, bool),
-    judged: &[Reached],
+    (judged, fronts): (&[Reached], &fronts::Fronts),
     reach: impl Fn(EdgeId, FaceId, &mut Cx<'_>) -> Result<Deep, InsertError>,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<WallColumn>, InsertError> {
+    let front_at =
+        |face: FaceId, foot: EdgeId, pick: EdgeId| fronts.get(&(face, foot, pick)).copied();
     let mut columns = Vec::new();
     let mut loops = opening::Loops::default();
     let mut seen_faces: Vec<FaceId> = Vec::new();
@@ -3690,8 +3730,11 @@ fn plan(
                         let deep = reach(q, f, cx)?;
                         let at = ((f, natural), [g, q]);
                         let set = (opts, resolution);
-                        let mut end =
-                            ends_on(body, at, &of_run, (deep, size), set, &mut loops, cx)?;
+                        let mut end = if front_at(f, g, q).is_some() {
+                            Some((Bound::Around, true))
+                        } else {
+                            ends_on(body, at, &of_run, (deep, size), set, &mut loops, cx)?
+                        };
                         if matches!(end, Some((_, true))) {
                             let own = (deep.most(), size, up);
                             match stop_plane(body, [g, q], own, corners, &frame) {
@@ -3808,6 +3851,7 @@ fn plan(
                         rounds: beside_it,
                         ran,
                         on_plane,
+                        front: front_at(f, g, q),
                         ..end
                     });
                 }
@@ -3999,7 +4043,11 @@ fn plan(
                     let deep = reach(pick, f, cx)?;
                     let at = ((f, natural), [end, pick]);
                     let set = (opts, resolution);
-                    let mut read = ends_on(body, at, &of_run, (deep, size), set, &mut loops, cx)?;
+                    let mut read = if front_at(f, end, pick).is_some() {
+                        Some((Bound::Around, true))
+                    } else {
+                        ends_on(body, at, &of_run, (deep, size), set, &mut loops, cx)?
+                    };
                     if matches!(read, Some((_, true))) {
                         let own = (deep.most(), size, up);
                         match stop_plane(body, [end, pick], own, corners, &frame) {
@@ -4121,6 +4169,7 @@ fn plan(
                             run,
                             ran,
                             on_plane,
+                            front: front_at(f, end, pick),
                             ..wall
                         });
                     }
@@ -4316,7 +4365,7 @@ fn all_standing(
 /// The asks and options of the picks `on`, or of the others (`want` false): each ask with its
 /// edges among them, none left empty; the setbacks along those edges, the corner styles at
 /// their ends. `None` where a law's own edges are parted.
-fn asks_of(
+pub(crate) fn asks_of(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -5960,6 +6009,7 @@ fn gave_nothing(
     cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
     match e.kind() {
+        _ if e.end_unread() => Err(named(e)),
         ErrorKind::Refused | ErrorKind::Unsupported => Ok(()),
         ErrorKind::Defect => Err(named(e)),
         kind => Err(match e {
@@ -6151,7 +6201,18 @@ fn all_into_walls(
         let within = || Deep::Within(cut_reach(p, section.as_ref()));
         Ok(there.map_or_else(within, Deep::Setback))
     };
-    let mut columns = plan(body, &picked, (opts, size, carry, stand), judged, deep, cx)?;
+    // the ends that the blend alone would stop on their front's plane do so here too (#4657); beside a run-on they
+    // are blended by their own routes
+    let fronts = if over {
+        fronts::Fronts::new()
+    } else {
+        let mut budget = cx.budget();
+        let read = fronts::stopping(body, (asks, opts), &each, &mut budget, cx);
+        cx.scratch.note_charged(budget.uncounted());
+        read?
+    };
+    let known = (judged, &fronts);
+    let mut columns = plan(body, &picked, (opts, size, carry, stand), known, deep, cx)?;
     if over {
         let [mine, others] = reading(since, cx, |b, cx| {
             other_ends::taken_away(body, columns, judged, (b, cx.stop))
@@ -6613,7 +6674,28 @@ fn all_into_walls(
         let mut returns: Vec<(Vec<Segment>, Brep, Option<EdgeId>)> = Vec::new();
         let alone = column.feet.len() == 1;
         if opts.wall_foot == WallFoot::Stop {
-            returns.push((column.outer.clone(), above.clone(), None));
+            let ahead = column.ends.iter().filter_map(|end| end.front);
+            let ahead: Vec<fronts::Front> =
+                ahead.filter(|f| f.stands != fronts::Ahead::Kept).collect();
+            if ahead.is_empty() {
+                returns.push((column.outer.clone(), above.clone(), None));
+            } else {
+                // (a column of leaning walls is no region of the face)
+                if column.leaning.is_some() {
+                    return Ok(None);
+                }
+                let mine = picked.iter().zip(&holds).filter(|&(_, &h)| h);
+                let mine: Vec<EdgeId> = mine.map(|(&e, _)| e).collect();
+                let Some(regions) = fronts::held(column, &ahead, &mine, cx)? else {
+                    return Ok(None);
+                };
+                for (region, own) in regions {
+                    let Some((outline, made)) = region_above(column, &region, cx)? else {
+                        return Ok(None);
+                    };
+                    returns.push((outline, made, own));
+                }
+            }
         }
         for end in &column.ends {
             // the blend runs on there, into the wall itself (row PF13029)
@@ -6629,11 +6711,7 @@ fn all_into_walls(
                     return Ok(None);
                 };
                 for (region, own) in regions {
-                    let outline = region.outer().segments().to_vec();
-                    let holes = region.holes().iter().map(|h| h.segments().to_vec());
-                    let span = [-column.above, 0.0];
-                    let made = prism(&column.frame, outline.clone(), holes.collect(), span, cx)?;
-                    let Some(made) = made else {
+                    let Some((outline, made)) = region_above(column, &region, cx)? else {
                         return Ok(None);
                     };
                     returns.push((outline, made, own));
@@ -7077,7 +7155,7 @@ fn all_into_walls(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::{
         BodyqError, Boxed, Carried, Covered, Cut, Foot, Gave, Hull, InsertError, Near, Over,
         PicksOn, Reached, Rim, Rounded, Segment, beyond_open_run, carried_run, closes_to_point,
@@ -7124,7 +7202,7 @@ mod tests {
 
     /// A plate whose outline has a dent of three sides in each of `n` lengths of its front, its top face, and that
     /// face's edges in the outline's order.
-    pub(super) fn dented(n: usize) -> (Brep, FaceId, Vec<EdgeId>) {
+    pub(crate) fn dented(n: usize) -> (Brep, FaceId, Vec<EdgeId>) {
         let ten = |k: usize| 10.0 * f64::from(u32::try_from(k).unwrap());
         let long = ten(n);
         let mut ring = Vec::new();

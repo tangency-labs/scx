@@ -1407,7 +1407,8 @@ pub enum WarningKind {
     /// The blend of the entity, a picked edge of the body the operation was given, stops at the edge's
     /// end `end`, on the plane of the level top the edge ends on, though beside the edge the top comes to rise
     /// within the blend's width (row `PF12983`, Brett D209). What it has not reached stays as it was: `left`.
-    /// Said once each end.
+    /// Said once each end. Said too of a blend with no style asked that ends square to its edge at the bend of an
+    /// end wall, where going on up that wall is not built (#3610): what is past the bend stays.
     ///
     /// The plane may lean: at the foot of a wall that runs on past the end of its plate, over an underside that
     /// rises from there by more than 10 degrees, it is that of the plate's end face (row `PF13257`). `face` is the
@@ -1820,6 +1821,30 @@ pub enum WarningKind {
         at: [Mm; 3],
         /// How many faces it had.
         faces: usize,
+    },
+    /// A part of the face went at once while the rest of it stays: a flat face beside it was moved past
+    /// the place where the two last met near their edge, and now meets it farther on (row `PF13033`,
+    /// issue #3743). A bore's flat end moved in past the shallow groove beside it takes off the crest that
+    /// stands past the groove; moved out past the top of a ridge beside it, it fills the hollow behind. The
+    /// body is right: it is cut off, or filled, flat. The entity is the face, of the body given. One
+    /// warning for each such part, read at the corners of the moved face. Two walls with a part each give
+    /// two; where one part runs on over bent walls side by side it names one of them, the one with the most
+    /// edges there.
+    ///
+    /// The wall falls back behind the place by the resolution or more. One that falls back by between 62/64
+    /// of it and all of it may be said too, one by less never.
+    ///
+    /// A face of which nothing is left is [`FaceUsedUp`](WarningKind::FaceUsedUp) instead.
+    PartOfFaceGone {
+        /// About where the part stood farthest back against the moved face's way, on an edge of the face:
+        /// the top of the crest, x, y and z. Along the way it is read to a 64th of the resolution; across it
+        /// may be off by far more, as the wall is level there.
+        at: [Mm; 3],
+        /// How far the moved face had gone when the part went at that edge, in or out: by less it stays there. Read to
+        /// a 64th of the resolution. `None` where a face at that edge was moved as well.
+        after: Option<Mm>,
+        /// The moved face, an id of the body given.
+        by: FaceId,
     },
     /// A Boolean's two operands touch along a line at the entity, a face of one of them, and the
     /// result does not join them there: a long wall leaning a hair from a flat face is within the

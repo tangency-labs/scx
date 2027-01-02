@@ -45,6 +45,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_surface::Surface;
 
 use super::super::{Bound, Halt, Pair, box_lower};
@@ -131,7 +132,7 @@ fn cone_of(dl: Ivl, dw: Ivl) -> Option<Sector> {
         (dl.hi, dw.lo),
         (dl.hi, dw.hi),
     ] {
-        let rel = (scx_num::fmath::atan2(y, x) - mid + PI).rem_euclid(TAU) - PI;
+        let rel = wrap_angle(scx_num::fmath::atan2(y, x) - mid);
         lo = lo.min(rel);
         hi = hi.max(rel);
     }
@@ -568,7 +569,7 @@ mod tests {
         // The tangent at -14.48 degrees (the circle runs clockwise past its top-right).
         let t = scx_num::fmath::atan2(-2.5, y);
         let mid = |s: Sector| s.from + s.len / 2.0;
-        let turn = |a: f64, b: f64| ((a - b + PI).rem_euclid(TAU) - PI).abs();
+        let turn = |a: f64, b: f64| wrap_angle(a - b).abs();
         let [c0, c1] = bd.cones;
         assert!(
             turn(mid(c0), t + PI).min(turn(mid(c0), t)) < 1e-12,

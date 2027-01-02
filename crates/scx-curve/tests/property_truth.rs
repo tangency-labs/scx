@@ -877,3 +877,54 @@ fn a_curvature_that_jumps_at_a_knot_crosses_there_when_sampled() {
     let got = sampled(&c, ext(0.0, 20.0), Property::Radius(1.0), 1e-9);
     assert_eq!(got, vec![10.0, 10.0 + e]);
 }
+
+/// Row PF14038: the sampled crossings of a spline are its shape's. A parabola with legs `a` at a
+/// right angle has the radius `a` at two places in its span, symmetric about the middle; far from
+/// the parameter 0 they are found too, to the spacing of the stored parameter, where that is
+/// half the span or the whole of it.
+#[test]
+fn sampled_crossings_are_found_where_the_span_holds_few_floats() {
+    let (a, h) = (6e-4, 2f64.powi(-12));
+    let corner = |from: f64| {
+        let (x, y) = (from + 1.0, from + 1.0 + h);
+        let knots = [
+            from,
+            from,
+            from,
+            x,
+            x,
+            y,
+            y,
+            from + 2.0,
+            from + 2.0,
+            from + 2.0,
+        ];
+        let points = [
+            [-10., 0., 0.],
+            [-5., 0., 0.],
+            [0., 0., 0.],
+            [a, 0., 0.],
+            [a, a, 0.],
+            [a, 5., 0.],
+            [a, 10., 0.],
+        ];
+        let knots = KnotVector::new(2, knots.to_vec()).unwrap();
+        let c = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+        let over = ext(x, y);
+        sampled(&Curve::Nurbs(Arc::new(c)), over, Property::Radius(a), 1e-9)
+    };
+    // the radius at the fraction `s` is `2 a (1 - 2 s + 2 s^2)^(3/2)`
+    let off = (0.5 * (0.5_f64.powf(2.0 / 3.0) - 0.5)).sqrt();
+    let want = [0.5 - off, 0.5 + off].map(|s| 1.0 + h * s);
+    close(&corner(0.0), &want, 1e-12);
+    for e in [30, 39, 40] {
+        let from = 2f64.powi(e);
+        let spacing = from.next_up() - from;
+        let found = corner(from);
+        assert!(!found.is_empty(), "none at 2^{e}");
+        for (i, t) in want.iter().enumerate() {
+            let near = found.iter().any(|f| ((f - from) - t).abs() <= spacing);
+            assert!(near, "crossing {i} at 2^{e}: {found:?}");
+        }
+    }
+}

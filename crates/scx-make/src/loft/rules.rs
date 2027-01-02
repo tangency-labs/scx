@@ -23,7 +23,7 @@ const SAME_LENGTH: f64 = 1e-9;
 /// place where a rule changes how a wall is written and not its shape: with [`Self::curve_spacing`],
 /// [`Self::cubic_ends`] or [`Self::whole_curves`], or with no rule at all, it is a cone, and with
 /// [`Self::steady_halves`] or another older rule alone a spline, as those lofts were written before.
-/// [`Self::mitre_chords`] has no bearing on this choice.
+/// [`Self::mitre_chords`] and [`Self::curve_spacing_at_ends`] have no bearing on this choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[allow(clippy::struct_excessive_bools)] // each a rule of its own, asked for alone
@@ -85,10 +85,12 @@ pub struct LoftRules {
     /// the wall so spaced would leave the space between the end planes, which wall is taken instead
     /// can depend on where a circle starts, on one axis too.)
     ///
-    /// It is for a loft between free ends on parallel planes, solid or walls alone, whose sections
-    /// are closed. Two sections are at 0 and 1 either way, sections of straight lines and splines
+    /// It is for a loft of closed sections on parallel planes, solid or walls alone, whose ends are free.
+    /// One with an end that leaves at an angle or with a strength, or is square or drafted, is spaced so
+    /// only with [`Self::curve_spacing_at_ends`] too. Two sections are at 0 and 1 either way, sections of straight lines and splines
     /// without weights are spaced by their control points either way, and it changes nothing along
-    /// rails (but for which walls [`Self::own_walls`] finds them on), with motions, corners, folds or an end condition, to a point, or on a surface loft
+    /// rails (but for which walls [`Self::own_walls`] finds them on), with motions, corners or folds, to a
+    /// point, on planes that lean to each other, or on a surface loft
     /// ([`loft_sheet`](super::loft_sheet)).
     ///
     /// **A section's weights count by their ratios alone**: all of one section multiplied by one number
@@ -170,12 +172,27 @@ pub struct LoftRules {
     /// other rails, lofts without a mitre and [the earlier spacing](Self::weighted_spacing)
     /// alone. A saved loft without this rule keeps its former mitre and stations.
     pub mitre_chords: bool,
+    /// Whether [`Self::curve_spacing`] is also for a loft with an end that leaves at an angle or with a
+    /// strength, or is square or drafted. **A new loft should ask for both.**
+    ///
+    /// Without it such a loft is spaced by its control points, whatever `curve_spacing` says. Version
+    /// 0.11.0 made them so: a loft stored by it has `curve_spacing` and not this rule, and must not be given
+    /// it when it is made again. Without `curve_spacing` it changes nothing.
+    ///
+    /// A wall that folds, crosses itself or turns too sharply for an edge with what its ends ask, so spaced,
+    /// is refused and not spaced by the control points instead
+    /// ([`LoftRefusal::LeaveFolds`](super::LoftRefusal::LeaveFolds),
+    /// [`LoftRefusal::BackThroughEnd`](super::LoftRefusal::BackThroughEnd),
+    /// [`LoftRefusal::WallsCross`](super::LoftRefusal::WallsCross),
+    /// [`LoftRefusal::HeldTooSharp`](super::LoftRefusal::HeldTooSharp)). Where it would leave the space
+    /// between the end planes it is taken by the planes' heights first, as without the rule.
+    pub curve_spacing_at_ends: bool,
 }
 
 impl LoftRules {
     /// The rules for a loft that is made for the first time: [`Self::steady_halves`],
-    /// [`Self::curve_spacing`], [`Self::cubic_ends`], [`Self::whole_curves`], [`Self::own_walls`] and
-    /// [`Self::mitre_chords`].
+    /// [`Self::curve_spacing`], [`Self::cubic_ends`], [`Self::whole_curves`], [`Self::own_walls`],
+    /// [`Self::mitre_chords`] and [`Self::curve_spacing_at_ends`].
     #[must_use]
     pub const fn for_new_loft() -> Self {
         Self::as_saved()
@@ -185,6 +202,7 @@ impl LoftRules {
             .with_whole_curves(true)
             .with_own_walls(true)
             .with_mitre_chords(true)
+            .with_curve_spacing_at_ends(true)
     }
 
     /// None asked for: the rules of a loft that was made before and has none stored with it.
@@ -203,6 +221,7 @@ impl LoftRules {
             whole_curves: false,
             own_walls: false,
             mitre_chords: false,
+            curve_spacing_at_ends: false,
         }
     }
 
@@ -285,6 +304,15 @@ impl LoftRules {
     pub const fn with_mitre_chords(self, mitre_chords: bool) -> Self {
         Self {
             mitre_chords,
+            ..self
+        }
+    }
+
+    /// With [`Self::curve_spacing_at_ends`] as given.
+    #[must_use]
+    pub const fn with_curve_spacing_at_ends(self, curve_spacing_at_ends: bool) -> Self {
+        Self {
+            curve_spacing_at_ends,
             ..self
         }
     }

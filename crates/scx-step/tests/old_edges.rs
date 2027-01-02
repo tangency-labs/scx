@@ -114,7 +114,7 @@ fn join(proofs: Proofs, a: &Brep, b: &Brep) -> Brep {
 
 fn edit(proofs: Proofs, now: &Brep, was: &Brep) -> Findings {
     run(proofs, |cx| {
-        scx_check::check_edit(now, was, cx, Scope::Feature)
+        scx_check::check_edit(now, was, None, cx, Scope::Feature)
     })
     .unwrap()
 }

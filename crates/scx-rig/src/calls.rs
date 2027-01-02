@@ -207,6 +207,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", net_goal: Approx"),
     ("opts", ", wedges: []"),
     ("opts", ", old_ends: []"),
+    ("opts", ", built_on: []"),
     ("opts", ", rim_corner: AsBefore"),
 ];
 
@@ -976,11 +977,15 @@ impl Loaded {
             Op::Check => scx_check::check(self.body("body")?, &mut cx, scope(o)?)
                 .map(|f| findings_answer(&f))
                 .map_err(|e| named!(e)),
-            Op::CheckEdit => {
-                scx_check::check_edit(self.body("body")?, self.body("base")?, &mut cx, scope(o)?)
-                    .map(|f| findings_answer(&f))
-                    .map_err(|e| named!(e))
-            }
+            Op::CheckEdit => scx_check::check_edit(
+                self.body("body")?,
+                self.body("base")?,
+                None,
+                &mut cx,
+                scope(o)?,
+            )
+            .map(|f| findings_answer(&f))
+            .map_err(|e| named!(e)),
             Op::Mass => {
                 let spec = self.mass_spec(o)?;
                 let mut scratch = Scratch::new();

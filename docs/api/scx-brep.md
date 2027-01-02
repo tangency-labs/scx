@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 884 (884 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 887 (887 with a doc comment)
 
 ### Entry-point functions
 
@@ -214,9 +214,11 @@
 | `scx_brep::Draft` | `struct Draft` | [draft.rs](../../crates/scx-brep/src/draft.rs) | A body being edited. |
 | `Draft::new` | `fn new() -> Self` | [draft.rs](../../crates/scx-brep/src/draft.rs) | An empty draft: the outside region alone. |
 | `Draft::finish` | `fn finish(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Checks the draft and stamps it with `doc`'s resolution, and says what the edit changed since the draft was made. |
+| `Draft::finish_within` | `fn finish_within(self, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<(Brep, Changes), Box<Unfinished>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | `finish` within `budget`, until `stop` is set: the same checks in the same order, with the same first failure where neither ends them. Each step is paid for before it is taken: |
 | `Draft::finish_sides_carried` | `fn finish_sides_carried(self, doc: &Document, from: &[&Brep]) -> Result<(Brep, Changes), Box<Unfinished>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | `finish` for an operation whose closed shells take their sides from the bodies `from` it was made of, as a Boolean's do (each kept face keeps its operand's side; the pin's Boolean measures no volume after it builds): every check but the orientation's, which is the caller's (ops don't self-check, Brett 12-08; `scx_check::contract` proves it). |
 | `Draft::finish_scheduled` | `fn finish_scheduled(self, doc: &Document, schedule: &check::Schedule<'_>) -> Result<(Brep, Changes), Box<Unfinished>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Check a touched edit with independent geometry groups. The caller provides a scoped dispatcher. Dropped work is completed on return. |
 | `Draft::finish_unoriented` | `fn finish_unoriented(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | `finish` without the orientation check of closed shells (`FinishCause::Orientation`): a closed shell may enclose the wrong side of its region. |
+| `Draft::finish_unoriented_within` | `fn finish_unoriented_within(self, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<(Brep, Changes), Box<Unfinished>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | `finish_unoriented` within `budget`, until `stop` is set, paid for as `finish_within` says. |
 | `Draft::add_region` | `fn add_region(&mut self, solid: bool) -> Result<RegionId, TableFull>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Adds a region, solid or void. |
 | `Draft::add_shell` | `fn add_shell(&mut self, shell: ShellRecord) -> Result<ShellId, TableFull>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Adds a shell. |
 | `Draft::skip` | `fn skip(&mut self, kind: EntityKind, count: u32) -> Result<(), TableFull>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Leaves the next `count` ids of `kind` unused, as if each had been added and removed: the next add of that kind gets the id after them. |
@@ -593,6 +595,7 @@
 | `scx_brep::UseGeom` | `enum UseGeom` | [record.rs](../../crates/scx-brep/src/record.rs) | A use's image in its face's uv. |
 | `UseGeom::stored_points` | `fn stored_points(&self) -> u64` | [query.rs](../../crates/scx-brep/src/query.rs) | How many control points the enclosure of the use reads, its own or those of the curve on the chart: what a caller pays for before the first read of the face's box (`Face::uv_box`). |
 | `UseGeom::stays` | `fn stays(&self, axis: ParamAxis, knot: f64, above: bool) -> bool` | [query.rs](../../crates/scx-brep/src/query.rs) | Whether the whole of the use's image in uv is proved at `knot` or on one side of it along `axis`: `above` it or below. |
+| `UseGeom::stays_by` | `fn stays_by<E>(&self, axis: ParamAxis, knot: f64, above: bool, charge: &mut impl FnMut(u64) -> Result<(), E>) -> Result<bool, E>` | [query.rs](../../crates/scx-brep/src/query.rs) | `UseGeom::stays`, told by `charge` how many weights, control points or spans it reads next: at most 256 weights or points, or 257 spans. |
 | `UseGeom::overrun` | `fn overrun(&self, axis: ParamAxis, knot: f64, above: bool, most: f64) -> Option<f64>` | [query.rs](../../crates/scx-brep/src/query.rs) | How far at most the use's image in uv runs past `knot` along `axis` (it is asked to be `above` it, or below), where that is no more than `most`: zero where `UseGeom::stays` proves it, else the greatest excess of its enclosure over parts of its interval, halved where a part's is over `most`. |
 | `scx_brep::UsePair` | `struct UsePair` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | Uses of an edge that belong together. |
 | `scx_brep::UsePairs` | `struct UsePairs<'a>` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | A body read for the pairs of its edges' uses (module): one walk over the body, then any edge. |
@@ -864,7 +867,7 @@
 | `FinOrderError::kind` | `const fn kind(&self) -> ErrorKind` | [radial.rs](../../crates/scx-brep/src/draft/radial.rs) | `ErrorKind::Defect` for a malformed draft, `ErrorKind::Unsupported` for a curve standing still or a tie. |
 | `FinOrderError::name` | `const fn name(&self) -> &'static str` | [radial.rs](../../crates/scx-brep/src/draft/radial.rs) | The stable name. |
 | `scx_brep::FinishCause` | `enum FinishCause` | [finish.rs](../../crates/scx-brep/src/finish.rs) | Why `finish` refused a draft. |
-| `FinishCause::kind` | `const fn kind(&self) -> ErrorKind` | [finish.rs](../../crates/scx-brep/src/finish.rs) | `ErrorKind::Defect` for a missing curve (D8); `ErrorKind::Refused` for a structure or geometry the draft's builder must change. |
+| `FinishCause::kind` | `const fn kind(&self) -> ErrorKind` | [finish.rs](../../crates/scx-brep/src/finish.rs) | `ErrorKind::Defect` for a missing curve (D8); `ErrorKind::Refused` for a structure or geometry the draft's builder must change; `ErrorKind::Exhausted` and `ErrorKind::Cancelled` for a budget and a stop that ended the work. |
 | `FinishCause::name` | `const fn name(&self) -> &'static str` | [finish.rs](../../crates/scx-brep/src/finish.rs) | The stable name. |
 | `scx_brep::FitCause` | `enum FitCause` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | Why the fitting writer could not fit a pcurve: `PcurveFitError`'s causes, less the fit itself (a search the cap ended is recorded, not refused). |
 | `FitCause::from_fit` | `fn from_fit(e: &PcurveFitError) -> Self` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | The cause of the fit's refusal `e`. |

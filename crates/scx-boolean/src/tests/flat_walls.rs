@@ -10,17 +10,19 @@ use scx_brep::{
     UseGeom, VertexRecord,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
 use super::unit;
+use crate::error::BooleanError;
 use crate::geom::Operands;
-use crate::points::{flat, in_plane};
+use crate::points::{flat, flat_by, in_plane};
 
 const REACH: f64 = 1e-5;
 
@@ -147,4 +149,64 @@ fn a_net_whose_products_leave_its_points_is_no_copy_of_their_plane() {
         (false, false, false),
         "weights 2^-1064"
     );
+}
+
+/// Whether a flat net's face lies in its plane is read from each use's pcurve: a line from its two ends, a
+/// spline from all its points, here 4 and 4000 on one side of the square. Every use is told before it is
+/// read and a long spline some hundreds at a time, so a stop set inside that read ends it there.
+#[test]
+fn a_long_trim_of_a_flat_net_is_paid_and_stopped_as_it_is_read() {
+    let points = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+    let net = Net::new(2, 2, points.map(|[x, y]| [x, y, 0.0]).to_vec()).unwrap();
+    let level = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let surface = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(level(), level(), net, None).unwrap(),
+    ));
+    let body = unit(scx_brep::Document::default());
+    let ops = Operands { a: &body, b: &body };
+    let (mut d, f) = sheet(surface, [0.0; 2], [1.0; 2]);
+    let mut told = Vec::new();
+    for count in [4_u32, 4000] {
+        let at = |i: u32| f64::from(i) / f64::from(count - 1);
+        let knots = [0.0].into_iter().chain((0..count).map(at)).chain([1.0]);
+        let along = NurbsCurve::<2>::new(
+            KnotVector::new(1, knots.collect()).unwrap(),
+            (0..count).map(|i| [at(i), 0.0]).collect(),
+            None,
+        );
+        d.face_mut(f).unwrap().loops[0].uses[0].geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(along.unwrap())),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let face = d.face(f).unwrap();
+        // what it says, what it told, and in how many calls, with a stop set before the call `at`
+        let read = |at: usize| {
+            let (stop, mut spent, mut calls) = (Stop::new(), 0, 0);
+            let plane = flat_by(ops, face, &mut |n| {
+                calls += 1;
+                if calls == at {
+                    stop.set();
+                }
+                stop.check()?;
+                spent += n;
+                Ok::<_, BooleanError>(())
+            });
+            (plane.map(|p| p.is_some()), spent, calls)
+        };
+        let (plane, spent, calls) = read(usize::MAX);
+        assert!(matches!(plane, Ok(true)), "{count}");
+        // each of the four uses at four sides, and the spline's points at each
+        assert_eq!(spent, 16 + 4 * u64::from(count), "{count}");
+        for at in 1..=calls {
+            let (plane, before, polled) = read(at);
+            assert!(
+                matches!(plane, Err(BooleanError::Cancelled)),
+                "{count} {at}"
+            );
+            assert!(before < spent && polled == at, "{count} {at}");
+        }
+        told.push(calls);
+    }
+    // 4000 points in sixteen parts, at each of the four sides
+    assert_eq!(told, [20, 16 + 4 * 16]);
 }

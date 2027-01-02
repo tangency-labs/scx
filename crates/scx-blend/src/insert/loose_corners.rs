@@ -269,7 +269,7 @@ mod tests {
     fn edited(draft: Draft, base: &Brep) -> Findings {
         let doc = Document::default();
         let now = draft.finish(&doc).unwrap().0;
-        check_edit(&now, base, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap()
+        check_edit(&now, base, None, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap()
     }
 
     /// The step's own cut, 0.0004 short of the corner along the edge, is no gap of the import's: it is not
