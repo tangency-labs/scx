@@ -46,6 +46,12 @@
 //! two faces it parts, and a width that ends at an edge is known as well as that edge. Where that leaves the answer open,
 //! or a place could not be read at all, a strip that is narrow enough is [`Unclear::Uncertain`] and no chamfer.
 //!
+//! **A round or a strip** is told by the angle at which it meets its face, at every place read along that edge: smooth up to
+//! a sine of 1 in 1000. The edge may be written a little off the two, so the angle where they do meet is held within what
+//! the greatest curvatures of the two allow. Where that leaves both open, both limits are asked, and the strip beside is
+//! [`Unclear::Uncertain`] if that matters. A round let into its face crosses it beyond the place where their normals agree.
+//! While the angle there is smooth it is a round, and ends where the normals agree.
+//!
 //! **What is proved.** Between planes along straight edges a setback is linear along the edge, and both
 //! ends are read. Everything else is read at places ([`ChamferShape::sampled`]), each of which counts as the
 //! length of edge it stands for.

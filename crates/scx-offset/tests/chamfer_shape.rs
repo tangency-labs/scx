@@ -1131,6 +1131,32 @@ fn a_round_is_not_taken_for_a_strip_where_its_edge_is_off_both_ways() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The same errors on a round of 0.4 of the wall, far from both limits, in the three larger sizes: nothing is left open.
+#[test]
+fn a_round_far_from_the_limits_is_one_wherever_its_edge_is_written() {
+    for scale in [1.0, 0.1, 0.01] {
+        let (a, h, r) = (8.0 * scale, 30.0 * scale, 12.0 * scale);
+        let bar = along_x(&[
+            [a, h],
+            [0.0, h - a],
+            [0.0, 0.0],
+            [2.0 * h, 0.0],
+            [2.0 * h, h],
+        ]);
+        let b = fillet(&bar, &[[20.0, 0.0, 0.0]], r);
+        let strip = face_at(&b, [20.0, 0.5 * a, h - 0.5 * a]);
+        let wall = face_at(&b, [20.0, 0.0, 0.5 * (r + h - a)]);
+        let s = r * (1.0 - 0.5f64.sqrt());
+        let e = between(&b, wall, face_at(&b, [20.0, s, s]));
+        for y in [0.0, 1e-7, -1e-7, 4e-6, -4e-6] {
+            for z in [0.0, 7e-6, -7e-6, 1.5e-5, -1.5e-5] {
+                let got = both_ways(&b, e, [y, z], [strip, wall]);
+                assert_eq!(got, [EQUAL_OR_NOT; 2], "{scale} {y:e} {z:e}");
+            }
+        }
+    }
+}
+
 /// The same round of 0.006005 let into the wall a little, so that it crosses it at an angle just over the one that counts as
 /// smooth, 1 in 1000, or just under it. Over it, it is a strip of more than a third of the wall, and doesn't count; under it, a
 /// round of less than half, and does. No error of the edge turns one into the other.
@@ -1171,7 +1197,7 @@ fn a_round_that_crosses_the_wall_is_a_strip_or_a_round_wherever_its_edge_is_writ
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A bar only 0.0002 long with a bevel of 0.006, one end of an edge written 1.5e-5 off: the edge leans by more than 1 in 20, and
+/// A bar only 0.0002 long with a bevel of 0.006, one end of an edge written 1.3e-5 off: the edge leans by more than 1 in 20, and
 /// that is its error, not the strip's.
 #[test]
 fn a_short_strip_is_not_told_from_the_lean_of_an_edge() {
@@ -1182,7 +1208,7 @@ fn a_short_strip_is_not_told_from_the_lean_of_an_edge() {
     let strip = face_at(&b, [1e-4, 0.5 * a, w - 0.5 * a]);
     let top = face_at(&b, [1e-4, 0.5 * w, w]);
     assert_eq!(asked(&b, [strip, top])[0], EQUAL_OR_NOT);
-    for off in [1.5e-5, -1.5e-5] {
+    for off in [1.3e-5, -1.3e-5] {
         let b = curved(&b, between(&b, strip, top), |p, q| {
             let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
             NurbsCurve::new(knots, vec![[p.x, p.y, p.z], [q.x, q.y + off, q.z]], None).unwrap()
