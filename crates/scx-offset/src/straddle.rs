@@ -1150,7 +1150,7 @@ impl Sides<'_> {
         let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
         let mut left = Vec::new();
         pay(budget, stop, windows.len() + w.edges.len())?;
-        edges.extend(w.edges.iter().map(Edge::id));
+        edges.extend(w.edges.iter().map(|e| e.id()));
         for x in windows {
             if !std::ptr::eq(x, w) && walls(x) {
                 left.push(x);
@@ -1162,7 +1162,7 @@ impl Sides<'_> {
             for x in left {
                 pay(budget, stop, 1 + x.edges.len())?;
                 if x.edges.iter().any(|e| edges.contains(&e.id())) {
-                    edges.extend(x.edges.iter().map(Edge::id));
+                    edges.extend(x.edges.iter().map(|e| e.id()));
                     piece.push(x);
                 } else {
                     apart.push(x);
