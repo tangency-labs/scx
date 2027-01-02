@@ -89,7 +89,7 @@ use scx_nurbs::Approach;
 use scx_surface::sweep_along::SMOOTH_ANGLE;
 
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, SharedWhy, SheetWhy};
-use crate::join::Join;
+use crate::join::{Join, counted};
 use crate::thicken::{Thicken, Thickened, UnevenBends, thicken_part};
 
 /// The union's second operand.
@@ -119,16 +119,16 @@ fn pay_face(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetE
     Ok(())
 }
 
-/// `f` on what is left of `budget`; `nested` gains what it noted on the scratch itself, however it
-/// ends.
-pub(crate) fn nested_in<R>(
+/// `f` on what is left of `budget`, which is charged all it took, what only its report says too
+/// ([`counted`]); `nested` gains that, as the scratch has it then, however `f` ends.
+pub(crate) fn nested_in<K, E>(
     budget: &mut Budget,
     nested: &mut u64,
     cx: &mut Cx<'_>,
-    f: impl FnOnce(&mut Cx<'_>) -> R,
-) -> R {
+    f: impl FnOnce(&mut Cx<'_>) -> Result<Done<K>, E>,
+) -> Result<Result<Done<K>, E>, OffsetError> {
     let before = budget.used();
-    let made = cx.metered(budget, f);
+    let made = counted(budget, cx, f, |done| Some(&done.report));
     *nested += budget.used().saturating_sub(before);
     made
 }
@@ -169,7 +169,7 @@ pub(crate) fn thickened(
                 let (alone, taken) = without_others(body, part, budget, cx)?;
                 let mut first = nested_in(budget, nested, cx, |cx| {
                     thicken_part(&alone, how, join, uneven, cx)
-                })?;
+                })??;
                 pay(entries(&taken) + entries(&first.changes), budget, cx.stop)?;
                 first.changes = taken.then(first.changes, &first.body, |o| o);
                 first
@@ -179,14 +179,13 @@ pub(crate) fn thickened(
                 let alone = copied(body, part, budget, cx)?;
                 let next = nested_in(budget, nested, cx, |cx| {
                     thicken_part(&alone, how, join, uneven, cx)
-                })?;
+                })??;
                 joined(so_far, next, budget, nested, cx)?
             }
         });
     }
     let mut made = made.ok_or_else(defect)?;
     say_inside(body, &split, reach, &mut made, budget, cx.stop)?;
-    made.report = made.report.plus_work(budget.used().saturating_sub(*nested));
     made.settle(cx.scratch, mark);
     Ok(made)
 }
@@ -801,7 +800,7 @@ pub(crate) fn joined(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Thickened>, OffsetError> {
     let union = |cx: &mut Cx<'_>| boolean(&a.body, &b.body, BooleanOp::Union, cx);
-    let both = nested_in(budget, nested, cx, union).map_err(|e: BooleanError| match e.kind() {
+    let both = nested_in(budget, nested, cx, union)?.map_err(|e: BooleanError| match e.kind() {
         ErrorKind::Cancelled => OffsetError::Stopped,
         ErrorKind::Exhausted => OffsetError::Exhausted,
         _ => OffsetError::Boolean(e),

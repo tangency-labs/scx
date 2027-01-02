@@ -581,3 +581,57 @@ fn a_fan_of_many_sheets_ends_with_its_grant() {
         }
     }
 }
+
+/// What a thicken reports is what it charged, and the first limit that is enough: there the body is the one
+/// made without a limit, and with a unit less the thicken is out of budget. So it is for a sheet taken apart,
+/// whose unions draw on the same budget, as for one that is not.
+#[test]
+fn the_work_charged_is_the_first_limit_that_is_enough() {
+    let y = [0.0, 30.0, 0.0];
+    let flat = || rect([0.0; 3], [20.0, 0.0, 0.0], y);
+    let quarter = [0.0, PI / 2.0];
+    let curved = arc(
+        [0.0; 3],
+        [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        10.0,
+        quarter,
+        30.0,
+    );
+    let angle = stitched(&[flat(), rect([0.0; 3], y, [0.0, 0.0, 20.0])]);
+    for (name, sheet) in [
+        ("a floor with a rib", tee(20.0, 0.0)),
+        ("two ribs", two_ribs()),
+        ("webs", webs()),
+        ("flat", flat()),
+        ("curved", curved),
+        ("an angle", angle),
+    ] {
+        let on = |limit: u64| {
+            let (made, charged) = granted(&sheet, both(1.0), limit);
+            let said = made.map(|Done { body, report, .. }| {
+                assert_eq!(report.work, charged, "{name} on {limit}");
+                (body.faces().len(), vol(&body).to_bits(), report.warnings)
+            });
+            (said, charged)
+        };
+        let whole = on(u64::MAX);
+        assert!(whole.0.is_ok(), "{name}: {:?}", whole.0);
+        let (_, told) = whole;
+        assert_eq!(on(told), whole, "{name}: {told}");
+        for short in 1..=20.min(told) {
+            let (made, charged) = on(told - short);
+            let ended = made.unwrap_err();
+            assert_eq!(
+                ended.kind(),
+                ErrorKind::Exhausted,
+                "{name}: {told} less {short}: {ended:?}"
+            );
+            // what was done until then is charged, a union that ran out too
+            assert!(
+                charged > told - short,
+                "{name}: {told} less {short}: {charged}"
+            );
+        }
+    }
+}

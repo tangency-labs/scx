@@ -107,7 +107,7 @@ use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
     Part, SheetWhy,
 };
-use crate::join::{Join, gate, gate_except};
+use crate::join::{Join, gate, gate_except, settled};
 use crate::sheets::{certified_image, fitted_on as sheets_fitted_on, rail_image};
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
 use crate::stations::{Far, Parting, near_tangent_meet, parting, sampled_record, station_meet};
@@ -238,12 +238,10 @@ enum Moved {
 /// meet across a sharp edge of the sheet: [`Join::Extend`] extends them until they meet;
 /// [`Join::Round`] is refused.
 ///
-/// The work in the report is one unit per record written (the sheet's own records, moved
-/// back for [`Thicken::Both`], are not counted), and what looking for bends of two walls of different
-/// heights was charged. For a sheet with an edge of three or more faces, or with such a bend, it
-/// is that of its parts and of their unions, with the units reading the sheet and taking it apart
-/// were charged; for a sheet that records its inside, all that its shell, offsets and differences
-/// took, and the reads between them.
+/// The work in the report is all that the thicken was charged: reading the sheet, making its
+/// layers and checking the result. For a sheet taken apart, or one that records its inside, that is the
+/// work of every part, union, shell and difference, with the reads between them. Writing the records
+/// takes no budget and is not in it.
 ///
 /// # Errors
 ///
@@ -322,6 +320,9 @@ pub(crate) fn thicken_part(
         let as_said = (how, join, uneven);
         made = crate::shared_edge::thickened(sheet_body, as_said, &mut budget, &mut nested, cx);
     }
+    // The report says what every step was charged, once. What was only recorded has to be within the
+    // limit too.
+    let made = made.and_then(|done| settled(done, &mut budget));
     cx.scratch
         .note_charged(budget.used().saturating_sub(nested));
     made
@@ -628,7 +629,6 @@ fn thickened(
     };
     // Where one wall of a bend ends and the other goes on along the bend's line, the sheet is taken
     // apart: decided here, from the sheet.
-    let before = budget.used();
     if uneven == UnevenBends::Apart {
         let mut ask = |n| crate::shared_edge::pay(n, budget, stop);
         let bends = crate::uneven_bend::found(sheet_body, &mut ask)?;
@@ -639,13 +639,6 @@ fn thickened(
             return crate::uneven_bend::thickened(sheet_body, bends, as_said, budget, nested, cx);
         }
     }
-    // What that took is in the report of a sheet thickened as it is. One taken apart has it with the rest it
-    // was charged for.
-    let looked = budget.used().saturating_sub(before);
-    let whole = |mut done: Done<Thickened>| {
-        done.report = done.report.plus_work(looked);
-        done
-    };
     let mut read = Read::of(sheet_body, how, cx.settings.proofs, budget, stop)?;
     // The decision site PartingSamples: each near-G1 edge read by samples (under Sample) is
     // marked on the result.
@@ -739,12 +732,12 @@ fn thickened(
     } else {
         match layer(kept, budget, nested)? {
             Moved::Layer(l) => *l,
-            Moved::Whole(done) => return Ok(whole(*done)),
+            Moved::Whole(done) => return Ok(*done),
         }
     };
     let mut new_layer = match layer(new, budget, nested)? {
         Moved::Layer(l) => *l,
-        Moved::Whole(done) => return Ok(whole(*done)),
+        Moved::Whole(done) => return Ok(*done),
     };
     // The kept layer is written over the sheet's own records, ids kept, so it needs a face for
     // each of the sheet's. Grown both ways with a face collapsing on the low side only (a
@@ -818,7 +811,6 @@ fn thickened(
             }
         }
     }
-    let work = built.work.saturating_add(looked);
     let (mut made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
@@ -842,7 +834,7 @@ fn thickened(
         *nested += budget.used().saturating_sub(before);
         gated?;
     }
-    let mut report = Report::empty(work);
+    let mut report = Report::empty(0);
     for r in &raised {
         report.warnings.push(Warning {
             entity: r.entity,
@@ -5130,7 +5122,7 @@ pub(crate) fn straight(
 
 /// Writes the solid into `draft`: the new layer's records, the sides of both layers, the
 /// up edges and the walls. `layers` is `[kept, new]`; `kept_low` says the kept layer is
-/// the low one, and `kept_parted` its parted ends, already written. Returns the records written.
+/// the low one, and `kept_parted` its parted ends, already written.
 #[allow(clippy::too_many_arguments)]
 fn build(
     draft: &mut Draft,
@@ -5150,16 +5142,13 @@ fn build(
     let outside = body.faces().next().ok_or_else(defect)?.record().sides[0];
     let region: RegionId = draft.add_region(true).map_err(table)?;
     let solid: ShellId = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
-    let mut work: u64 = 2;
     // A closed sheet bounds a void: its inner layer faces a cavity, a second shell of the
     // solid on the other side.
     let closed = read.chains.is_empty();
     let (material, cavity) = if closed {
         let material = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
-        work += 1;
         let void = draft.add_region(false).map_err(table)?;
         let cavity = draft.add_shell(ShellRecord::new(void)).map_err(table)?;
-        work += 2;
         (material, cavity)
     } else {
         (solid, outside)
@@ -5195,7 +5184,6 @@ fn build(
                 .derive(id, Origin::Offset(Entity::Vertex(v.id())))
                 .map_err(lineage)?;
             nv.insert((v.id(), side), id);
-            work += 1;
         }
     }
     for (&v, &rep) in &gone.apex {
@@ -5203,12 +5191,10 @@ fn build(
         nv.insert((v, 0), id);
     }
     // The farther points of the parted ends, each with the short edge from it to the nearer one.
-    work += 2 * u64::try_from(kept_parted.len()).unwrap_or(u64::MAX);
     let mut parted: BTreeMap<VertexId, Parted> = BTreeMap::new();
     for &v in new.apart.keys() {
         let near = nv.get(&(v, 0)).copied().ok_or_else(defect)?;
         parted.insert(v, new.parted(draft, v, near)?);
-        work += 2;
     }
     let mut ne: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
     let mut nf: BTreeMap<FaceId, FaceId> = BTreeMap::new();
@@ -5239,7 +5225,6 @@ fn build(
             .derive(id, Origin::Offset(Entity::Edge(e.id())))
             .map_err(lineage)?;
         ne.insert(e.id(), id);
-        work += 1;
     }
     for (&twin, &(m, _)) in &gone.same {
         let id = ne.get(&m).copied().ok_or_else(defect)?;
@@ -5294,7 +5279,6 @@ fn build(
         draft
             .derive(id, Origin::Offset(Entity::Face(f)))
             .map_err(lineage)?;
-        work += 1;
         draft.face_mut(f).ok_or_else(defect)?.sides = sides(kept_low);
     }
     let low_v = |at: (VertexId, usize)| {
@@ -5375,7 +5359,6 @@ fn build(
             let on = clear;
             let id = draft.add_vertex(VertexRecord::new(on)).map_err(table)?;
             draft.derive(id, Origin::Vertex(v)).map_err(lineage)?;
-            work += 1;
             (on, id)
         };
         let mut fork = Forked {
@@ -5398,7 +5381,6 @@ fn build(
                 };
                 let e = straight(draft, points, ends)?;
                 draft.derive(e, Origin::Vertex(v)).map_err(lineage)?;
-                work += 1;
                 Ok::<_, OffsetError>(e)
             };
             let Some(end) = parted.get(&v) else {
@@ -5449,7 +5431,6 @@ fn build(
         at.extend(forks.get(&v).map(|f| f.middle));
         at.extend(layer_parted.iter().filter_map(|p| Some(p.get(&v)?.vertex)));
         corners.insert(v, at);
-        work += 1;
     }
     // The up edges, one per vertex where walls change (shared by the two walls there).
     let mut ups: BTreeMap<(VertexId, usize), EdgeId> = BTreeMap::new();
@@ -5480,7 +5461,6 @@ fn build(
                 .map_err(table)?;
             draft.derive(up, Origin::Vertex(v.0)).map_err(lineage)?;
             ups.insert(v, up);
-            work += 1;
         }
     }
     // The walls, each with its front away from the solid.
@@ -5545,7 +5525,6 @@ fn build(
                             draft
                                 .derive(id, Origin::Offset(Entity::Edge(r.edge)))
                                 .map_err(lineage)?;
-                            work += 1;
                             (spline_rim::Ruled::Apex(layer.point(r.from)?), id, None)
                         }
                         _ => return Err(defect()),
@@ -5570,7 +5549,6 @@ fn build(
                     .map_err(table)?;
                 draft.derive(w, Origin::Edge(r.edge)).map_err(lineage)?;
                 walls.push(w);
-                work += 1;
                 continue;
             }
         };
@@ -5629,7 +5607,6 @@ fn build(
             .derive(w, Origin::Edge(chain.first()?.edge))
             .map_err(lineage)?;
         walls.push(w);
-        work += 1;
     }
     for (v, plane, lp) in triangles {
         let records = draft.exact_loops(&plane, &[lp], cx.doc).map_err(pcurve)?;
@@ -5637,7 +5614,6 @@ fn build(
             .add_face(FaceRecord::new(plane, [outside, solid], records))
             .map_err(table)?;
         draft.derive(t, Origin::Vertex(v)).map_err(lineage)?;
-        work += 1;
     }
     // At a cone's tip one more wall closes the solid, from the tip to the arc it became. Its
     // front is towards the solid.
@@ -5679,10 +5655,8 @@ fn build(
             .add_face(FaceRecord::new(tip.wall.clone(), [solid, outside], records))
             .map_err(table)?;
         draft.derive(w, Origin::Vertex(v)).map_err(lineage)?;
-        work += 2;
     }
     Ok(Built {
-        work,
         faces: nf,
         edges: ne,
         walls,
@@ -5690,10 +5664,9 @@ fn build(
     })
 }
 
-/// What [`build`] made: its work, the new layer's face and edge for each of the sheet's, the walls
+/// What [`build`] made: the new layer's face and edge for each of the sheet's, the walls
 /// and their corners.
 struct Built {
-    work: u64,
     faces: BTreeMap<FaceId, FaceId>,
     edges: BTreeMap<EdgeId, EdgeId>,
     /// The wall of each of [`Read::chains`].

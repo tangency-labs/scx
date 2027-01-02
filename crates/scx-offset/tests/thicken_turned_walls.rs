@@ -475,9 +475,10 @@ fn a_layer_exactly_the_resolution_off_keeps_the_sheets_own_corner() {
     assert_eq!(vertices(0.000_009_995) + 1, vertices(0.1));
 }
 
-/// The cost of a row of tops that slope differently grows as the row does.
+/// The cost of a row of tops that slope differently stays far below the square of its length. It is more than
+/// in proportion: the check that no two faces of the result cross is in it.
 #[test]
-fn a_long_row_of_tops_costs_in_proportion() {
+fn a_long_row_of_tops_does_not_cost_its_square() {
     let work = |n: usize| {
         let walls = Walls {
             walls: (0..n)
@@ -494,7 +495,7 @@ fn a_long_row_of_tops_costs_in_proportion() {
             .work
     };
     let (short, long) = (work(8), work(64));
-    assert!(long < 12 * short, "{short} for 8 walls, {long} for 64");
+    assert!(long < 20 * short, "{short} for 8 walls, {long} for 64");
 }
 
 #[test]
