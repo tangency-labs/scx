@@ -1452,6 +1452,7 @@ fn group(
     // the group's own ends run on before the net where a member's are (rows PF953, PF1008),
     // as [`super::build_face`] runs a run's
     let (mut run_ahead, mut wide) = (jr.run.clone(), wide);
+    let mut turned_back = false;
     for end in 0..2 {
         let far = members
             .iter()
@@ -1483,12 +1484,14 @@ fn group(
             None => Vec::new(),
         };
         let planned = (planes.as_slice(), jr.run.blend().spine().point(along.mid()));
-        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, (end, far), planned, budget, stop)?
-        {
-            (run_ahead, wide) = (r, over);
+        let on = run_on(&ctx, &run_ahead, wide, (end, far), planned, budget, stop)?;
+        let turned;
+        if let Some(on) = on {
+            (run_ahead, wide, turned) = on;
         } else {
-            wide = spans_on(&jr.run, [wide, along], end, planned, tol, budget, stop)?;
+            (wide, turned) = spans_on(&jr.run, [wide, along], end, planned, tol, budget, stop)?;
         }
+        turned_back |= turned;
     }
     let on = Ctx {
         run: &run_ahead,
@@ -1499,6 +1502,7 @@ fn group(
         .first()
         .map_or([along, along], |(_, (r, _), _)| r.overs);
     let net = on.shared_net(wide, along, o0.mid(), budget, stop)?;
+    let ran_on = on.blend.held_along() && (turned_back || wide != along);
     let mut out = Vec::with_capacity(members.len());
     for (it, (r, swapped), flip) in members {
         let Ready {
@@ -1522,7 +1526,12 @@ fn group(
             fills,
             ..on
         };
-        let mut face = mine.on_shared(&net, along, overs, (ends, caps), Some(group), budget)?;
+        let made = mine.on_shared(&net, along, overs, (ends, caps), Some(group), budget);
+        let mut face = super::turns_back::told(made, turned_back, it.run.lead())?;
+        if ran_on {
+            let edge = it.run.lead();
+            super::turns_back::refuse_folded(&face, turned_back, edge, res, budget, stop)?;
+        }
         face.edges = it.run.pieces().clone();
         face.turned = turned;
         face.against = swapped;

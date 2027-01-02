@@ -336,18 +336,33 @@ pub(crate) struct EndCut {
     outs: Vec<(Point3, Vec3)>,
 }
 
+/// How many of an [`EndCut`]'s planes one unit reads: a chain of end faces may be of any length.
+const PLANES_A_UNIT: usize = 64;
+
 impl EndCut {
     /// The cut by `planes`, oriented away from `inner`, a point on the run's inside; `None`
     /// where there is no plane, or where the side of any of them `inner` lies on isn't told by its
     /// enclosed distance (the run is then kept by its room alone). A plane left out on its own would
     /// let a section count as past that is still short of it.
+    /// For a plane or two; a chain's planes are paid for ([`Self::paid_for`]).
     pub(crate) fn new(planes: &[Frame], inner: Point3) -> Option<Self> {
-        if planes.is_empty() {
-            return None;
+        let free = |_| Ok::<_, core::convert::Infallible>(());
+        match Self::paid_for(planes, inner, free) {
+            Ok(cut) => cut,
+            Err(never) => match never {},
         }
-        let outs = planes
-            .iter()
-            .map(|f| {
+    }
+
+    /// [`Self::new`], `paid` told of each block of [`PLANES_A_UNIT`] planes before it is read.
+    pub(crate) fn paid_for<E>(
+        planes: &[Frame],
+        inner: Point3,
+        mut paid: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<Self>, E> {
+        let mut outs = Vec::new();
+        for block in planes.chunks(PLANES_A_UNIT) {
+            paid(1)?;
+            for f in block {
                 let z = f.z().as_vec();
                 let side = off(inner, (f.origin(), z));
                 let n = if side.is_positive() {
@@ -355,12 +370,12 @@ impl EndCut {
                 } else if side.hi < 0.0 {
                     z
                 } else {
-                    return None;
+                    return Ok(None);
                 };
-                Some((f.origin(), n))
-            })
-            .collect::<Option<_>>()?;
-        Some(Self { outs })
+                outs.push((f.origin(), n));
+            }
+        }
+        Ok((!outs.is_empty()).then_some(Self { outs }))
     }
 
     /// Whether the section on the feet `p` and `q` lies wholly past every plane: both feet
@@ -374,12 +389,22 @@ impl EndCut {
             .all(|&plane| [p, q].iter().all(|&x| off(x, plane).lo > w))
     }
 
-    /// How far the chord on the feet `p` and `q` lies past every plane: the least a foot is past any,
-    /// at least. Below zero where a foot is short of one.
-    pub(crate) fn past_by(&self, p: Point3, q: Point3) -> f64 {
-        (self.outs.iter())
-            .flat_map(|&plane| [p, q].map(|x| off(x, plane).lo))
-            .fold(f64::INFINITY, f64::min)
+    /// How far the chord on the feet `p` and `q` lies past every plane, the least a foot is past any,
+    /// at least, and whether by more than the chord's length: [`Self::past`]. Below zero where a foot is
+    /// short of a plane. `paid` is told of each block of [`PLANES_A_UNIT`] planes before it is read.
+    pub(crate) fn past_by<E>(
+        &self,
+        [p, q]: [Point3; 2],
+        mut paid: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<(f64, bool), E> {
+        let mut least = f64::INFINITY;
+        for block in self.outs.chunks(PLANES_A_UNIT) {
+            paid(1)?;
+            for &plane in block {
+                least = least.min(off(p, plane).lo).min(off(q, plane).lo);
+            }
+        }
+        Ok((least, least > length(from(q, p)).hi))
     }
 
     /// Whether a ball's section, the arc about `centre` between its feet, lies wholly past every
@@ -1079,6 +1104,57 @@ mod tests {
 
     use super::*;
     use scx_num::units::Length;
+
+    /// Row `PF14361`: a chain of 1,000 end planes is paid for in blocks, each before it is read: one
+    /// unit short is spent, a stop set while the planes are read ends the reading, and what is read is
+    /// what [`EndCut::past`] reads, whichever way the planes are listed.
+    #[test]
+    fn a_long_chain_of_end_planes_is_paid_for_and_stopped_in_blocks() {
+        let n = 1000_usize;
+        let units = n.div_ceil(PLANES_A_UNIT) as u64;
+        let at = |h: f64| Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap();
+        let mut planes: Vec<Frame> = (0..n).map(|k| at(0.001 * k as f64)).collect();
+        let inner = Point3::new(0.0, 0.0, -1.0);
+        let feet = |z: f64| [Point3::new(0.0, 0.0, z), Point3::new(0.5, 0.0, z)];
+        for _ in 0..2 {
+            let cut = EndCut::new(&planes, inner).unwrap();
+            for (z, want) in [(0.5, false), (1.25, false), (1.75, true)] {
+                let stop = Stop::new();
+                let mut budget = Budget::new(units);
+                let (by, past) = cut
+                    .past_by(feet(z), |k| pay(k, &mut budget, &stop))
+                    .unwrap();
+                assert!(
+                    (by - (z - 0.999)).abs() < 1e-12 && past == want,
+                    "{z}: {by}"
+                );
+                let [p, q] = feet(z);
+                assert_eq!(cut.past(p, q), want);
+                assert!(
+                    pay(1, &mut budget, &stop).is_err(),
+                    "all of the grant is used"
+                );
+            }
+            let mut budget = Budget::new(units - 1);
+            let stop = Stop::new();
+            let short = cut.past_by(feet(1.0), |k| pay(k, &mut budget, &stop));
+            assert!(matches!(short, Err(Halt::Exhausted(_))));
+            let mut budget = Budget::new(units - 1);
+            let short = EndCut::paid_for(&planes, inner, |k| pay(k, &mut budget, &stop));
+            assert!(matches!(short, Err(Halt::Exhausted(_))));
+            // stopped in the middle: no block is read after it
+            let (mut budget, mut blocks) = (Budget::unlimited(), 0);
+            let halted = cut.past_by(feet(1.0), |k| {
+                blocks += 1;
+                if blocks == 8 {
+                    stop.set();
+                }
+                pay(k, &mut budget, &stop)
+            });
+            assert!(matches!(halted, Err(Halt::Stopped)) && blocks == 8);
+            planes.reverse();
+        }
+    }
 
     /// Row `PF7118`: a pair's trim runs, at the pair's middle, along the pair's curve there: on the
     /// flat face it lies on, whichever of its two edges the middle is on.
