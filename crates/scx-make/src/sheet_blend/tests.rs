@@ -2126,6 +2126,44 @@ fn a_look_over_many_knots_is_paid_and_stopped_in_blocks() {
     }
 }
 
+/// An edge's arc length is read from knot to knot, the knots and the pieces past the first 16 paid
+/// for in blocks before they are read: the grant that is used is enough, every shorter one runs
+/// out, and a stop set on the way ends the walk at the next block.
+#[test]
+fn an_edge_of_many_knots_is_measured_in_paid_blocks() {
+    let mut before = 0;
+    for inner in [8, 80, 320, 1280] {
+        let (b, edge) = smooth_spline_edge(inner);
+        let walk = |grant: u64, stop_at: Option<u64>| {
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            let mut work = uses::Work::new(&mut budget, &stop);
+            work.stop_at = stop_at;
+            let walked = frames::Walk::paid(&b, &[edge], &mut work).map(|w| w.length());
+            (walked, budget.used())
+        };
+        let (length, all) = walk(u64::MAX, None);
+        // one for the edge, and a unit for 16 pieces and for 64 knots past the first
+        let knots = u64::from(inner);
+        assert!(
+            all > knots / 16 && all <= 3 + knots / 16 + knots / 64,
+            "{inner}: {all}"
+        );
+        assert!(all > before, "{inner}: {all}");
+        before = all;
+        assert_eq!(walk(all, None).0, length);
+        for at in 0..all {
+            let short = walk(at, None).0.unwrap_err();
+            assert!(
+                matches!(short, SheetBlendError::Surface(SurfaceError::Exhausted(_))),
+                "{inner}: {short}"
+            );
+            let (stopped, used) = walk(u64::MAX, Some(at));
+            let want = SheetBlendError::Surface(SurfaceError::Stopped);
+            assert_eq!((stopped.unwrap_err(), used), (want, at), "{inner}");
+        }
+    }
+}
+
 fn spline_line(b: &Brep, edge: EdgeId) -> ChainLine<'_> {
     ChainLine::new(
         b,
