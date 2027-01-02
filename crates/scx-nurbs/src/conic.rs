@@ -219,6 +219,16 @@ impl From<NurbsError> for ConicError {
 /// The result of a conic's construction.
 pub type ConicResult<T> = Result<T, ConicError>;
 
+/// Refuses an arc whose `start` or `end` angle is not finite, the start first.
+fn check_angles(start: f64, end: f64) -> ConicResult<()> {
+    for angle in [start, end] {
+        if !angle.is_finite() {
+            return Err(ConicError::AngleNotFinite { angle });
+        }
+    }
+    Ok(())
+}
+
 /// The end angle moved into `(start, start + 360]` and the form's counts for `degree`
 /// (`N_CrvGetConicData`): a sweep shorter than `1e-6` degrees is a full turn.
 ///
@@ -226,11 +236,7 @@ pub type ConicResult<T> = Result<T, ConicError>;
 ///
 /// [`ConicError::AngleNotFinite`]; [`ConicError::TooManyTurns`].
 pub fn conic_data(degree: ConicDegree, start: f64, end: f64) -> ConicResult<ConicData> {
-    for angle in [start, end] {
-        if !angle.is_finite() {
-            return Err(ConicError::AngleNotFinite { angle });
-        }
-    }
+    check_angles(start, end)?;
     let mut ae = end;
     let mut turns = 0usize;
     while ae < (start + SWEEP_TOL) {
@@ -546,8 +552,8 @@ impl NurbsCurve<3> {
     ///
     /// # Errors
     ///
-    /// [`ConicError::AngleNotFinite`] and [`ConicError::TooManyTurns`] for the end angle;
-    /// [`ConicError::ZeroAxis`]; those of [`NurbsCurve::circular_arc`].
+    /// [`ConicError::AngleNotFinite`] for either angle; [`ConicError::TooManyTurns`] for the
+    /// end angle; [`ConicError::ZeroAxis`]; those of [`NurbsCurve::circular_arc`].
     pub fn elliptical_arc(
         e: &EllipticalArc,
         angle_tol: f64,
@@ -558,9 +564,7 @@ impl NurbsCurve<3> {
         let mut ae = e.end;
         let x = normalize(e.x)?;
         let y = normalize(e.y)?;
-        if !ae.is_finite() {
-            return Err(ConicError::AngleNotFinite { angle: ae });
-        }
+        check_angles(start, ae)?;
         let mut turns = 0usize;
         while ae <= start {
             ae += 360.0;

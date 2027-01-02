@@ -359,6 +359,62 @@ fn root_corner_visibility_uses_exact_trimmed_material_before_depth_passes() {
     );
 }
 
+/// A point near a trim corner, seen only by the probes there: the limit decides whether the query
+/// ends, never what it answers, and the work it tells is enough for it.
+#[test]
+fn root_corner_visibility_answers_the_same_on_every_limit_that_holds_its_work() {
+    let face = square_with_hole();
+    let area = region(false, [-1., -1.], [21., 21.]);
+    for exponent in [3, 11, 17, 19] {
+        for far in [false, true] {
+            // where the probe of this scale looks, and nothing else of the face is seen
+            let at = 20. * scx_num::fmath::powi(0.5, exponent);
+            let at = if far { 20. - at } else { at };
+            let wide = 0.01 * at.min(20. - at);
+            let (lo, hi) = (at - wide, at + wide);
+            let ask = |limit: u64| {
+                let mut budget = work(limit);
+                let seen = face.has_visible(
+                    &projection(),
+                    &area,
+                    &mut budget,
+                    &mut |p: Point3, budget: &mut Budget| {
+                        spend(budget, 40)?;
+                        Ok((lo..hi).contains(&p.x) && (lo..hi).contains(&p.y))
+                    },
+                    &mut |hull: &[[[f64; 2]; 4]], budget: &mut Budget| {
+                        spend(budget, 1)?;
+                        let beside = |axis: usize| {
+                            hull.iter().all(|c| c[axis][1] < lo)
+                                || hull.iter().all(|c| c[axis][0] > hi)
+                        };
+                        Ok(beside(0) || beside(1))
+                    },
+                );
+                (seen, budget.used())
+            };
+            let (seen, whole) = ask(u64::MAX);
+            assert_eq!(seen, Ok(true), "{exponent} {far}");
+            for limit in [0, 1, whole / 16, whole / 2, whole - 1] {
+                let (seen, _) = ask(limit);
+                assert!(
+                    matches!(&seen, Err(FormsError::Exhausted(e)) if e.limit == limit),
+                    "{exponent} {far} {limit} of {whole}: {seen:?}"
+                );
+            }
+            // 56,200 to 65,600 once ended as unresolved for the smallest two
+            for limit in [whole, whole + 1, 16 * whole, 58_000, 64_000, 262_144] {
+                let got = ask(limit);
+                assert_eq!(
+                    got,
+                    (Ok(true), whole),
+                    "{exponent} {far} {limit} of {whole}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn face_visibility_holes_and_certificates_are_distinct_from_hidden_samples() {
     let face = square_with_hole();
