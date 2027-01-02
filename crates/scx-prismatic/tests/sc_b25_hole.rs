@@ -28,7 +28,7 @@
 use core::f64::consts::PI;
 
 use scx_bodyq::{PointClass, classify_point};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, boolean, merge};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
@@ -1749,6 +1749,7 @@ fn bore() -> Hole {
 /// own part of the pilot holds `shared`, removes that less: one body in either order.
 fn in_either_order(what: &str, (body, h): (&Brep, &Hole), pilot: &Brep, [alone, shared]: [f64; 2]) {
     let once = drilled(body, h);
+    sound(&format!("{what}: alone"), &once);
     near(vol(body) - vol(&once), alone, &format!("{what}: alone"));
     let cut = combine(body, pilot, BooleanOp::Subtract);
     let after = drilled(&cut, h);
@@ -1759,6 +1760,7 @@ fn in_either_order(what: &str, (body, h): (&Brep, &Hole), pilot: &Brep, [alone, 
         &format!("{what}: pilot first"),
     );
     let before = combine(&once, pilot, BooleanOp::Subtract);
+    sound(&format!("{what}: hole first"), &before);
     near(vol(&before), vol(&after), &format!("{what}: hole first"));
     assert_eq!(before.faces().len(), after.faces().len(), "{what}");
 }
@@ -1981,7 +1983,8 @@ fn a_square_pilot_through_a_tubes_seam_leaves_the_hole_the_same() {
             let what = format!("seam at {turn}, from {x}");
             let before = combine(&drilled(&body, &h), &pilot, BooleanOp::Subtract);
             let after = drilled(&combine(&body, &pilot, BooleanOp::Subtract), &h);
-            sound(&what, &after);
+            sound(&format!("{what}: hole first"), &before);
+            sound(&format!("{what}: pilot first"), &after);
             near6(vol(&after), vol(&before), &what);
             all.push((x, vol(&after), what));
         }
@@ -2009,4 +2012,53 @@ fn a_slot_that_runs_out_of_the_side_across_a_crease_is_no_pilot() {
         "the slope beside the slot"
     );
     assert!(!solid_at(&b, [17.5, 15.0, 19.0]), "the hole is cut");
+}
+
+/// A part of two cells, a small one all inside the hole's footprint, drilled over the crease with no
+/// pilot, a square one and a round one. The small cell's walls have material on both sides: one in a
+/// plane through the axis, or in the datum plane, bounds nothing the datum could sit on. The hole
+/// takes the cell away, and leaves the body it leaves of the part in one.
+#[test]
+fn a_wall_between_two_cells_in_line_with_the_datum_does_not_stop_the_hole() {
+    let square = cut(&[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)], -5.0);
+    let round = tube_cyl(20.0, 15.0, -5.0, 1.5, 50.0);
+    let body = prism_xz(&CREASED);
+    for (name, corner, size) in [
+        ("a side in y = 15", [21.5, 15.0, 15.0], [0.5; 3]),
+        ("a side in x = 20", [20.0, 16.5, 15.0], [0.5; 3]),
+        ("the top at the datum", [18.0, 14.5, 19.0], [0.3, 1.0, 1.0]),
+        // the pilot goes through this cell
+        ("about the pilot", [18.0, 13.5, 14.0], [3.5, 3.0, 6.0]),
+    ] {
+        let cell = cuboid(corner, size);
+        let two = run(|cx| {
+            merge(&[&body, &cell], cx)
+                .unwrap()
+                .cells(cx)
+                .map(|c| c.done.body)
+        });
+        let two = two.unwrap();
+        assert_eq!(two.lumps().count(), 2, "{name}");
+        for (with, pilot) in [
+            ("no pilot", None),
+            ("a square pilot", Some(&square)),
+            ("a round pilot", Some(&round)),
+        ] {
+            let what = format!("{name}, {with}");
+            if name == "about the pilot" && pilot.is_none() {
+                // the datum itself lies on that wall's edge: refused, as it was
+                let e = run(|cx| hole(&two, &bore(), cx)).unwrap_err().to_string();
+                assert!(e.contains("no_material_side"), "{what}: {e}");
+                continue;
+            }
+            let of = |b: &Brep| {
+                let b = pilot.map_or_else(|| b.clone(), |p| combine(b, p, BooleanOp::Subtract));
+                drilled(&b, &bore())
+            };
+            let (got, want) = (of(&two), of(&body));
+            sound(&what, &got);
+            near(vol(&got), vol(&want), &what);
+            assert_eq!(got.faces().len(), want.faces().len(), "{what}");
+        }
+    }
 }

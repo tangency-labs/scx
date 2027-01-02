@@ -272,7 +272,8 @@ pub struct CreaseTurns {
 ///
 /// The work is one normal pair per sample, charged to `budget` (the pin's `MAX_POINTS`
 /// bound), and beside a face read through its use what is walked before the first: the uses up to
-/// the edge's, the knots and pieces of its curve and pcurves.
+/// the edge's, the knots and pieces of its curve and pcurves. A turn close to an end is charged the
+/// uses of the edge's faces too, once: their recorded accuracy is read from all of them.
 ///
 /// # Errors
 ///
@@ -306,11 +307,9 @@ pub fn crease_turns(
         Faces::Uses { sides, .. } => run.pieces_with(sides.iter(), budget, stop)?,
     };
     let open = fmath::sin(smooth);
-    // how far apart two points of the edge are told, and how far its faces are known
+    // how far apart two points of the edge are told
     let accuracy = body.edge(edge).and_then(scx_brep::Edge::accuracy);
     let apart = coincidence(body, recorded(accuracy));
-    let known = faces.iter().filter_map(|&f| body.face(f)?.accuracy());
-    let off = known.map(|a| a.length().mm()).sum::<f64>();
     // `None` where a normal or the derivative is not enclosed
     let side = |t: f64| -> Option<CreaseSide> {
         let below = t >= run.hi;
@@ -383,8 +382,24 @@ pub fn crease_turns(
         }
         Ok(0.5 * (lo + hi))
     };
+    // how far the edge's faces are known, read over all their uses: only where an end asks for it
+    let mut off: Option<f64> = None;
+    let mut known = |budget: &mut Budget| -> Result<f64, BodyqError> {
+        if let Some(off) = off {
+            return Ok(off);
+        }
+        let mut sum = 0.0;
+        for face in faces.iter().filter_map(|&f| body.face(f)) {
+            for l in face.loops() {
+                stop.check()?;
+                budget.charge(l.uses().len() as u64)?;
+            }
+            sum += face.accuracy().map_or(0.0, |a| a.length().mm());
+        }
+        Ok(*off.insert(sum))
+    };
     // the turn past which no sample counts as far as `end`, `next` the counted sample beside it
-    let short = |next: Option<&(f64, f64)>, end: f64, budget: &mut Budget| {
+    let mut short = |next: Option<&(f64, f64)>, end: f64, budget: &mut Budget| {
         let Some(&(a, sa)) = next.filter(|n| (n.0 - end).abs() > margin) else {
             return Ok(None);
         };
@@ -394,7 +409,7 @@ pub fn crease_turns(
         };
         let t = placed((a, sa), end, budget)?;
         let long = run.curve.point(t).distance(run.curve.point(end));
-        if long <= apart || last.sine * long <= off {
+        if long <= apart || last.sine * long <= known(budget)? {
             return Ok(None);
         }
         // one side as far as the turn, and from there on the other, opening all the way

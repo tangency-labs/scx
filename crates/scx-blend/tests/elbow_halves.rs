@@ -15,6 +15,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -376,6 +377,77 @@ fn the_joint_turns_over_beside_a_seam_however_near() {
             }
             assert_eq!(turns(&cut_joint(b, BEND)), [], "{off}, both {both}: cut");
         }
+    }
+}
+
+/// How far the tubes are known is read over all their uses. That is paid for once, and only on an
+/// edge of the joint with a turn close to an end. Holes through the first tube, far from the joint,
+/// are more uses and change nothing else of the work. A search with less work than it needs says so.
+#[test]
+fn the_tubes_uses_are_paid_for_only_where_a_turn_is_close_to_an_end() {
+    let doc = Document::default();
+    let bored = |b: &Brep, holes: u32| {
+        (0..holes).fold(b.clone(), |b, k| {
+            let o = Point3::new(0.0, -2.0 * R, -1.5 * R - f64::from(k));
+            let f = Frame::new(o, Vec3::Y, Vec3::X).unwrap();
+            let [r, long] = [0.3, 4.0 * R].map(Length::from_mm);
+            let rod = scx_make::cylinder(&f, r, long, &mut PlainCx::new().cx(&doc)).unwrap();
+            let mut plain = PlainCx::new();
+            scx_boolean::boolean(
+                &b,
+                &rod.body,
+                scx_boolean::BooleanOp::Subtract,
+                &mut plain.cx(&doc),
+            )
+            .unwrap()
+            .body
+        })
+    };
+    let ask = |b: &Brep, e: EdgeId, limit: u64| {
+        let mut w = Budget::new(limit);
+        let got = scx_bodyq::crease_turns(b, e, SMOOTH, &mut w, &Stop::new());
+        (got, w.used())
+    };
+    // each edge of the joint from its lower end to its upper, its work and its faces' uses
+    let read = |b: &Brep| {
+        let mut all: Vec<([Point3; 2], u64, u64)> = joint(b, BEND)
+            .into_iter()
+            .map(|e| {
+                let edge = b.edge(e).unwrap();
+                let (got, work) = ask(b, e, u64::MAX);
+                got.unwrap();
+                for limit in 0..work {
+                    let got = ask(b, e, limit).0;
+                    assert!(
+                        matches!(got, Err(BodyqError::Exhausted { limit: l }) if l == limit),
+                        "{limit} of {work}: {got:?}"
+                    );
+                }
+                let uses = edge.uses().map(|u| u.face().uses().count() as u64).sum();
+                ([edge.start().point(), edge.end().point()], work, uses)
+            })
+            .collect();
+        all.sort_by(|a, b| {
+            let key = |x: &[Point3; 2]| x.map(|p| [p.y, p.x]);
+            key(&a.0).partial_cmp(&key(&b.0)).unwrap()
+        });
+        all
+    };
+    for (off, near) in [(0.1, true), (-0.1, true), (30.0, false)] {
+        let b = seams_beside(off, false);
+        let (few, many) = (read(&b), read(&bored(&b, 3)));
+        assert_eq!(few.len(), many.len(), "{off}");
+        let mut asked = 0;
+        for (a, z) in few.iter().zip(&many) {
+            assert!(a.0[0].distance(z.0[0]) + a.0[1].distance(z.0[1]) < 1e-9);
+            let holes = z.2 - a.2;
+            // three holes, two rims each
+            assert!(holes >= 6, "{off}: {holes}");
+            let more = z.1 - a.1;
+            assert!(more == 0 || more == holes, "{off}: {more}");
+            asked += usize::from(more > 0);
+        }
+        assert_eq!(asked > 0, near, "{off}: {asked} of {}", few.len());
     }
 }
 
