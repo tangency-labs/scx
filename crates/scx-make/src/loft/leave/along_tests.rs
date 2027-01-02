@@ -111,7 +111,17 @@ fn turned(sections: &[NurbsCurve<3>], v: &[f64], leaves: Leaves) -> (Skinned<3>,
         end: Edge::Point,
     };
     let free = skin(&wires, v, (v.len() - 1).min(DEGREE), &open).unwrap();
-    let made = left(&wires, v, &free, leaves, Swell::AsAsked, 1e-5, &Stop::new()).unwrap();
+    let made = left(
+        &wires,
+        v,
+        &free,
+        leaves,
+        Swell::AsAsked,
+        false,
+        1e-5,
+        &Stop::new(),
+    )
+    .unwrap();
     (free, made)
 }
 

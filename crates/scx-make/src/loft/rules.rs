@@ -23,7 +23,8 @@ const SAME_LENGTH: f64 = 1e-9;
 /// place where a rule changes how a wall is written and not its shape: with [`Self::curve_spacing`],
 /// [`Self::cubic_ends`] or [`Self::whole_curves`], or with no rule at all, it is a cone, and with
 /// [`Self::steady_halves`] or another older rule alone a spline, as those lofts were written before.
-/// [`Self::mitre_chords`] and [`Self::curve_spacing_at_ends`] have no bearing on this choice.
+/// [`Self::mitre_chords`], [`Self::curve_spacing_at_ends`] and [`Self::leave_from_free`] have no bearing
+/// on this choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[allow(clippy::struct_excessive_bools)] // each a rule of its own, asked for alone
@@ -193,12 +194,30 @@ pub struct LoftRules {
     /// proved to rise all the way or is wrong too: a held end that goes more than some three times as
     /// far as the gap beside it runs past the next section and back.
     pub curve_spacing_at_ends: bool,
+    /// Whether an end that leaves at an angle or with a strength ([`LoftEnd::Leave`](super::LoftEnd::Leave))
+    /// turns the wall the loft has with free ends, as that one is built. **A new loft should ask for it.**
+    ///
+    /// A free wall that would dip behind an end section leaves toward its neighbour instead, and one that
+    /// still runs through itself is made again by the planes' heights. Without this rule the angle and the
+    /// strength are measured from the wall before any of that, which nobody sees: an angle of almost 0
+    /// then jumps to another loft, and [`loft_end_frames`](super::loft_end_frames) shows an arrow
+    /// that the body doesn't follow. With it an angle near 0 and a strength near 1 give a wall near the free
+    /// one, and a loft whose free wall is refused is refused for the same reason.
+    ///
+    /// Where the two walls are the same, as where the sections widen or narrow gently, it changes nothing.
+    /// Such a loft is spaced as the free one is, by [`Self::curve_spacing`], whether or not
+    /// [`Self::curve_spacing_at_ends`] is asked for too. Where the free wall is one made again, only the
+    /// pieces beside the end sections are turned, and it is refused
+    /// ([`LoftRefusal::LeaveFolds`](super::LoftRefusal::LeaveFolds)) where it is not proved to rise all
+    /// the way then. Nothing changes for square or drafted ends, on a surface loft
+    /// ([`loft_sheet`](super::loft_sheet)), whose free wall is never made again, or to a point.
+    pub leave_from_free: bool,
 }
 
 impl LoftRules {
     /// The rules for a loft that is made for the first time: [`Self::steady_halves`],
     /// [`Self::curve_spacing`], [`Self::cubic_ends`], [`Self::whole_curves`], [`Self::own_walls`],
-    /// [`Self::mitre_chords`] and [`Self::curve_spacing_at_ends`].
+    /// [`Self::mitre_chords`], [`Self::curve_spacing_at_ends`] and [`Self::leave_from_free`].
     #[must_use]
     pub const fn for_new_loft() -> Self {
         Self::as_saved()
@@ -209,6 +228,7 @@ impl LoftRules {
             .with_own_walls(true)
             .with_mitre_chords(true)
             .with_curve_spacing_at_ends(true)
+            .with_leave_from_free(true)
     }
 
     /// None asked for: the rules of a loft that was made before and has none stored with it.
@@ -228,6 +248,7 @@ impl LoftRules {
             own_walls: false,
             mitre_chords: false,
             curve_spacing_at_ends: false,
+            leave_from_free: false,
         }
     }
 
@@ -319,6 +340,15 @@ impl LoftRules {
     pub const fn with_curve_spacing_at_ends(self, curve_spacing_at_ends: bool) -> Self {
         Self {
             curve_spacing_at_ends,
+            ..self
+        }
+    }
+
+    /// With [`Self::leave_from_free`] as given.
+    #[must_use]
+    pub const fn with_leave_from_free(self, leave_from_free: bool) -> Self {
+        Self {
+            leave_from_free,
             ..self
         }
     }

@@ -153,9 +153,10 @@ impl Tried<'_> {
             self.how.leaves(leaves),
             self.how.swell,
             self.zone,
+            self.budget,
             self.stop,
         );
-        let read = turned.and_then(|()| {
+        let read = turned.and_then(|_| {
             self.plan
                 .crossing(self.zone, self.budget, self.stop)
                 .map(drop)

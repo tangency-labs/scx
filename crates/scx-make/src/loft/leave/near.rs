@@ -488,6 +488,7 @@ mod tests {
             &free,
             leaves.into(),
             Swell::AsAsked,
+            false,
             1e-5,
             &Stop::new(),
         );

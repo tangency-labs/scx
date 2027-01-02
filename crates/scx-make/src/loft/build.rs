@@ -110,8 +110,8 @@ use super::rules::LoftRules;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
 use super::slab::{At, FreeEnds, SectionPlane, by_curves, by_heights, even, skinned};
-use super::slices::stored;
-use super::stack::{Doubt, HeldEnd, Meter, tight};
+use super::slices::{self, rises, stored};
+use super::stack::{A_POINT, Doubt, HeldEnd, Meter, tight};
 use super::touches::touches;
 use super::warp::{points_of, with_points};
 use crate::Made;
@@ -732,7 +732,10 @@ fn uncapped_within(
     plan.owe(cx);
     if let Some(leaves) = leave::leaves_of(plan.ends)? {
         let zone = cx.doc.resolution().zone().mm();
-        plan.turn(how.leaves(leaves), how.swell, zone, cx.stop)?;
+        let owed = plan.turn(how.leaves(leaves), how.swell, zone, budget, cx.stop)?;
+        if let Some(owed) = owed {
+            cx.scratch.owe(owed, None);
+        }
     }
     let zone = cx.doc.resolution().zone().mm();
     let mut us = Vec::new();
@@ -823,12 +826,11 @@ fn loft_searched(
         let mut plan = Plan::build(sections, how.ends, holds(way), *doc, budget, stop)?;
         plan.owe(cx);
         if let Some(leaves) = leave::leaves_of(plan.ends)? {
-            plan.turn(
-                how.leaves(leaves),
-                how.swell,
-                doc.resolution().zone().mm(),
-                stop,
-            )?;
+            let zone = doc.resolution().zone().mm();
+            let owed = plan.turn(how.leaves(leaves), how.swell, zone, budget, stop)?;
+            if let Some(owed) = owed {
+                cx.scratch.owe(owed, None);
+            }
         }
         Ok(plan)
     };
@@ -1621,26 +1623,51 @@ impl Plan {
         }
     }
 
-    /// Its skin turned at its ends as `leaves` say, its swell as `swell` does.
+    /// Its skin turned at its ends as `leaves` say, its swell as `swell` does, and what it then owes.
+    ///
+    /// A free wall made again by the heights rises from the first section to the last. Turned it is
+    /// taken only where it is proved to do so still ([`rises`]), as one with square ends is: a strength
+    /// of more than some three times the gap beside an end runs past the next section and back.
     pub(super) fn turn(
         &mut self,
         leaves: Leaves,
         swell: Swell,
         zone: f64,
+        budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(), LoftError> {
+    ) -> Result<Option<Owed>, LoftError> {
         stop.check().map_err(LoftError::Stopped)?;
+        let again = self.rules.leave_from_free && leave::of_cubics(&self.plain.surface);
         let Left { skin, limited, off } = leave::left(
             &self.curves,
             &self.v,
             &self.plain,
             leaves,
             swell,
+            self.rules.leave_from_free,
             zone,
             stop,
         )?;
+        let mut owed = None;
+        if again {
+            let up = match (self.placed.first(), self.placed.last()) {
+                (Some(a), Some(b)) => a.n * (b.origin - a.origin).dot(a.n).signum(),
+                _ => return Err(LoftError::Defect(LoftDefect::Matching)),
+            };
+            let meter = &mut Meter::new(budget, stop);
+            let rises = rises(&skin.surface, up, meter)?;
+            if rises {
+                meter.step(A_POINT * skin.surface.points().points().len())?;
+            }
+            meter.settle()?;
+            if !rises {
+                let [first, last] = leaves.ends.map(|l| !l.is_default());
+                return Err(LoftError::Refused(LoftRefusal::LeaveFolds { first, last }));
+            }
+            owed = (!slices::apart(&skin.surface, up)).then_some(Owed::HeightSlices);
+        }
         (self.plain, self.limited, self.off) = (skin, limited, off);
-        Ok(())
+        Ok(owed)
     }
 
     pub(super) fn new(
@@ -1772,11 +1799,16 @@ impl Plan {
         // keep the spacing by the control points, and so does one with conditioned ends unless its own
         // rule is asked for: 0.11.0 stored `curve_spacing` with such lofts and did not use it.
         let free = ends.iter().all(LoftEnd::is_free);
+        // The ends the wall is made with. Leaves turn it afterwards ([`Plan::turn`]), by their rule the
+        // free wall as it is built.
+        let leaves = ends.iter().all(|e| e.conditioned().is_none());
+        let from_free = !free && leaves && to.rules.leave_from_free;
+        let own = if from_free { [LoftEnd::Free; 2] } else { ends };
         let curved = to.again
             && to.motions.is_empty()
             && to.corners.is_empty()
             && apex.is_none()
-            && (free || to.rules.curve_spacing_at_ends);
+            && (free || from_free || to.rules.curve_spacing_at_ends);
         let spaced = to
             .rules
             .with_curve_spacing(to.rules.curve_spacing && curved);
@@ -1788,7 +1820,7 @@ impl Plan {
         let mut instead = None;
         let ((v, plain, by_height), doubt) = if to.motions.is_empty() {
             let made = plain_loft(
-                &curves, &placed, apex, ends, &drafts, to.corners, across, to.again, spaced, res,
+                &curves, &placed, apex, own, &drafts, to.corners, across, to.again, spaced, res,
                 budget, stop,
             );
             match made {
@@ -1807,8 +1839,12 @@ impl Plan {
         } else {
             return Err(LoftError::Defect(LoftDefect::Matching));
         };
-        owed.extend(by_height);
-        warnings.extend(doubt.as_ref().map(Doubt::warning));
+        // (what the free wall owes and what was seen of it is not said of the turned one, which is read
+        // for itself)
+        if !from_free || apex.is_some() {
+            owed.extend(by_height);
+            warnings.extend(doubt.as_ref().map(Doubt::warning));
+        }
         Ok(Self {
             placed,
             runs: joins.is_some(),
