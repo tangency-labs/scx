@@ -146483,6 +146483,10 @@ goes on refusing there.
 - **Budget.** The merges are charged to the operation's budget. Each comparison and each fit has at most `own_splits::BUDGET` of it, and
   what a declined one did is charged too. Work past that cap leaves the two faces apart; the operation's own budget running out, or a
   stop, ends the operation (`made_merge::share`).
+- **The distance before the fold** (01-02, PF14308, by dymokomi): `continued_facing` runs the surface on, measures the
+  distance, and only then asks for the proof that it does not fold (`Carried::proved`), which is the dear step for a net of a high
+  degree. Both are still asked. Only a face that lies on a surface that folds is measured now and was not before: its boxes are
+  charged, so there a budget can end, or a stop be heard, where the two faces were just left apart.
 ## PF6943 as built (12-22): a crossing that did not exist
 
 **The case.** A flat trapezium held as a net, and a wall leaving it along a shared edge,
