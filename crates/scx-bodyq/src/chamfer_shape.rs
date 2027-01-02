@@ -837,7 +837,7 @@ impl<'a> Work<'a, '_> {
             if let Some(within) = within
                 && let Some(found) = on.recognized(within, self.budget, self.stop)?
             {
-                read.surface = found.surface;
+                read.surface = drawn(&found.surface);
                 read.off = found.deviation.mm();
             }
         }
@@ -1532,14 +1532,26 @@ impl<'a> Work<'a, '_> {
                 wander = f64::INFINITY;
                 if let Some((way, loose)) = way {
                     let ends = [last.at, place.at];
-                    let bow = self.wander(&rail.run, way, [last.t, place.t], ends)?;
-                    let [from, to] = ends.map(|p| way.flat(p) - way.flat(last.v));
-                    let more = bow * (1.0 + 2.0 / sin) + 2.0 * loose / sin;
-                    between = [
-                        off_segment(Vec3::ZERO, from, to) - more,
-                        last.d.max(d) + more,
-                    ];
-                    wander = (from - to).length() + bow;
+                    let over = [last.t, place.t];
+                    if let Motion::Along(t) = way {
+                        let normal = place.into.cross(t);
+                        let on =
+                            self.carried_along(&rail.run, way, (over, ends), (last.v, normal))?;
+                        if let Some([near, far, height, goes]) = on {
+                            let more = 2.0 * (height + loose) / sin;
+                            between = [near - more, far + more];
+                            wander = goes;
+                        }
+                    } else {
+                        let bow = self.wander(&rail.run, way, over, ends)?;
+                        let [from, to] = ends.map(|p| way.flat(p) - way.flat(last.v));
+                        let more = bow * (1.0 + 2.0 / sin) + 2.0 * loose / sin;
+                        between = [
+                            off_segment(Vec3::ZERO, from, to) - more,
+                            last.d.max(d) + more,
+                        ];
+                        wander = (from - to).length() + bow;
+                    }
                 }
                 let [near, far] = between;
                 let (off, drawn) = (off.max(last.off), drawn.max(last.drawn));
