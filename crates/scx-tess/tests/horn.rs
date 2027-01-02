@@ -16,6 +16,7 @@ use scx_brep::{
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -25,10 +26,14 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Plane, Surface};
-use scx_tess::{DisplayGuide, DisplayGuidePoint, TessSpec, face_index, mesh_with_guides, plan};
+use scx_tess::{
+    DisplayGuide, DisplayGuidePoint, TessError, TessSpec, display_plan, face_index,
+    mesh_with_guides, plan,
+};
 use scx_testkit::mesh as oracle;
 
 /// The area of every quarter here is less: the tube's a quarter of `4 pi^2 5 5`, and two discs of 5.
+/// So is that of a smaller turn and of a flatter tube.
 const AREA: f64 = 410.0;
 
 /// A quarter of a ring, and how its curved face is written down.
@@ -45,6 +50,11 @@ struct Quarter {
     split: Option<f64>,
     /// The two circles are held as circles, at the pace of their own angle and not the net's.
     circles: bool,
+    /// The turn round the axis, and the tube's height as a share of its width.
+    turn: f64,
+    tall: f64,
+    /// Where the ring's centre is.
+    at: [f64; 3],
 }
 
 const HORN: Quarter = Quarter {
@@ -54,6 +64,9 @@ const HORN: Quarter = Quarter {
     turned: false,
     split: None,
     circles: false,
+    turn: FRAC_PI_2,
+    tall: 1.0,
+    at: [0.0; 3],
 };
 
 impl Quarter {
@@ -67,7 +80,7 @@ impl Quarter {
         } else {
             c * PI * r * r
         };
-        moment * FRAC_PI_2 * if self.lower { 0.5 } else { 1.0 }
+        moment * self.turn * self.tall * if self.lower { 0.5 } else { 1.0 }
     }
 
     /// The tube's net: 3 points round the axis by 9 round the tube, from the axis underneath and
@@ -80,8 +93,14 @@ impl Quarter {
         let (mut points, mut weights) = (Vec::new(), Vec::new());
         for (turn, wu) in [
             ([1.0, 0.0], 1.0),
-            ([1.0, 1.0], FRAC_1_SQRT_2),
-            ([0.0, 1.0], 1.0),
+            (
+                [
+                    1.0,
+                    fmath::sin(self.turn / 2.0) / fmath::cos(self.turn / 2.0),
+                ],
+                fmath::cos(self.turn / 2.0),
+            ),
+            (self.last(), 1.0),
         ] {
             for j in 0..count {
                 let at = -half + piece * f64::from(j);
@@ -96,7 +115,8 @@ impl Quarter {
                 let z = if level { 0.0 } else { reach * fmath::sin(at) };
                 // on the tangent at the axis itself
                 let x = if c == r && (j == 1 || j == 7) { 0.0 } else { x };
-                points.push([x * turn[0], x * turn[1], z]);
+                let [ox, oy, oz] = self.at;
+                points.push([ox + x * turn[0], oy + x * turn[1], oz + z * self.tall]);
                 weights.push(wu * wv);
             }
         }
@@ -114,6 +134,20 @@ impl Quarter {
             Net::new(3, n, weights).unwrap(),
         );
         NurbsSurface::new(round, tube, points, Some(weights)).unwrap()
+    }
+
+    /// The way from the axis to the last flat face.
+    fn last(self) -> [f64; 2] {
+        if self.turn == FRAC_PI_2 {
+            [0.0, 1.0]
+        } else {
+            [fmath::cos(self.turn), fmath::sin(self.turn)]
+        }
+    }
+
+    fn centre(self) -> Point3 {
+        let [x, y, z] = self.at;
+        Point3::new(x, y, z)
     }
 
     fn body(self) -> Brep {
@@ -158,7 +192,7 @@ impl Quarter {
         // A circle about the tube's middle, from the axis on, where the flat face turned by `turn`.
         let circle = |turn: [f64; 2]| {
             let [x, y] = turn;
-            let at = Point3::new(c * x, c * y, 0.0);
+            let at = self.centre() + Vec3::new(c * x, c * y, 0.0);
             let frame = Frame::new(at, Vec3::new(y, -x, 0.0), Vec3::new(-x, -y, 0.0)).unwrap();
             Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
         };
@@ -174,7 +208,7 @@ impl Quarter {
         let side = |u: f64, from: f64, to: f64| {
             if self.circles {
                 EdgeShape::Curve {
-                    curve: Curve::Circle(circle([1.0 - u, u])),
+                    curve: Curve::Circle(circle(if u == 0.0 { [1.0, 0.0] } else { self.last() })),
                     interval: Extent1d::new(from * TAU, to * TAU).unwrap(),
                 }
             } else {
@@ -284,12 +318,16 @@ impl Quarter {
             front.push((a, rv));
             back.push((b, fw));
         }
-        let mut flat = vec![(-y, x, front), (-x, y, back)];
+        let [lx, ly] = self.last();
+        let mut flat = vec![
+            (-y, x, front),
+            (Vec3::new(-ly, lx, 0.0), Vec3::new(lx, ly, 0.0), back),
+        ];
         if let (Some([a, b]), Some(rim)) = (closing, rim) {
             flat.push((z, x, vec![(a, fw), (rim, fw), (b, rv)]));
         }
         for (normal, x, ring) in flat {
-            let plane = Surface::Plane(Plane::new(Frame::new(Point3::ORIGIN, normal, x).unwrap()));
+            let plane = Surface::Plane(Plane::new(Frame::new(self.centre(), normal, x).unwrap()));
             let loops = d.exact_loops(&plane, &[ring], &doc).unwrap();
             let face = FaceRecord::new(plane, [outside, inside], loops);
             d.add_face(face).unwrap();
@@ -462,4 +500,90 @@ fn a_ring_s_quarter_holds_a_line_drawn_on_it_at_every_chord() {
             );
         }
     }
+}
+
+/// Other turns round the axis, a flattened tube, and the same body far from the origin.
+#[test]
+fn other_turns_heights_and_places_are_meshed_too() {
+    let far = [1e4, -2e4, 3e4];
+    for (turn, tall, at) in [
+        (0.3, 1.0, [0.0; 3]),
+        (1.0, 0.5, [0.0; 3]),
+        (FRAC_PI_2, 0.2, [0.0; 3]),
+        (FRAC_PI_2, 1.0, far),
+        (1.0, 0.5, far),
+    ] {
+        for turned in [false, true] {
+            for chord in [0.005, 0.003, 0.001] {
+                let other = Quarter {
+                    turned,
+                    turn,
+                    tall,
+                    at,
+                    ..HORN
+                };
+                other.mesh(chord);
+            }
+        }
+    }
+}
+
+/// A display plan names no face as left out, whatever it may prove.
+#[test]
+fn a_display_plan_of_the_ring_s_quarter_has_every_face() {
+    let body = HORN.body();
+    for chord in [0.03, 0.005, 0.003] {
+        let spec = TessSpec::new(Length::from_mm(chord), body.resolution()).unwrap();
+        for proofs in [Proofs::Defer, Proofs::Sample, Proofs::Prove] {
+            let budget = &mut Budget::unlimited();
+            let (plan, _) = display_plan(&body, &spec, proofs, budget, &Stop::new()).unwrap();
+            assert!(plan.unmeshed.is_empty(), "{proofs:?} at {chord}");
+        }
+    }
+}
+
+/// The rows are chosen at the first triangulation, not once the rounds have failed: the quarter
+/// takes no more than four times the work of the tube a little off the axis. By the rounds first
+/// it took eighteen times at the finest chord here.
+#[test]
+fn the_rows_are_laid_before_any_round_is_paid_for() {
+    let work = |q: Quarter, chord: f64| {
+        let body = q.body();
+        let spec = TessSpec::new(Length::from_mm(chord), body.resolution()).unwrap();
+        let mut budget = Budget::unlimited();
+        plan(&body, &spec, &mut budget, &Stop::new()).unwrap();
+        budget.used()
+    };
+    for turned in [false, true] {
+        let horn = Quarter { turned, ..HORN };
+        for chord in CHORDS {
+            let here = work(horn, chord);
+            let there = work(Quarter { c: 5.1, ..horn }, chord);
+            assert!(here <= 4 * there, "{here} against {there} at {chord}");
+        }
+    }
+}
+
+/// Sides with different samples and circles at their own pace, so edges are cut and rows laid:
+/// the work it took is enough, one unit less is not, and a stop is a stop.
+#[test]
+fn the_rows_keep_to_the_budget_and_the_stop() {
+    let round = Quarter {
+        split: Some(0.37),
+        circles: true,
+        ..HORN
+    };
+    let body = round.body();
+    let spec = TessSpec::new(Length::from_mm(0.005), body.resolution()).unwrap();
+    let run = |budget: &mut Budget, stop: &Stop| plan(&body, &spec, budget, stop);
+    let mut whole = Budget::unlimited();
+    let (mesh, _) = run(&mut whole, &Stop::new()).unwrap();
+    let (again, _) = run(&mut Budget::new(whole.used()), &Stop::new()).unwrap();
+    assert_eq!(mesh.triangles, again.triangles);
+    let short = run(&mut Budget::new(whole.used() - 1), &Stop::new());
+    assert!(matches!(short, Err(TessError::Exhausted { .. })));
+    let stop = Stop::new();
+    stop.set();
+    let stopped = run(&mut Budget::unlimited(), &stop);
+    assert!(matches!(stopped, Err(TessError::Cancelled)));
 }

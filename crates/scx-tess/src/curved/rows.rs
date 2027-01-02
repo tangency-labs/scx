@@ -10,19 +10,43 @@
 //! triangle leans. So the inner points near the point are laid in rows at the side edges' own
 //! samples, one in each column of the samples of the collapsed side.
 //!
-//! Asked only of a face that neither more points nor the mends of its folds
-//! ([`super::unfold`]) brought to an end: every other one is meshed as it was.
+//! Chosen once, at the face's first triangulation and from its shape ([`choose`]): a side that
+//! is one point, two sides leaving it that can carry the rows, and triangles of that first
+//! triangulation that fail or lean and reach the point. Every other face is meshed without.
 
 use scx_brep::UseGeom;
 use scx_curve::Curve2;
+use scx_num::budget::Stop;
 
 use super::sections::missing;
-use super::{Budget, Face, Point2, Point3, Points, Split, Surface, TessError};
+use super::{Budget, Face, Point2, Points, Split, Surface, TessError};
 
 /// How near the last row, as a share of the step before it, an inner point past it may be.
 const CLEAR: f64 = 0.25;
 /// How far off a side its two samples may be read, as a share of the way between them.
 const ON_SIDE: f64 = 1e-6;
+
+/// What the walks here draw on: each takes its work off the budget, and reads the caller's stop,
+/// before it is done, and ends by a `None` where either has run out.
+pub(super) struct Pay<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    ended: Option<TessError>,
+}
+
+impl Pay<'_> {
+    /// Takes `work` units before they are done.
+    pub(super) fn take(&mut self, work: usize) -> Option<()> {
+        let paid = self.stop.check().map_err(TessError::from);
+        let paid = paid.and_then(|()| Ok(self.budget.charge(work as u64)?));
+        paid.map_err(|e| self.ended = Some(e)).ok()
+    }
+
+    /// `out`, unless the walk that gave it ran out.
+    fn done<T>(self, out: T) -> Result<T, TessError> {
+        self.ended.map_or(Ok(out), Err)
+    }
+}
 
 /// A collapsed side, and the two sides that leave it.
 struct Point {
@@ -44,8 +68,10 @@ impl Point {
     }
 
     /// The side on `ring` whose samples are `from..to` of it, counted round it.
-    fn of(s: &Points, ring: &[u32], from: usize, to: usize) -> Option<Self> {
+    fn of(s: &Points, ring: &[u32], from: usize, to: usize, pay: &mut Pay<'_>) -> Option<Self> {
         let n = ring.len();
+        // the collapsed side, and round the rest from either end of it
+        pay.take(2 * n)?;
         let on = |k: usize| ring.get(k % n).copied();
         let uv = |i: u32| s.uv.get(i as usize).copied();
         let line: Vec<u32> = (from..to).map(on).collect::<Option<_>>()?;
@@ -100,11 +126,12 @@ impl Point {
     }
 
     /// Every collapsed side of the face's loops.
-    fn all(s: &Points) -> Option<Vec<Self>> {
+    fn all(s: &Points, pay: &mut Pay<'_>) -> Option<Vec<Self>> {
         let mut found = Vec::new();
         for &(from, to) in &s.rings {
             let ring = s.order.get(from..to)?;
             let n = ring.len();
+            pay.take(n)?;
             let on = |k: usize| -> Option<u32> {
                 let i = *ring.get(k % n)? as usize;
                 if *s.pole.get(i)? {
@@ -120,7 +147,10 @@ impl Point {
                 }
                 let run = (k..k + n).take_while(|&j| on(j) == here).count();
                 if run > 1 {
-                    found.extend(Self::of(s, ring, k, k + run));
+                    found.extend(Self::of(s, ring, k, k + run, pay));
+                    if pay.ended.is_some() {
+                        return None;
+                    }
                 }
             }
         }
@@ -128,107 +158,36 @@ impl Point {
     }
 }
 
-/// A face's points and segments before the first round that changed them, and the corners of its
-/// triangles of that round that lean or fail. perf: a copy of them once, on a face that closes
-/// on a point and has such a triangle.
-pub(super) struct Start {
-    points: Lists,
-    bent: Vec<[Point2; 3]>,
-}
-
-/// The lists of [`Points`] that a round or a mend changes.
-struct Lists {
-    uv: Vec<Point2>,
-    at: Vec<Point3>,
-    mesh: Vec<Option<u32>>,
-    pole: Vec<bool>,
-    segments: Vec<[u32; 2]>,
-    creases: Vec<[u32; 2]>,
-    order: Vec<u32>,
-    point_loops: Vec<u32>,
-    guides: Vec<Vec<u32>>,
-    leaned: Vec<Split>,
-}
-
-impl Lists {
-    /// Trades them for those of `s`.
-    fn trade(&mut self, s: &mut Points) {
-        use core::mem::swap;
-        swap(&mut self.uv, &mut s.uv);
-        swap(&mut self.at, &mut s.at);
-        swap(&mut self.mesh, &mut s.mesh);
-        swap(&mut self.pole, &mut s.pole);
-        swap(&mut self.segments, &mut s.segments);
-        swap(&mut self.creases, &mut s.creases);
-        swap(&mut self.order, &mut s.order);
-        swap(&mut self.point_loops, &mut s.point_loops);
-        swap(&mut self.guides, &mut s.guides);
-        swap(&mut self.leaned, &mut s.leaned);
-    }
-}
-
-impl Start {
-    /// `None` for an index out of range.
-    pub(super) fn of<'t>(s: &Points, bent: impl Iterator<Item = &'t [u32; 3]>) -> Option<Self> {
-        Some(Self {
-            points: Lists {
-                uv: s.uv.clone(),
-                at: s.at.clone(),
-                mesh: s.mesh.clone(),
-                pole: s.pole.clone(),
-                segments: s.segments.clone(),
-                creases: s.creases.clone(),
-                order: s.order.clone(),
-                point_loops: s.point_loops.clone(),
-                guides: s.guides.clone(),
-                leaned: Vec::new(),
-            },
-            bent: bent.map(|t| uv_of(s, *t)).collect::<Option<_>>()?,
-        })
-    }
-
-    /// Lays the points of the start in rows about each point the face closes on, as far as the
-    /// triangles of the start and those of `more` reach. Where the two sides that leave it have
-    /// different samples and the edges may be cut, they are asked for and the face stays as it
-    /// is till then; where nothing is to be laid it stays too. `None` for an index out of range.
-    pub(super) fn in_rows(
-        mut self,
-        s: &mut Points,
-        face: Face<'_>,
-        more: &[[u32; 3]],
-        zone: f64,
-        budget: &mut Budget,
-    ) -> Result<Option<Laid>, TessError> {
-        for &t in more {
-            let Some(t) = uv_of(s, t) else {
-                return Ok(None);
-            };
-            self.bent.push(t);
-        }
-        self.points.trade(s);
-        let Some(laid) = lay(
-            s,
-            &self.bent,
-            zone,
-            face.surface(),
-            &|p, q, at, up| paced(face, p, q, at, up),
-            budget,
-        )?
-        else {
-            return Ok(None);
-        };
-        if laid == Laid::Rows {
-            return Ok(Some(laid));
-        }
-        let asked = core::mem::take(&mut s.leaned);
-        self.points.trade(s);
-        if laid == Laid::Uneven && s.cut_folds {
-            s.stations.extend(asked);
+/// Whether a face is to have its points in rows about each point it closes on, as far as `bent`
+/// reaches, the triangles of its first triangulation that lean or fail; if so they are laid.
+/// Where the two sides that leave the point have different samples, and the edges may be cut,
+/// the samples are asked for ([`Points::stations`]) and the face is chosen for again on the
+/// edges cut; where they may not, those sides cannot carry rows. `None` for an index out of
+/// range.
+pub(super) fn choose<'t>(
+    s: &mut Points,
+    face: Face<'_>,
+    bent: impl ExactSizeIterator<Item = &'t [u32; 3]>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Laid>, TessError> {
+    stop.check()?;
+    budget.charge(bent.len() as u64)?;
+    let Some(bent) = bent.map(|t| uv_of(s, *t)).collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
+    let pace = |p, q, at, up, pay: &mut Pay<'_>| paced(face, p, q, at, up, pay);
+    let laid = lay(s, &bent, zone, face.surface(), &pace, budget, stop)?;
+    Ok(laid.map(|laid| match laid {
+        Laid::Uneven(asked) if s.cut_folds => {
+            s.stations.extend_from_slice(&asked);
             s.awaiting.push(face.id());
-            return Ok(Some(laid));
+            Laid::Uneven(asked)
         }
-        Ok(Some(Laid::Nothing))
-    }
+        Laid::Uneven(_) => Laid::Nothing,
+        laid => laid,
+    }))
 }
 
 /// The corners of `t` in the chart.
@@ -239,23 +198,38 @@ fn uv_of(s: &Points, t: [u32; 3]) -> Option<[Point2; 3]> {
 
 /// The share of a side's parameter at a share of the way between two of its samples, along `u` where
 /// the last is set and along `v` else.
-type Pace<'a> = &'a dyn Fn(Point2, Point2, f64, bool) -> f64;
+/// `None` where the search has run out.
+type Pace<'a> = &'a dyn Fn(Point2, Point2, f64, bool, &mut Pay<'_>) -> Option<f64>;
 
 /// How often a side's interval is halved to find a place on it: to the last bit of its parameter.
 const HALVINGS: usize = 60;
+/// How many places [`paced`] searches a side for: its two samples and the one between them.
+const PLACES: usize = 3;
+/// What else it reads of a side: its two ends, and the two samples found, to check them.
+const CHECKS: usize = 4;
 
 /// [`Pace`] on the edges of `face`: an edge is cut at a share of its own parameter, and a circle's
 /// angle, say, does not run as evenly as the chart of the net beside it. The share as it is for a
-/// side that is a line, and for one not found.
-fn paced(face: Face<'_>, p: Point2, q: Point2, at: f64, along_u: bool) -> f64 {
+/// side that is a line, and for one not found. Each side looked at is paid for, and a search of one
+/// by the points it may read.
+fn paced(
+    face: Face<'_>,
+    p: Point2,
+    q: Point2,
+    at: f64,
+    along_u: bool,
+    pay: &mut Pay<'_>,
+) -> Option<f64> {
     let along = |p: Point2| if along_u { p.x } else { p.y };
     for u in face.uses() {
+        pay.take(1)?;
         let UseGeom::Pcurve { curve, interval } = u.geom() else {
             continue;
         };
         if matches!(curve, Curve2::Line(_)) {
             continue;
         }
+        pay.take(PLACES * HALVINGS + CHECKS)?;
         let (from, to) = (interval.min(), interval.max());
         let x = |t: f64| along(curve.point(t));
         let rises = x(from) < x(to);
@@ -279,21 +253,21 @@ fn paced(face: Face<'_>, p: Point2, q: Point2, at: f64, along_u: bool) -> f64 {
         }
         let share = (find(along(p) + at * (along(q) - along(p))) - a) / (b - a);
         if share > 0.0 && share < 1.0 {
-            return share;
+            return Some(share);
         }
     }
-    at
+    Some(at)
 }
 
 /// What [`lay`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Laid {
     /// No triangle that leans or fails reaches a collapsed side that two sides leave.
     Nothing,
     /// The points about one collapsed side at least are in rows.
     Rows,
-    /// The two sides of one have different samples: those to add are in [`Points::leaned`].
-    Uneven,
+    /// The two sides of one have different samples: those to add. No point was moved.
+    Uneven(Vec<Split>),
 }
 
 /// Lays the points about each collapsed side in rows as far out as the triangles `bent` reach
@@ -306,56 +280,64 @@ pub(super) fn lay(
     surface: &Surface,
     pace: Pace<'_>,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Laid>, TessError> {
-    let Some(sides) = Point::all(s) else {
-        return Ok(None);
+    let mut pay = Pay {
+        budget,
+        stop,
+        ended: None,
     };
+    let laid = lay_paid(s, bent, zone, surface, pace, &mut pay);
+    pay.done(laid)
+}
+
+/// [`lay`], its work taken off `pay`; `None` too where that has run out.
+fn lay_paid(
+    s: &mut Points,
+    bent: &[[Point2; 3]],
+    zone: f64,
+    surface: &Surface,
+    pace: Pace<'_>,
+    pay: &mut Pay<'_>,
+) -> Option<Laid> {
+    let sides = Point::all(s, pay)?;
     // Every side's rows are found, and the samples they lack, before any point is moved.
     let mut found = Vec::with_capacity(sides.len());
-    let mut uneven = false;
+    let mut lacking = Vec::new();
     for mut side in sides {
-        let Some(near) = side.reach(s, bent) else {
-            return Ok(None);
-        };
-        if !near {
+        if !side.reach(s, bent, pay)? {
             continue;
         }
         let along = |p| side.along(p);
         let [a, b] = &side.rails;
-        let pace = |p: Point2, q: Point2, at: f64| pace(p, q, at, side.upright);
-        match missing(s, [a, b], zone, along, &pace, &mut || Some(())) {
+        let pace =
+            |p: Point2, q: Point2, at: f64, pay: &mut Pay<'_>| pace(p, q, at, side.upright, pay);
+        match missing(s, [a, b], zone, along, &pace, &|pay| pay.take(1), pay) {
+            None if pay.ended.is_some() => return None,
             None => {}
             Some(cuts) if cuts.is_empty() => found.push(side),
-            Some(cuts) => {
-                // perf: a few hundred points of its edge for each place one side lacks
-                budget.charge(cuts.len() as u64)?;
-                uneven = true;
-                s.leaned.extend(cuts);
-            }
+            Some(cuts) => lacking.extend(cuts),
         }
     }
-    if uneven {
-        return Ok(Some(Laid::Uneven));
+    if !lacking.is_empty() {
+        return Some(Laid::Uneven(lacking));
     }
     for side in &found {
-        let [a, _] = &side.rails;
-        budget.charge((a.len() * side.line.len()) as u64)?;
-        if side.put(s, surface).is_none() {
-            return Ok(None);
-        }
+        side.put(s, surface, pay)?;
     }
-    Ok(Some(if found.is_empty() {
+    Some(if found.is_empty() {
         Laid::Nothing
     } else {
         Laid::Rows
-    }))
+    })
 }
 
 impl Point {
     /// Cuts the two sides off at the first sample each has past every triangle of `bent` that
     /// reaches the collapsed side's first samples, by itself or over others, and short of any
     /// other part of the boundary. `false` where no triangle does, or a side has no sample left.
-    fn reach(&mut self, s: &Points, bent: &[[Point2; 3]]) -> Option<bool> {
+    fn reach(&mut self, s: &Points, bent: &[[Point2; 3]], pay: &mut Pay<'_>) -> Option<bool> {
+        pay.take(bent.len())?;
         let along = |i: u32| Some(self.along(*s.uv.get(i as usize)?));
         let firsts = self.rails.each_ref().map(|r| r.get(1).copied());
         let [Some(a), Some(b)] = firsts else {
@@ -378,6 +360,7 @@ impl Point {
             far = hi.max(far);
         }
         // The rest of the boundary, and any crease, stays outside the last row.
+        pay.take(s.uv.len() + s.segments.len() + s.point_loops.len())?;
         let mut ours = vec![false; s.uv.len()];
         for &i in self.rails.iter().flatten().chain(&self.line) {
             *ours.get_mut(i as usize)? = true;
@@ -411,8 +394,11 @@ impl Point {
 
     /// Takes the inner points out as far as the last samples of the two sides, and puts a row
     /// in between every two of them, a point in each column of the collapsed side's samples.
-    fn put(&self, s: &mut Points, surface: &Surface) -> Option<()> {
+    /// Each row is paid for before it is laid.
+    fn put(&self, s: &mut Points, surface: &Surface, pay: &mut Pay<'_>) -> Option<()> {
         let uv = |s: &Points, i: u32| s.uv.get(i as usize).copied();
+        let [a, _] = &self.rails;
+        pay.take(a.len() + self.line.len())?;
         let mut ends = Vec::new();
         for (&a, &b) in self.rails[0].iter().zip(&self.rails[1]) {
             ends.push(((a, b), (uv(s, a)?, uv(s, b)?)));
@@ -431,6 +417,7 @@ impl Point {
         let first = s.uv.len();
         let mut pieces = Vec::with_capacity(ends.len() * (columns.len() + 1));
         for ((a, b), (p, q)) in ends.into_iter().skip(1) {
+            pay.take(columns.len() + 1)?;
             let mut from = a;
             for &t in &columns {
                 let at = Point2::new(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t);
@@ -443,6 +430,7 @@ impl Point {
         }
         // The boundary's points come first and are none of them taken out: they keep their
         // places, for the next collapsed side too.
+        pay.take(s.uv.len() + s.segments.len() + s.point_loops.len())?;
         let mut gone: Vec<bool> = (0..s.uv.len())
             .map(|i| i < first && s.uv.get(i).is_some_and(|p| self.along(*p) < past))
             .collect();

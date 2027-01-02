@@ -4318,14 +4318,11 @@ pub(crate) fn refine(
     let mut pass = comparisons.and_then(|_| history::Pass::take(s, &mut initial, size));
     let mut failing: Vec<[u32; 3]> = Vec::new();
     let mut capped;
-    // A pointed face's points before its first round, and its first triangles that lean or
-    // fail, to lay its points in rows from if the rounds or the mends end without it
-    // ([`rows`]). `None` on any other face, under a cap, which is none of them, and once they
-    // are in rows.
-    let mut start: Option<rows::Start> = None;
+    // Whether a pointed face's points are laid in rows about the point is chosen at its first
+    // triangulation ([`rows::choose`]), once, and never on any other face, nor under a cap, which
+    // is none of them. `missed`: the triangles of it that fail.
     let mut early = pointed && !keep_folds;
     let mut missed: Vec<[u32; 3]> = Vec::new();
-    let mut first_mend = true;
     'mesh: loop {
         live = None;
         capped = false;
@@ -4656,6 +4653,24 @@ pub(crate) fn refine(
                 }
                 break 'mesh;
             }
+            // The edges are as they will be but for what the rows ask: with rows or without is
+            // decided here, before any point is added, and kept to.
+            if early {
+                early = false;
+                missed.extend_from_slice(&leaning);
+                if !missed.is_empty() {
+                    match rows::choose(s, face, missed.iter(), zone, budget, stop)?
+                        .ok_or_else(lost)?
+                    {
+                        rows::Laid::Rows => {
+                            halve.clear();
+                            continue 'mesh;
+                        }
+                        rows::Laid::Uneven(_) => break 'mesh,
+                        rows::Laid::Nothing => {}
+                    }
+                }
+            }
             // Under a cap ([`Capping`]), past its points or rounds no point is added and no side
             // halved: the face is kept as it is (the pin's `mesher::sag::refine`, which stops at
             // `MAX_REFINE` with a triangle still over; the rounds' end too, as the pin's
@@ -4803,10 +4818,6 @@ pub(crate) fn refine(
                 capped = done.capped;
                 break;
             }
-            if early {
-                early = false;
-                start = Some(rows::Start::of(s, missed.iter().chain(&leaning)).ok_or_else(lost)?);
-            }
             if let Some(room) = room {
                 added.truncate(room);
             }
@@ -4821,20 +4832,6 @@ pub(crate) fn refine(
                 round += 1;
             }
             if round > ROUNDS {
-                if let Some(start) = start.take() {
-                    match start
-                        .in_rows(s, face, &failing, zone, budget)?
-                        .ok_or_else(lost)?
-                    {
-                        rows::Laid::Rows => {
-                            (round, turning) = (0, 0);
-                            kept.clear();
-                            continue 'mesh;
-                        }
-                        rows::Laid::Uneven => break 'mesh,
-                        rows::Laid::Nothing => {}
-                    }
-                }
                 return Err(refinement_error(id, s, &reader, &failing, bound, false));
             }
             // A failing triangle flat in `uv` with a point at the middle of its long side (a
@@ -4865,20 +4862,6 @@ pub(crate) fn refine(
                     s.splits.append(&mut s.leaned);
                     s.awaiting.push(id);
                     break 'mesh;
-                }
-                if let Some(start) = start.take() {
-                    match start
-                        .in_rows(s, face, &failing, zone, budget)?
-                        .ok_or_else(lost)?
-                    {
-                        rows::Laid::Rows => {
-                            (round, turning) = (0, 0);
-                            kept.clear();
-                            continue 'mesh;
-                        }
-                        rows::Laid::Uneven => break 'mesh,
-                        rows::Laid::Nothing => {}
-                    }
                 }
                 return Err(defect(TessDefect::Folded {
                     face: face_index(id),
@@ -4961,10 +4944,6 @@ pub(crate) fn refine(
             s.folded |= !folded_among(s, &leaning).ok_or_else(lost)?.is_empty();
             break;
         }
-        if early {
-            early = false;
-            start = Some(rows::Start::of(s, leaning.iter()).ok_or_else(lost)?);
-        }
         let segments = s.segments.clone();
         kept = live.take().map_or_else(Kept::default, |l| {
             l.passed
@@ -4973,28 +4952,7 @@ pub(crate) fn refine(
                 .filter_map(|(k, h)| Some((placed_key(s, k)?, h)))
                 .collect()
         });
-        let mended = unfold(s, &leaning, first_mend, zone, chart, surface).ok_or_else(lost)?;
-        first_mend = false;
-        let over = match mended {
-            Unfold::None => false,
-            Unfold::Moved => unfolds >= UNFOLDS,
-            Unfold::Stuck | Unfold::Repeats => true,
-        };
-        if over && let Some(start) = start.take() {
-            match start
-                .in_rows(s, face, &[], zone, budget)?
-                .ok_or_else(lost)?
-            {
-                rows::Laid::Rows => {
-                    (round, turning, unfolds) = (0, 0, 0);
-                    kept.clear();
-                    continue;
-                }
-                rows::Laid::Uneven => break,
-                rows::Laid::Nothing => {}
-            }
-        }
-        match mended {
+        match unfold(s, &leaning, unfolds == 0, zone, chart, surface).ok_or_else(lost)? {
             Unfold::None => break,
             // Under the cap (PF4476) a face whose folds no mend clears is kept, folds and all:
             // the pin's display plan reads no fold (`mesher::sag::refine` keeps every face).
@@ -10215,8 +10173,9 @@ mod tests {
                 &bent,
                 1e-5,
                 &surface,
-                &|_, _, at, _| at,
+                &|_, _, at, _, _| Some(at),
                 &mut Budget::unlimited(),
+                &Stop::new(),
             )
             .unwrap()
             .unwrap()
@@ -10260,6 +10219,77 @@ mod tests {
         let (uv, segments) = (s.uv.clone(), s.segments.clone());
         assert_eq!(lay(&mut s), rows::Laid::Nothing);
         assert_eq!((s.uv, s.segments), (uv, segments));
+    }
+
+    /// The rows, and the samples one side lacks, are paid for before they are made: no grant short
+    /// of the whole is enough, and a stop set during the search for a sample ends it there.
+    #[test]
+    fn rows_are_within_the_budget_and_the_stop() {
+        let surface: Surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let bent = [[[0., 0.5], [0.9, 0.2], [0.9, 0.8]].map(|[x, y]| Point2::new(x, y))];
+        // One side's samples moved off the other's: each lacks all of the other's.
+        let strip = |uneven: bool| {
+            let mut s = tip_ring(8, 2, 3);
+            if uneven {
+                for p in &mut s.uv {
+                    if p.y == 1. && p.x > 0. && p.x < 1. {
+                        p.x += 0.05;
+                    }
+                }
+            }
+            s
+        };
+        let lay = |uneven: bool, budget: &mut Budget, stop: &Stop, seen: &AtomicUsize| {
+            let pace = |_, _, at, _, pay: &mut rows::Pay<'_>| {
+                if seen.fetch_add(1, Ordering::Relaxed) == 2 {
+                    stop.set();
+                }
+                pay.take(1).map(|()| at)
+            };
+            rows::lay(
+                &mut strip(uneven),
+                &bent,
+                1e-5,
+                &surface,
+                &pace,
+                budget,
+                stop,
+            )
+        };
+        for uneven in [false, true] {
+            // Past the looks that set the stop.
+            let calm = AtomicUsize::new(3);
+            let mut whole = Budget::unlimited();
+            let laid = lay(uneven, &mut whole, &Stop::new(), &calm)
+                .unwrap()
+                .unwrap();
+            match &laid {
+                rows::Laid::Rows => assert!(!uneven),
+                // each side lacks the six samples the other has short of the last row
+                rows::Laid::Uneven(asked) => assert!(uneven && asked.len() == 12, "{asked:?}"),
+                rows::Laid::Nothing => panic!("{uneven}"),
+            }
+            let grant = whole.used();
+            let exact = lay(uneven, &mut Budget::new(grant), &Stop::new(), &calm);
+            assert_eq!(exact.unwrap(), Some(laid));
+            for short in 0..grant {
+                let out = lay(uneven, &mut Budget::new(short), &Stop::new(), &calm);
+                assert!(
+                    matches!(out, Err(TessError::Exhausted { .. })),
+                    "{short} of {grant}: {out:?}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            let mut none = Budget::unlimited();
+            let out = lay(uneven, &mut none, &stop, &calm);
+            assert!(matches!(out, Err(TessError::Cancelled)), "{out:?}");
+            assert_eq!(none.used(), 0);
+        }
+        let seen = AtomicUsize::new(0);
+        let out = lay(true, &mut Budget::unlimited(), &Stop::new(), &seen);
+        assert!(matches!(out, Err(TessError::Cancelled)), "{out:?}");
+        assert_eq!(seen.into_inner(), 3);
     }
 
     /// A stop that is seen at the `n`th look, and how many looks were made.

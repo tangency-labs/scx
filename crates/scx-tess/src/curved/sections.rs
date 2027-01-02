@@ -381,7 +381,15 @@ impl Sections {
         let [a, b] = &self.rails;
         let along = |p: Point2| if self.reverse { -p.x } else { p.x };
         // both rails are lines ([`Self::on_wire`]), whose parameter is as even as the chart
-        missing(s, [a, b], zone, along, &|_, _, at| at, &mut || poll.tick())
+        missing(
+            s,
+            [a, b],
+            zone,
+            along,
+            &|_, _, at, _| Some(at),
+            &Poll::tick,
+            poll,
+        )
     }
 
     /// One point at each interior crossing, and at most one new
@@ -569,16 +577,18 @@ impl Sections {
 
 /// The stations of either of `rails` that the other has none at, to be cut into it. `along` says
 /// how far along them a point is, and each of them runs up it; `pace` turns a share of the way
-/// along a segment between two points into that share of its edge's parameter; `tick` ends the walk by a `None`.
+/// along a segment between two points into that share of its edge's parameter; either it or
+/// `tick`, one step of the walk, ends it by a `None`, and both take what they use off `pay`.
 /// `None` too where a segment to be cut is too short, or the rails differ in number of points and
 /// not in any station.
-pub(super) fn missing(
+pub(super) fn missing<P>(
     s: &Points,
     rails: [&[u32]; 2],
     zone: f64,
     along: impl Fn(Point2) -> f64,
-    pace: &dyn Fn(Point2, Point2, f64) -> f64,
-    tick: &mut dyn FnMut() -> Option<()>,
+    pace: &dyn Fn(Point2, Point2, f64, &mut P) -> Option<f64>,
+    tick: &dyn Fn(&mut P) -> Option<()>,
+    pay: &mut P,
 ) -> Option<Vec<Split>> {
     let [a, b] = rails;
     let mut cuts = Vec::new();
@@ -587,10 +597,10 @@ pub(super) fn missing(
     for (src, dst) in [(a, b), (b, a)] {
         let mut j = 0;
         for &k in src.iter().skip(1).take(src.len() - 2) {
-            tick()?;
+            tick(pay)?;
             let u = x(k)?;
             while x(*dst.get(j + 1)?)? < u {
-                tick()?;
+                tick(pay)?;
                 j += 1;
             }
             let (i, l) = (*dst.get(j)?, *dst.get(j + 1)?);
@@ -605,7 +615,7 @@ pub(super) fn missing(
                 s.mesh.get(i as usize).copied()??,
                 s.mesh.get(l as usize).copied()??,
             ];
-            let at = pace(*s.uv.get(i as usize)?, *s.uv.get(l as usize)?, at);
+            let at = pace(*s.uv.get(i as usize)?, *s.uv.get(l as usize)?, at, pay)?;
             cuts.push(Split { ends, at });
         }
     }
