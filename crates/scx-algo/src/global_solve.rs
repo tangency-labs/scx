@@ -60,8 +60,8 @@ use crate::error::{SolveError, SolveFailure};
 use crate::geom;
 use crate::geom::plane::point_project_to_plane;
 use crate::solution::{
-    End, EndClass, MAX_OBJECTS, Pairing, Prefer, Solution, SolutionKind, SolutionObject, SortKey,
-    identical,
+    Contact, End, EndClass, MAX_OBJECTS, Pairing, Prefer, Solution, SolutionKind, SolutionObject,
+    SortKey, identical,
 };
 use crate::split_tree::{Node, NodeId, SplitTree};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -462,8 +462,10 @@ impl<O: SolutionObject> Accumulator<O> {
     /// solutions at the end that are not within tolerance of the first.
     ///
     /// The joins go on until no two held solutions combine, for any number of solutions. For
-    /// [`Operation::Intersect`], a tight point splits a range that it is in: the two parts touch,
-    /// and only the next insertion can join them again ([`Join::Touching`]). A duplicate that is
+    /// [`Operation::Intersect`], a tight point splits a range that it is in, whichever of the two
+    /// stands first in the list. The part from the range's start keeps the range's place and the
+    /// part from the point keeps the point's, so a list in `key` order stays in it. The parts touch,
+    /// and only a later join can make them one again ([`Join::Touching`]). A duplicate that is
     /// replaced starts no join either: the next insertion compares it, if its place or its value
     /// changed.
     ///
@@ -634,7 +636,8 @@ impl<O: SolutionObject> Accumulator<O> {
     /// Before `compared` it tests only the pairs with a loose solution, because no other pair
     /// combines. A join leaves the solutions before it compared, so that the next walk does not
     /// start again from nothing. A point that splits a range ([`combine`]) changes both: they
-    /// stay loose after the walk.
+    /// stay loose after the walk. If the point stood first, its row starts again: the range that
+    /// it is now can combine with solutions that the point did not.
     fn join_first<E>(
         &mut self,
         join: Join,
@@ -650,6 +653,8 @@ impl<O: SolutionObject> Accumulator<O> {
             let is_loose = next > 0 && self.loose.get(next - 1) == Some(&k);
             let mut all = self.compared <= k || is_loose;
             let mut j = k;
+            // the other part of a range that `k` split as a point: the two only touch
+            let mut other = None;
             loop {
                 if all {
                     j += 1;
@@ -660,6 +665,9 @@ impl<O: SolutionObject> Accumulator<O> {
                 if j >= n {
                     break;
                 }
+                if other == Some(j) {
+                    continue;
+                }
                 pay(1)?;
                 let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
                     break;
@@ -667,7 +675,7 @@ impl<O: SolutionObject> Accumulator<O> {
                 let (Some(min), Some(max)) = (head.get_mut(k), tail.first_mut()) else {
                     break;
                 };
-                let kind = max.kind();
+                let kinds = (min.kind(), max.kind());
                 if let Some(combined) = combine(op, min, max, join) {
                     pay(n - j)?;
                     *min = combined;
@@ -682,12 +690,17 @@ impl<O: SolutionObject> Accumulator<O> {
                     mark(&mut self.loose, k, pay)?;
                     return Ok(true);
                 }
-                if max.kind() != kind {
+                if (min.kind(), max.kind()) != kinds {
+                    let point_first = min.kind() != kinds.0;
                     // from here on in this row `loose` is not read
                     all = true;
                     for i in [k, j] {
                         mark(&mut self.loose, i, pay)?;
                         mark(&mut split, i, pay)?;
+                    }
+                    if point_first {
+                        other = Some(j);
+                        j = k;
                     }
                 }
             }
@@ -866,50 +879,16 @@ fn by_all_parameters<O: Copy>(held: &Solution<O>, new: &Solution<O>) -> bool {
 /// point at or inside it, overlapping ranges, and touching ones for [`Join::Touching`]).
 /// For an intersection, a point inside a range that is tighter than the range's ends
 /// instead splits the range there, in place, into two touching ranges, and `None` is
-/// returned.
+/// returned ([`take_in_or_split`]).
 fn combine<O: SolutionObject>(
     op: Operation,
     min: &mut Solution<O>,
     max: &mut Solution<O>,
     join: Join,
 ) -> Option<Solution<O>> {
-    // (not upstream) the contact of a range the two make, or one takes the other into
-    let both = min.contact.absorbed(max.contact);
-    let ranged = |mut s: Solution<O>| {
-        s.contact = both;
-        s.unique = None;
-        s.shared_contact = None;
-        s
-    };
     if min.kind() == SolutionKind::Range {
         if max.kind() == SolutionKind::Point {
-            let class = min.classify_end(max, End::Start);
-            let intersect = matches!(op, Operation::Intersect);
-            return match class {
-                EndClass::AtStart | EndClass::AtEnd => Some(ranged(*min)),
-                EndClass::Within if !intersect => Some(ranged(*min)),
-                EndClass::Within => {
-                    // an intersection point inside a range: when the point is tight,
-                    // two contiguous ranges
-                    let pt_dev = max.value();
-                    let (min_dev, max_dev) = (min.start().value, min.end().value);
-                    if pt_dev < min_dev * 100.0 || pt_dev < max_dev * 100.0 {
-                        let (min_end, max_start) = (*min.end(), *max.start());
-                        max.make_range(min_end);
-                        max.contact = both;
-                        max.unique = None;
-                        max.shared_contact = None;
-                        min.set_ends(*min.start(), max_start);
-                        min.contact = both;
-                        min.unique = None;
-                        min.shared_contact = None;
-                        None
-                    } else {
-                        Some(ranged(*min))
-                    }
-                }
-                _ => None,
-            };
+            return take_in_or_split(op, min, max);
         }
         // both ranges: where max's start and end lie against min
         let class1 = min.classify_end(max, End::Start);
@@ -928,7 +907,7 @@ fn combine<O: SolutionObject>(
         {
             return None;
         }
-        let mut combined = ranged(*min);
+        let mut combined = ranged(*min, min.contact.absorbed(max.contact));
         if class1 == EndClass::Within && class2 == EndClass::Within {
             return Some(combined);
         }
@@ -946,9 +925,49 @@ fn combine<O: SolutionObject>(
         return Some(combined);
     }
     // a point (or nodes) in a range
-    if max.kind() == SolutionKind::Range && max.classify_end(min, End::Start).is_at_or_within() {
-        return Some(ranged(*max));
+    if max.kind() == SolutionKind::Range {
+        return take_in_or_split(op, max, min);
     }
+    None
+}
+
+/// `s` with the contact of a range that two solutions make, or that one takes the other into (not
+/// upstream).
+fn ranged<O>(mut s: Solution<O>, contact: Contact) -> Solution<O> {
+    s.contact = contact;
+    s.unique = None;
+    s.shared_contact = None;
+    s
+}
+
+/// The range that takes in `point` when the point is at or inside `range`; `None` when it is not.
+///
+/// For an intersection, a point inside the range that is tighter than the range's ends is not
+/// taken in. It splits the range, and the answer is `None`: `range` becomes the part from its start
+/// to the point, and `point` the part from there to the range's end. Neither start changes, so a
+/// list in sort order stays in it.
+///
+/// The pin splits only where the range stands first in the list, and takes a tight point that
+/// stands first into the range.
+fn take_in_or_split<O: SolutionObject>(
+    op: Operation,
+    range: &mut Solution<O>,
+    point: &mut Solution<O>,
+) -> Option<Solution<O>> {
+    let class = range.classify_end(point, End::Start);
+    if !class.is_at_or_within() {
+        return None;
+    }
+    let both = range.contact.absorbed(point.contact);
+    let (from, to, at) = (*range.start(), *range.end(), *point.start());
+    let tight = at.value < from.value * 100.0 || at.value < to.value * 100.0;
+    if class != EndClass::Within || !matches!(op, Operation::Intersect) || !tight {
+        return Some(ranged(*range, both));
+    }
+    range.set_ends(from, at);
+    *range = ranged(*range, both);
+    point.make_range(to);
+    *point = ranged(*point, both);
     None
 }
 
