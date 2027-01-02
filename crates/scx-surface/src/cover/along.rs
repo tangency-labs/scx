@@ -161,8 +161,9 @@ impl Surface {
         } else {
             None
         };
-        // perf: the distance first, the fold after: two surfaces apart are so at the first point
-        // read, and the proof that the surface does not fold reads all of what it grew by
+        // perf: the distance first, the fold after: most surfaces apart are so at the first point
+        // read, and the proof that the surface does not fold reads all of what it grew by. Only a
+        // face that lies on a surface that folds costs more so, by its boxes, which are charged
         let on = carried.as_ref().map_or(self, |c| &c.surface);
         let Some(apart) = on.apart_along(other, region, &map, (within, facing), budget, stop)?
         else {
