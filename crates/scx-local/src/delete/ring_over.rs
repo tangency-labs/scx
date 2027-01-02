@@ -198,6 +198,7 @@ fn close(
             for q in reached(work, c, over, old, s)? {
                 let mut held = false;
                 for p in ring.iter().filter(|p| p.face == *f) {
+                    super::rebuild::pay(work)?;
                     held = held || p.ends_at(work, q) || p.param(work, q)?.is_some();
                 }
                 if held && best.is_none_or(|p| q.distance(old) < p.distance(old)) {

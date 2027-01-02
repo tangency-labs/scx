@@ -2441,7 +2441,10 @@ impl InsertError {
             // is not built yet (row `PF7054`); a chamfer sized wrong beside a curved net (row
             // `PF6008`)
             | Self::CornerSolve {
-                cause: CornerError::RibOffRound { .. } | CornerError::ChamferOnNet { .. },
+                cause:
+                    CornerError::RibOffRound { .. }
+                    | CornerError::ChamferOnNet { .. }
+                    | CornerError::NetEnds { .. },
                 ..
             }
             // the flat corner deleted, but its sides not meeting in one edge (row PF3962)

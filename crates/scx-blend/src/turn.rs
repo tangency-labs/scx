@@ -1416,8 +1416,8 @@ fn beside(net: &Surface, curve: &Curve, over: Extent1d) -> Option<(Surface, Curv
 ///
 /// # Errors
 ///
-/// [`CornerError::NotNet`] for a face that is not a net; [`CornerError::Apart`] where the
-/// side rails end apart; [`CornerError::Trace`] where the intersector refuses or no branch
+/// [`CornerError::NotNet`] for a face that is not a net; [`CornerError::NetEnds`] for one that
+/// does not run on far enough past the corner; [`CornerError::Apart`] where the side rails end apart; [`CornerError::Trace`] where the intersector refuses or no branch
 /// joins the two ends certified to the resolution's approximation tolerance, and the march
 /// finds no rib between them either ([`marched_mitre`]); [`CornerError::SectionMitre`] for
 /// two circle-section rounds on one plane support whose section mitre is not proved;
@@ -1536,7 +1536,7 @@ pub(crate) fn net_mitre(
         )
     } else {
         let da = beyond(&da, 0.25).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
-        let sa = widen(&sa, da).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
+        let sa = widen(&sa, da).ok_or_else(|| CornerError::NetEnds { edge: fa.lead() })?;
         let da = in_spines_turn(fa, da, corner_end(a1, x), res.zone().mm());
         let sa = held_to(sa, &da)?;
         let (sb, db) = if fb.exact.is_some() {
@@ -1547,7 +1547,7 @@ pub(crate) fn net_mitre(
         } else {
             let (sb, db) = net_of(fb)?;
             let db = beyond(&db, 0.375).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
-            let wide = widen(&sb, db).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
+            let wide = widen(&sb, db).ok_or_else(|| CornerError::NetEnds { edge: fb.lead() })?;
             let db = in_spines_turn(fb, db, corner_end(b1, x), res.zone().mm());
             (held_to(wide, &db)?, db)
         };
@@ -2062,7 +2062,7 @@ pub(crate) fn net_side_turn(
     };
     let (sa, da) = net_of(fa)?;
     let da = toward_end(&da, a.2, 0.25).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
-    let sa = widen(&sa, da).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
+    let sa = widen(&sa, da).ok_or_else(|| CornerError::NetEnds { edge: fa.lead() })?;
     // a net run on more than once round its closed spine is read over the turn about its side
     // rail's end here, as [`net_mitre`] reads it (row `PF1992`): each point of the mitre has a
     // second place on it a turn away, and the rib's pcurve was read there while the rails
@@ -2079,7 +2079,7 @@ pub(crate) fn net_side_turn(
         let (sb, db) = net_of(fb)?;
         let db =
             toward_end(&db, b.2, 0.25).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
-        let wide = widen(&sb, db).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
+        let wide = widen(&sb, db).ok_or_else(|| CornerError::NetEnds { edge: fb.lead() })?;
         let db = in_spines_turn(fb, db, side_end(b1, b.2), res.zone().mm());
         (held_to(wide, &db)?, db)
     } else {

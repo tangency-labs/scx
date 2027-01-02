@@ -12770,13 +12770,23 @@ fn oriented_arc(
     from: Point3,
     to: Point3,
 ) -> Result<Option<ArcRun>, LocalError> {
+    oriented_arc_over(work, (c, 0.0), from, to)
+}
+
+/// [`oriented_arc`], for [`nearest_run_over`].
+fn oriented_arc_over(
+    work: &mut Work<'_, '_>,
+    (c, gap): (Curve, f64),
+    from: Point3,
+    to: Point3,
+) -> Result<Option<ArcRun>, LocalError> {
     let (t0, t1) = run_parameters(work, &c, from, to)?;
     if t1 > t0 {
         return Ok(Extent1d::new(t0, t1).map(|ivl| ArcRun::Direct(c, ivl)));
     }
     let Curve::Nurbs(n) = &c else { return Ok(None) };
     let d = n.domain();
-    if t0 == t1 || c.point(d.min()) != c.point(d.max()) {
+    if t0 == t1 || c.point(d.min()).distance(c.point(d.max())) > gap {
         return Ok(None);
     }
     // A foot on the cut may name either end. Do not splice a zero
@@ -12986,9 +12996,21 @@ fn nearest_run(
     to: Point3,
     near: &[Point3],
 ) -> Result<Option<(ArcRun, bool)>, LocalError> {
+    nearest_run_over(work, (c, 0.0), from, to, near)
+}
+
+/// [`nearest_run`], with the two ends of `c` taken for one point where they are no farther apart than `gap`:
+/// for a caller that cuts the edge there, and joins nothing.
+fn nearest_run_over(
+    work: &mut Work<'_, '_>,
+    (c, gap): (&Curve, f64),
+    from: Point3,
+    to: Point3,
+    near: &[Point3],
+) -> Result<Option<(ArcRun, bool)>, LocalError> {
     let mut best: Option<(f64, (ArcRun, bool))> = None;
     for (cand, back) in [(c.clone(), false), (c.reversed(), true)] {
-        let Some(run) = oriented_arc(work, cand, from, to)? else {
+        let Some(run) = oriented_arc_over(work, (cand, gap), from, to)? else {
             continue;
         };
         let m = run.mid();

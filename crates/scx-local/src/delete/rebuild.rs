@@ -28,6 +28,11 @@
 //!   neighbour `m` across both: the spoke's end, moved to where the spoke's curve crosses `m`,
 //!   the spoke run on to it.
 //!
+//! A neighbour's own seam that ends on a round's contact ends on the new edge instead, which is cut there,
+//! whether the round is one face along it or two that meet at the seam (an oval's wall, issue 2830). Where
+//! the neighbours' section is a closed spline that starts and ends at that seam, the two sides of the cut
+//! are two stretches of it ([`legs`]).
+//!
 //! A chain of rounds that stops on a face at each end (a slot's edges rounded but for the one along
 //! its far wall) closes too: the face it stops on loses that run, and the two edges that came to the
 //! round's end there run on to one point, where the chain's new edge ends ([`take_stops`]).
@@ -70,8 +75,8 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::{
-    Bound, CurveError, DeleteRefusal, DeleteUnsupported, Ins, NewLoop, NoClosure, Plan, Reach, arc,
-    edge_middle, gap_box, gap_face, nth, planned_reach, span_of,
+    ArcRun, Bound, CurveError, DeleteRefusal, DeleteUnsupported, Ins, NewLoop, NoClosure, Plan,
+    Reach, arc, edge_middle, gap_box, gap_face, nearest_run_over, nth, planned_reach, span_of,
 };
 use crate::blend::is_rail;
 use crate::error::{LocalDefect, LocalError};
@@ -103,7 +108,7 @@ struct Run {
 /// # Errors
 ///
 /// A stop or a spent budget.
-fn pay(work: &mut Work<'_, '_>) -> Result<(), LocalError> {
+pub(super) fn pay(work: &mut Work<'_, '_>) -> Result<(), LocalError> {
     work.stop.check().map_err(|_| LocalError::Stopped)?;
     Ok(work.budget.charge(1).map_err(CurveError::Exhausted)?)
 }
@@ -675,12 +680,10 @@ fn shape(
             if !last {
                 return Ok(None);
             }
-            let g = gap_face(body, &gone, *a)?;
-            let m = on
-                .get(&g)
-                .filter(|_| gap_face(body, &gone, *b).is_ok_and(|x| x == g))
-                .and_then(|n| n.iter().copied().find(|&x| x != a.face));
-            let Some(m) = m else {
+            // (the seam may part the round too, its two pieces between the same two neighbours: an oval's)
+            let across = |g: FaceId| on.get(&g)?.iter().copied().find(|&x| x != a.face);
+            let (g, h) = (gap_face(body, &gone, *a)?, gap_face(body, &gone, *b)?);
+            let Some(m) = across(g).filter(|&m| across(h) == Some(m)) else {
                 return Ok(None);
             };
             let pair = (a.face.min(m), a.face.max(m));
@@ -1181,41 +1184,57 @@ fn build(
                     if (p1 - p0).length() <= tol || (p1 - p0).dot(b - a) <= 0.0 {
                         return Err(refuse(NoClosure::NoMeet));
                     }
-                    let (curve, ivl) = if shape.planes.contains_key(&r.n)
+                    // The curve, its legs (two where the run goes over the ends of a closed spline, which
+                    // has no parameter for that), and the seam that stands there.
+                    let (curve, legs, shut) = if shape.planes.contains_key(&r.n)
                         && shape.planes.contains_key(&r.m)
                     {
                         let line = Line::through(p0, p1).map_err(|_| refuse(NoClosure::NoMeet))?;
                         (
                             Curve::Line(line),
-                            Extent1d::new(0.0, 1.0).ok_or(LocalDefect::Boundary)?,
+                            vec![Extent1d::new(0.0, 1.0).ok_or(LocalDefect::Boundary)?],
+                            None,
                         )
                     } else {
                         let c = section(work, r, p0, p1, &corners)?
                             .ok_or_else(|| refuse(NoClosure::NoMeet))?;
                         let near = edge_middle(body, r.edge)?;
-                        let (c, ivl) = arc(work, &c, p0, p1, near)?
-                            .ok_or_else(|| refuse(NoClosure::NoMeet))?;
-                        (c, ivl)
+                        let mut seams = Vec::new();
+                        for (v, ..) in shape.seams.get(&pair).into_iter().flatten() {
+                            pay(work)?;
+                            seams.push((*v, *moved.get(v).ok_or(LocalDefect::Boundary)?));
+                        }
+                        legs(work, &c, [p0, p1], near, &seams)?
+                            .ok_or_else(|| refuse(NoClosure::NoMeet))?
                     };
-                    let mut stops: Vec<(f64, VertexId, Point3)> = Vec::new();
-                    for (v, ..) in shape.seams.get(&pair).into_iter().flatten() {
-                        pay(work)?;
-                        let p = moved.get(v).copied().ok_or(LocalDefect::Boundary)?;
-                        if let Some(t) = within(work, (&curve, ivl), [p0, p1], p)? {
-                            stops.push((t, *v, p));
+                    // Each piece: its interval, its ends, and the seams' vertices at them.
+                    let mut pieces: Vec<(Extent1d, [Point3; 2], [VertexId; 2])> = Vec::new();
+                    let (mut p, mut start) = (p0, first);
+                    for (i, leg) in legs.iter().enumerate() {
+                        let (to, end) =
+                            shut.filter(|_| i == 0).map_or((p1, first), |(v, q)| (q, v));
+                        let mut stops: Vec<(f64, VertexId, Point3)> = Vec::new();
+                        for (v, ..) in shape.seams.get(&pair).into_iter().flatten() {
+                            pay(work)?;
+                            let q = moved.get(v).copied().ok_or(LocalDefect::Boundary)?;
+                            if let Some(t) = within(work, (&curve, *leg), [p, to], q)? {
+                                stops.push((t, *v, q));
+                            }
+                        }
+                        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        stops.push((leg.max(), end, to));
+                        let mut from = leg.min();
+                        for (t, v, q) in stops {
+                            let piece = Extent1d::new(from, t).ok_or(LocalDefect::Boundary)?;
+                            pieces.push((piece, [p, q], [start, v]));
+                            (from, p, start) = (t, q, v);
                         }
                     }
-                    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    let mut idxs = Vec::with_capacity(stops.len() + 1);
-                    let (mut from, mut p) = (ivl.min(), p0);
-                    let mut start = first;
-                    for k in 0..=stops.len() {
+                    let last = pieces.len().saturating_sub(1);
+                    let mut idxs = Vec::with_capacity(pieces.len());
+                    for (k, (piece, [p, q], mut ends)) in pieces.into_iter().enumerate() {
                         let idx = made.len();
-                        let (to, q, end) = stops
-                            .get(k)
-                            .map_or_else(|| (ivl.max(), p1, first), |&(t, v, q)| (t, q, v));
-                        let mut ends = [start, end];
-                        for (slot, t, here) in [(0, t0, k == 0), (1, t1, k == stops.len())] {
+                        for (slot, t, here) in [(0, t0, k == 0), (1, t1, k == last)] {
                             if !here {
                                 continue;
                             }
@@ -1229,15 +1248,13 @@ fn build(
                                 fresh.1.push((base + idx, slot));
                             }
                         }
-                        let piece = Extent1d::new(from, to).ok_or(LocalDefect::Boundary)?;
                         strips.push(Strip {
-                            cover: work.held.curve(&curve, from, to)?,
+                            cover: work.held.curve(&curve, piece.min(), piece.max())?,
                             over: BTreeSet::new(),
                             between: [r.n, r.m],
                         });
                         made.push((curve.clone(), piece, ends, p, q));
                         idxs.push(idx);
-                        (from, p, start) = (to, q, end);
                     }
                     edges.insert(key, (idxs, t0, t1));
                     Sense::Forward
@@ -1419,6 +1436,50 @@ fn build(
         strips,
         at: goes,
         torn,
+    })
+}
+
+/// A new edge's curve and its legs, and the seam that stands between two legs.
+type Legs = (Curve, Vec<Extent1d>, Option<(VertexId, Point3)>);
+
+/// The run of `c` between `ends` whose middle is nearest `near`. A closed spline has no parameter for a run
+/// over its own two ends, as a section of an oval's wall has them at the wall's seam: where one of `seams`
+/// stands there, within the tolerance of both, the run is two legs and the edge is cut between them.
+/// Nothing is joined. `None` where the curve has no such run.
+///
+/// # Errors
+///
+/// A stop or a spent budget, and those of reading a point's foot.
+fn legs(
+    work: &mut Work<'_, '_>,
+    c: &Curve,
+    ends: [Point3; 2],
+    near: Point3,
+    seams: &[(VertexId, Point3)],
+) -> Result<Option<Legs>, LocalError> {
+    let tol = work.tol;
+    let mut shut = None;
+    if let Curve::Nurbs(n) = c {
+        let [lo, hi] = [n.domain().min(), n.domain().max()].map(|t| c.point(t));
+        for &(v, q) in seams {
+            pay(work)?;
+            if q.distance(lo) <= tol && q.distance(hi) <= tol && shut.replace((v, q)).is_some() {
+                // (two seams at one point: which of them parts the edge is not told)
+                return Ok(None);
+            }
+        }
+    }
+    let Some(at) = shut else {
+        let one = arc(work, c, ends[0], ends[1], near)?;
+        return Ok(one.map(|(c, ivl)| (c, vec![ivl], None)));
+    };
+    let run = nearest_run_over(work, (c, 2.0 * tol), ends[0], ends[1], &[near])?;
+    Ok(match run {
+        Some((ArcRun::Across { curve, tail, head }, _)) => {
+            Some((Curve::Nurbs(curve), vec![tail, head], Some(at)))
+        }
+        Some((ArcRun::Direct(c, ivl), _)) => Some((c, vec![ivl], None)),
+        None => None,
     })
 }
 

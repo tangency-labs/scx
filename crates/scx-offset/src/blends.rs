@@ -1313,8 +1313,9 @@ fn in_place(
                         .filter(|walls| match walls.each_ref().map(|&(g, _)| at_d(g)) {
                             [true, true] => {
                                 meets_round(body, f, walls.map(|(g, _)| g), at_d)
-                                    || (walls.iter())
-                                        .any(|&(g, on)| on == On::Kin || crosses_crease(body, f, g))
+                                    || (walls.iter()).any(|&(g, on)| {
+                                        on != On::Same || crosses_crease(body, f, g)
+                                    })
                             }
                             [false, false] => false,
                             _ => rests,
@@ -1970,6 +1971,10 @@ fn supports_of(
 enum On {
     /// They are one surface.
     Same,
+    /// The records differ, and the support lies nowhere past the wall's own surface: it is the procedural
+    /// surface the wall was read from, a net over the wall's own box, or the wall's closed net gone round
+    /// more than once. Moved in place as [`On::Kin`] is; rolled again it runs on the same surface.
+    Read,
     /// The records differ, as three makers write them ([`on_support`]; rows `PF4434`,
     /// `PF8990`): run on past the wall's end, or read on its net. Or a fourth: the round runs over
     /// the seam of a closed net and has the wall gone round more than once
@@ -2118,8 +2123,9 @@ fn beside(
                     .map_or_else(|| s.surface(), |(placed, _)| placed);
                 // a round over the seam of a closed net has the wall gone round more than once
                 let mut kin = matches!((wall, surface), (Surface::Nurbs(net), Surface::Nurbs(on))
-                    if gone_round(net, on, res));
-                if !kin
+                    if gone_round(net, on, res))
+                .then_some(On::Read);
+                if kin.is_none()
                     && let Some(rail) = rails.get(k).copied().flatten()
                     && can_be_on(g.surface(), surface)
                 {
@@ -2128,25 +2134,31 @@ fn beside(
                         None => *ran.insert(ran_over(g, pay)?),
                     };
                     let read = own.contains_key(&n.face);
-                    kin = uv
-                        .is_some_and(|uv| on_support((g.surface(), uv, read), surface, rail, res));
+                    kin = uv.and_then(|uv| on_support((g.surface(), uv, read), surface, rail, res));
                 }
-                if !kin && let (Some(net), Surface::Nurbs(on)) = (&earlier, surface) {
+                if kin.is_none()
+                    && let (Some(net), Surface::Nurbs(on)) = (&earlier, surface)
+                {
                     let Surface::Nurbs(own) = net else { continue };
-                    kin = gone_round(own, on, res)
-                        || apart(own, on).is_some_and(|d| d <= res.zone().mm());
-                    if !kin && let Some(rail) = rails.get(k).copied().flatten() {
+                    kin = (gone_round(own, on, res)
+                        || apart(own, on).is_some_and(|d| d <= res.zone().mm()))
+                    .then_some(On::Kin);
+                    if kin.is_none()
+                        && let Some(rail) = rails.get(k).copied().flatten()
+                    {
                         let uv = match ran {
                             Some(uv) => uv,
                             None => *ran.insert(ran_over(g, pay)?),
                         };
-                        kin = uv.is_some_and(|uv| on_support((net, uv, false), surface, rail, res));
+                        kin = uv
+                            .and_then(|uv| on_support((net, uv, false), surface, rail, res))
+                            .map(|_| On::Kin);
                     }
                 }
                 // One point set, whatever frame: a support whose face had its seam turned
                 // about its axis (the shell's seam step) is the same cylinder on another
                 // frame, so its round is still this body's.
-                let same = if kin {
+                let same = if kin.is_some() {
                     false
                 } else if core::mem::discriminant(wall) != core::mem::discriminant(surface) {
                     // two kinds are never one record
@@ -2178,9 +2190,9 @@ fn beside(
                     )
                 };
                 let how = match (kin, same) {
-                    (true, _) => On::Kin,
-                    (false, true) => On::Same,
-                    (false, false) => continue,
+                    (Some(how), _) => how,
+                    (None, true) => On::Same,
+                    (None, false) => continue,
                 };
                 if let Some(set) = on.get_mut(k) {
                     set.insert(n.face, how);
@@ -2222,12 +2234,16 @@ fn on_support(
     support: &Surface,
     rail: Extent2d,
     res: Resolution,
-) -> bool {
+) -> Option<On> {
     let wall = match (g, support) {
-        (Surface::Plane(p), Surface::Nurbs(n)) => return flat_on(n, support, p, rail, res),
-        (Surface::Nurbs(n), Surface::Plane(p)) => return flat_on(n, g, p, uv, res),
+        (Surface::Plane(p), Surface::Nurbs(n)) => {
+            return flat_on(n, support, p, rail, res).then_some(On::Kin);
+        }
+        (Surface::Nurbs(n), Surface::Plane(p)) => {
+            return flat_on(n, g, p, uv, res).then_some(On::Kin);
+        }
         (Surface::Nurbs(wall), _) => wall,
-        _ => return false,
+        _ => return None,
     };
     // the two nets' distance inside the knots, and each one's way past them, over the wall's
     // region and over the rail: a run-on starts as the wall goes on, so the wall's bounds its
@@ -2242,18 +2258,19 @@ fn on_support(
         Surface::Nurbs(s) => {
             let (d, to) = (wall.domain(), s.domain());
             if to == d {
-                return read && one(wall, s);
+                return (read && one(wall, s)).then_some(On::Read);
             }
             let past = to.min().x <= d.min().x
                 && to.min().y <= d.min().y
                 && to.max().x >= d.max().x
                 && to.max().y >= d.max().y;
-            past && wall.ruled_around(to).is_ok_and(|r| one(&r, s))
+            (past && wall.ruled_around(to).is_ok_and(|r| one(&r, s))).then_some(On::Kin)
         }
         Surface::Procedural(p) if !matches!(p.definition(), Definition::Blend(_)) => p
             .net_over(&scx_surface::one_period(support, uv))
-            .is_some_and(|(net, _)| one(wall, net)),
-        _ => false,
+            .is_some_and(|(net, _)| one(wall, net))
+            .then_some(On::Read),
+        _ => None,
     }
 }
 
@@ -5146,7 +5163,8 @@ fn stretches_of<K>(
 /// along the foot of a flat on a round post runs out on the wall at either end), and a move can
 /// make them meet at the end that had no blend: that edge stays sharp (row PF8869). `None` where
 /// they meet in several places and an edge's place is not told ([`at_own_end`]): the blend could
-/// go where nobody asked for one, or two blends change places.
+/// go where nobody asked for one, or two blends change places. Of a ring in pieces whose places are not told,
+/// one piece where the blend goes on round it ([`runs_round`]).
 fn left_by(
     was: &Stood<'_>,
     moved: &Brep,
@@ -5173,7 +5191,19 @@ fn left_by(
         told &= far;
         !far
     });
-    (told || end_to_end(moved, &edges)?.len() <= 1).then_some(edges)
+    if told {
+        return Some(edges);
+    }
+    let runs = end_to_end(moved, &edges)?;
+    if runs.len() > 1 {
+        return None;
+    }
+    // One ring the supports' seams cut: asked on one piece, as the edge was picked, the blend goes on round
+    // it. Asked on every piece it turns a wall's seam out of its way.
+    if edges.len() > 1 && runs_round(moved, &edges) {
+        edges.truncate(1);
+    }
+    Some(edges)
 }
 
 /// Whether edge `e` of `moved`, between the supports of the blend `c`, is at the end of them that
@@ -5348,6 +5378,31 @@ fn square_across(on: &Curve, of: &Curve, t: f64) -> [Option<f64>; 2] {
     }
     let (mid, half) = (fmath::atan2(b, a), fmath::acos(c / most));
     [Some(mid - half), Some(mid + half)]
+}
+
+/// Whether a blend asked on the first of `edges` runs on over all the others and back to it, by the step the
+/// blend's own chain takes over a seam's vertex ([`scx_blend::seam_continuation`]). Not where its chain ends at
+/// one of their vertices, as on a leaning hole's mouth that a bar's seam crosses (issue 2828): there every
+/// piece has to be asked.
+fn runs_round(moved: &Brep, edges: &[EdgeId]) -> bool {
+    let Some(first) = edges.first().and_then(|&e| moved.edge(e)) else {
+        return false;
+    };
+    let (mut at, mut e) = (first.end().id(), first.id());
+    for step in 1..=edges.len() {
+        let Ok(Some(next)) = scx_blend::seam_continuation(moved, e, at) else {
+            return false;
+        };
+        if next == first.id() {
+            return step == edges.len();
+        }
+        let Some(on) = moved.edge(next).filter(|_| edges.contains(&next)) else {
+            return false;
+        };
+        let [a, b] = on.ends();
+        (at, e) = (if a == at { b } else { a }, next);
+    }
+    false
 }
 
 /// `edges` in runs, each run's edges end to end (a seam of a support parts them) with the
@@ -5883,7 +5938,7 @@ mod pf4434 {
         let wall = Surface::from(bilinear(u, v, [0.0; 2]));
         let tilted = bilinear(u, v, [-8e-6, 8e-6]).ruled_around(to).unwrap();
         let (at, support) = (span(u, v), Surface::from(tilted));
-        let on = |rail, at| on_support((&wall, at, false), &support, rail, res);
+        let on = |rail, at| on_support((&wall, at, false), &support, rail, res) == Some(On::Kin);
         assert!(on(span(u, [0.2; 2]), at));
         assert!(!on(span([h, h + 1.25 * l], [0.2; 2]), at));
         // and so for the wall's own region
@@ -5901,11 +5956,11 @@ mod pf4434 {
             let support = Surface::from(bilinear(u, u, [off; 2]));
             assert_eq!(
                 on_support((&wall, all, true), &support, all, res),
-                one,
+                one.then_some(On::Read),
                 "{off}"
             );
             assert!(
-                !on_support((&wall, all, false), &support, all, res),
+                on_support((&wall, all, false), &support, all, res).is_none(),
                 "{off}"
             );
         }
@@ -5957,7 +6012,7 @@ mod pf4434 {
                 Frame::new(Point3::new(0.0, 0.0, 1.0 - 4e-6), Vec3::Z, Vec3::X).unwrap(),
             );
             let (p, res) = (Surface::Plane(plane), body.resolution());
-            let on = |at| on_support((g.surface(), at, false), &p, whole, res);
+            let on = |at| on_support((g.surface(), at, false), &p, whole, res).is_some();
             assert!(on(g.uv_box().unwrap()));
             assert_eq!(on(ran), flat, "tilt {tilt}");
         }

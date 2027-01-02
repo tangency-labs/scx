@@ -247,7 +247,7 @@ impl Middles {
 /// on, as [`super::mitred`] takes such rings where they are tori (rounds between a ball and the walls of
 /// a duct, all on spline copies, issue 2830): moved in place two of them only touch where they end on
 /// that wall. Each goes back at its own radius once offset. A group is left where it is when a face
-/// beside its ends is smooth with one of it, or is a round that is no net, or where one of it, or a
+/// beside its ends is smooth with one of it, or is a round that is no net or is not read, or where one of it, or a
 /// face it rolls on, is not asked at the distance of the others.
 ///
 /// **Cost.** perf: two normals for each edge of an asked net, and `identify`'s sampled test on those nets
@@ -303,8 +303,13 @@ pub(super) fn rings(
                 }
                 let other = rolled(body, n, (asked, d), &mut read, balance, cx)?;
                 let Some(other) = other else {
-                    // a wall it ends against, or what it runs on into
+                    // a wall it ends against, or what it runs on into, or a round that is not read: a net
+                    // smooth with a face this one rolls on
                     whole &= !along && !super::mitred::roundish(body, n);
+                    if whole && is_net(body, n) {
+                        let beside = middles.smooth(body, n, balance, cx)?;
+                        whole = !r.supports.iter().any(|s| beside.get(s) == Some(&true));
+                    }
                     continue;
                 };
                 if other.supports.contains(&x) {
@@ -574,7 +579,7 @@ fn may_roll(body: &Brep, f: FaceId, cx: &mut Cx<'_>) -> bool {
         let Some(other) = e.fins().map(|n| n.face).find(|&g| g != f) else {
             continue;
         };
-        let across = body.face(other).map(scx_brep::Face::surface);
+        let across = body.face(other).map(Face::surface);
         let sharp = [e.start(), e.end()].into_iter().any(|v| {
             let mut read = |s: &Surface| normal_at_end(s, v.point(), zone, &mut budget, cx.stop);
             match (read(face.surface()), across.and_then(&mut read)) {
@@ -947,7 +952,7 @@ mod tests {
     fn rings_on_a_ball() -> Brep {
         use scx_boolean::{BooleanOp, boolean};
         with_cx(None, &Stop::new(), |cx| {
-            let mut cuboid = |w: f64, z: [f64; 2], cx: &mut Cx<'_>| {
+            let cuboid = |w: f64, z: [f64; 2], cx: &mut Cx<'_>| {
                 let at = Frame::new(Point3::new(-w, -w, z[0]), Vec3::Z, Vec3::X).unwrap();
                 let size = [2.0 * w, 2.0 * w, z[1] - z[0]].map(Length::from_mm);
                 scx_make::block(&at, size, cx).unwrap().body
@@ -956,7 +961,10 @@ mod tests {
                 cuboid(25.0, [-20.0, 20.0], cx),
                 cuboid(4.5, [2.0, 32.0], cx),
             );
-            let ball = scx_make::sphere(&Frame::WORLD, Length::from_mm(13.0), cx).unwrap();
+            // (its seam at 45 degrees, where two rounds meet: a round the seam cuts has a net that runs on
+            // past its face, which is not read)
+            let seam = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(1.0, 1.0, 0.0)).unwrap();
+            let ball = scx_make::sphere(&seam, Length::from_mm(13.0), cx).unwrap();
             let hollow = boolean(&block, &ball.body, BooleanOp::Subtract, cx).unwrap();
             let sharp = boolean(&hollow.body, &duct, BooleanOp::Subtract, cx).unwrap();
             let sharp = sharp.body;

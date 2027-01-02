@@ -547,7 +547,8 @@ fn one_shared(a: &Seen, b: &Seen) -> bool {
 }
 
 /// Whether the rounds of `group` are of one recorded radius and one distance and meet each other
-/// in mitres alone: across an edge between two rounds with one support in common, at an angle.
+/// in mitres alone: across an edge between two rounds with one support in common, at an angle. A
+/// round may be in pieces between its two walls, and may end against a wall of the next one.
 fn mitred<'b>(
     body: &'b Brep,
     group: &[FaceId],
@@ -564,6 +565,11 @@ fn mitred<'b>(
     let turned = group
         .iter()
         .any(|f| seen.get(f).is_some_and(|s| !s.across.is_empty()));
+    let mut walls: BTreeSet<FaceId> = BTreeSet::new();
+    for f in group {
+        corner_turns::pay(balance, cx)?;
+        walls.extend(seen.get(f).into_iter().flat_map(|s| s.supports));
+    }
     for f in group {
         let Some(s) = seen.get(f) else {
             return Ok(false);
@@ -578,8 +584,17 @@ fn mitred<'b>(
         }
         for g in &s.beside {
             let Some(o) = seen.get(g) else {
+                // a wall the next round rolls on, that this one ends against at an angle: the side of
+                // a lower post beside the round on its top
+                if walls.contains(g) && rails.apart(body, [*f, *g], along, balance, cx)? {
+                    continue;
+                }
                 return Ok(false);
             };
+            // two pieces of one round, over a division of its wall
+            if s.stored && o.stored && s.supports.iter().all(|x| o.supports.contains(x)) {
+                continue;
+            }
             if !one_shared(s, o) {
                 return Ok(false);
             }

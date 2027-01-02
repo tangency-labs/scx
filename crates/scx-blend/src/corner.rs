@@ -8734,6 +8734,13 @@ pub enum CornerError {
         /// The chamfer's edge.
         edge: EdgeId,
     },
+    /// A round's net can't be continued past its end as far as the search for the mitre there takes it: a
+    /// weight of the continuation is not positive, so the surface it writes may run off to infinity. Rounds
+    /// of a fit whose weights fall steeply at its end, as one beside an egg-shaped wall has (issue 2830).
+    NetEnds {
+        /// The round's edge.
+        edge: EdgeId,
+    },
     /// The rib of a net round at a convex N x N corner on NURBS faces (row `PF6552`) is not
     /// proved to be one its round's own face meets tangent: within the approximation tolerance
     /// of the round's net (it is the round's own only at its ends, and leaves the net between
@@ -8885,6 +8892,7 @@ impl CornerError {
         | Self::LawCornerPastEnd { edge, .. }
         | Self::LawCornersCross { edge, .. }
         | Self::NotNet { edge, .. }
+        | Self::NetEnds { edge, .. }
         | Self::Leaves { edge, .. }
         | Self::RibOffRound { edge, .. }
         | Self::ChamferOnNet { edge, .. }
@@ -8945,6 +8953,9 @@ impl fmt::Display for CornerError {
             Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c}"),
             Self::OverPole { .. } => write!(f, "a rail runs through a pole of a ball's face"),
             Self::NotNet { .. } => write!(f, "the face of the edge is not a net"),
+            Self::NetEnds { .. } => {
+                f.write_str("the round's surface does not run on far enough past the corner")
+            }
             Self::OffItsTurn { .. } => f.write_str(
                 "the mitre was found on another turn of the closed rim than the rails (row PF1992)",
             ),
@@ -11892,6 +11903,7 @@ impl scx_brep::Located for CornerError {
             | Self::NotPlane { edge }
             | Self::Trim { edge }
             | Self::NotNet { edge }
+            | Self::NetEnds { edge }
             | Self::OffItsTurn { edge }
             | Self::Leaves { edge }
             | Self::RibOffRound { edge }
