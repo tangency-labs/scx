@@ -373,6 +373,313 @@ fn two_runs_moved_unlike_go_past_a_fold_between_them() {
     moves(&wall, &roof, i, j, false);
 }
 
+/// The roof of #4799: it falls and rises again, so that the corner of the wall comes past two folds.
+fn dips_between() -> Prof {
+    vec![[-20., 9.], [-5., 9.], [-2., 6.], [2., 10.], [12., 10.]]
+}
+
+/// The bar, and the pocket of its shape in a block, with the way out of each and its volume.
+fn bar_and_pocket(wall: &Prof, roof: &Prof, want: f64) -> [(Brep, f64, f64); 2] {
+    let bar = bar(wall, roof);
+    let stands = Frame::new(Point3::new(-15., -10., -10.), Vec3::Z, Vec3::X).unwrap();
+    let size = [35., 50., 40.].map(Length::from_mm);
+    let pocket = run(Proofs::Prove, |cx| {
+        let block = scx_make::block(&stands, size, cx).unwrap().body;
+        boolean(&block, &bar, BooleanOp::Subtract, cx).unwrap().body
+    });
+    [(bar, 1.0, want), (pocket, -1.0, 70_000.0 - want)]
+}
+
+/// Run `i` of the wall out by `d` and, where given, run `j` of the roof, in one call, in either order and both modes:
+/// by hand, the corners too. With each of the other two ways past an end it is that, or refused by name, or has a
+/// warning that the wall stopped or that the end is not decided: never another volume without a word.
+fn goes_past(wall: &Prof, roof: &Prof, i: (usize, f64), j: Option<(usize, f64)>, want: f64) {
+    let (hand, corners) = by_hand(lines(wall, i), lines(roof, j.unwrap_or((0, 0.0))));
+    assert!((hand - want).abs() < 1e-5, "{i:?} {j:?}: {hand}, {want}");
+    for (body, into, want) in bar_and_pocket(wall, roof, want) {
+        let mut asks = vec![(face(&body, wall, i.0, Vec3::Y, into), i.1)];
+        asks.extend(j.map(|j| (face(&body, roof, j.0, Vec3::Z, into), j.1)));
+        for _ in 0..asks.len() {
+            asks.rotate_left(1);
+            let asks: Vec<_> = (asks.iter())
+                .map(|&(f, d)| (f, Length::from_mm(into * d)))
+                .collect();
+            for p in [Proofs::Prove, Proofs::Sample] {
+                for end in [PastEnd::AsBefore, PastEnd::Stop, PastEnd::CutThrough] {
+                    let said = format!("{into} {p:?} {end:?} {i:?} {j:?}");
+                    let made = run(p, |cx| {
+                        let made = offset_faces_with(&body, &asks, Join::Extend, end, cx)?;
+                        let clean = check(&made.body, cx, Scope::Full).unwrap().is_clean();
+                        assert!(clean, "{said}");
+                        Ok::<_, OffsetError>(made)
+                    });
+                    let made = match made {
+                        Ok(made) => made,
+                        Err(e) => {
+                            let named = matches!(e.kind(), ErrorKind::Refused);
+                            assert!(named && end != PastEnd::AsBefore, "{said}: {e:?}");
+                            continue;
+                        }
+                    };
+                    let got = vol(&made.body);
+                    let said_so = |w: &Warning| {
+                        matches!(
+                            w.kind,
+                            WarningKind::EndNotDecided | WarningKind::StoppedAtEnd { .. }
+                        )
+                    };
+                    if end != PastEnd::AsBefore && made.report.warnings.iter().any(said_so) {
+                        continue;
+                    }
+                    assert!((got - want).abs() < 1e-5, "{said}: {got} for {want}");
+                    for c in &corners {
+                        let near = made.body.vertices().map(|v| v.point().distance(*c));
+                        let near = near.fold(f64::INFINITY, f64::min);
+                        assert!(near < 2e-5, "{said}: no corner at {c:?}, {near} off");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The corner of the slanted wall goes past none, one and two folds of the roof. The edge behind the second fold
+/// closes only once the one before it has flipped, and was left running backwards: 2214.2531 came out for the last
+/// (#4799).
+#[test]
+fn a_walls_corner_goes_past_two_folds() {
+    for (wall, roof, want) in [
+        (0.2, 1.0, 1_933.661_059),
+        (0.5, 1.0, 1_969.801_383),
+        (1.0, 1.0, 2_040.773_687),
+        (2.215_106_8, 1.0, 2_276.916_597),
+    ] {
+        goes_past(&widens(), &dips_between(), (1, wall), Some((2, roof)), want);
+    }
+}
+
+/// It stops on the second fold: the edge between the two has no length then, and the corner is the fold's. 2001.6478
+/// came out for the first, 1970.8580 for the last. The zone or a thousandth of a millimetre short of it that edge is
+/// left, or squeezed out, and as far past it it flips: the volumes meet without a jump.
+#[test]
+fn a_walls_corner_stops_on_the_second_fold() {
+    // How far the wall goes for its corner to come from x = 0 to this.
+    let to = |x: f64| -0.15 * x / 1.0225_f64.sqrt();
+    for (at, roof, want) in [
+        (-5.0, 1.0, 2_002.250_508),
+        (-5.0 + 1e-5, 1.0, 2_002.250_298),
+        (-5.0 - 1e-5, 1.0, 2_002.250_717),
+        (-4.999, 1.0, 2_002.229_560),
+        (-5.001, 1.0, 2_002.271_457),
+        (-5.0, 0.3, 1_971.941_424),
+    ] {
+        goes_past(
+            &widens(),
+            &dips_between(),
+            (1, to(at)),
+            Some((2, roof)),
+            want,
+        );
+    }
+}
+
+/// The level wall goes out past the second fold by a hair: the new edge there is as short as the old one, and all four
+/// faces meet in the fold's corner. 2081.6474 came out.
+#[test]
+fn a_walls_corner_goes_a_hair_past_the_second_fold() {
+    let right = vec![[-20., 10.], [-1., 10.], [2., 6.], [5., 9.], [12., 9.]];
+    for (wall, want) in [(0.75, 2_082.343_750), (0.750_001_5, 2_082.344_037)] {
+        goes_past(&widens(), &right, (0, wall), Some((1, 1.0)), want);
+    }
+}
+
+/// The slanted wall goes in past both folds, with the default, which stops at the ends of the faces beside it: what
+/// stands over the plane of the roof's rising run, between where the wall was and where it is, stays. By hand that is
+/// 5.197049 more than the wall that goes on. The level run of the roof goes out, which was refused, or in.
+#[test]
+fn a_wall_that_stops_leaves_what_lies_past_two_folds() {
+    let wall = vec![[-15., 8.], [0., 8.], [10., 6.5]];
+    for (roof, want) in [(1.0, 1_647.886_869), (-1.0, 1_550.415_868)] {
+        for (body, into, want) in bar_and_pocket(&wall, &dips_between(), want) {
+            let asks = [
+                (face(&body, &wall, 1, Vec3::Y, into), -into),
+                (face(&body, &dips_between(), 3, Vec3::Z, into), into * roof),
+            ]
+            .map(|(f, d)| (f, Length::from_mm(d)));
+            for p in [Proofs::Prove, Proofs::Sample] {
+                let said = format!("{into} {p:?} {roof}");
+                let made = run(p, |cx| {
+                    let made =
+                        offset_faces_with(&body, &asks, Join::Extend, PastEnd::Stop, cx).unwrap();
+                    assert!(
+                        check(&made.body, cx, Scope::Full).unwrap().is_clean(),
+                        "{said}"
+                    );
+                    made
+                });
+                let got = vol(&made.body);
+                assert!((got - want).abs() < 1e-5, "{said}: {got} for {want}");
+                let stopped = |w: &Warning| matches!(w.kind, WarningKind::StoppedAtEnd { .. });
+                assert!(made.report.warnings.iter().any(stopped), "{said}");
+            }
+        }
+    }
+}
+
+/// The level run of the roof behind both folds moves, and the two faces at the first edge stay: this was refused.
+#[test]
+fn a_walls_corner_goes_past_two_folds_between_faces_that_stay() {
+    let (wall, by) = ((1, 2.215_106_8), (0, 1.0));
+    goes_past(&widens(), &dips_between(), wall, Some(by), 2_307.187_231);
+}
+
+/// A face beside the moved wall runs on past the first fold, a lip, and that is said (D188): the roof's rising run over
+/// a wall that goes in, also with the roof's level run out, and the roof's last run over a fall before it, a little
+/// higher itself. A move saved before there was a choice keeps it. By hand it is the move without the lip, and the
+/// lip's width times its height over x.
+#[test]
+fn a_lip_past_the_first_fold_is_kept() {
+    let leans_in = || vec![[-15., 8.], [0., 8.], [10., 6.5]];
+    let rises = || vec![[-20., 8.], [-1., 8.], [1., 11.], [12., 11.]];
+    for (wall, roof, i, j, without, lip) in [
+        (
+            leans_in(),
+            dips_between(),
+            (1, -1.0),
+            (0, 0.0),
+            1_597.298_726,
+            5.197_049,
+        ),
+        (
+            leans_in(),
+            dips_between(),
+            (1, -1.0),
+            (0, 1.0),
+            1_673.176_923,
+            5.318_851,
+        ),
+        (
+            narrows(),
+            rises(),
+            (2, 1.49),
+            (2, 0.01),
+            1_839.460_167,
+            1.903_731,
+        ),
+    ] {
+        let (hand, _) = by_hand(lines(&wall, i), lines(&roof, j));
+        assert!((hand - without).abs() < 1e-5, "{i:?} {j:?}: {hand}");
+        for (body, into, want) in bar_and_pocket(&wall, &roof, without + lip) {
+            let mut asks = vec![(face(&body, &wall, i.0, Vec3::Y, into), i.1)];
+            if j.1 != 0.0 {
+                asks.push((face(&body, &roof, j.0, Vec3::Z, into), j.1));
+            }
+            let asks: Vec<_> = (asks.iter())
+                .map(|&(f, d)| (f, Length::from_mm(into * d)))
+                .collect();
+            for p in [Proofs::Prove, Proofs::Sample] {
+                let end = PastEnd::AsBefore;
+                let made = run(p, |cx| {
+                    offset_faces_with(&body, &asks, Join::Extend, end, cx).unwrap()
+                });
+                let (got, said) = (vol(&made.body), format!("{into} {p:?} {i:?} {j:?}"));
+                assert!((got - want).abs() < 1e-5, "{said}: {got} for {want}");
+                let on = |w: &Warning| matches!(w.kind, WarningKind::EndRunsOn { .. });
+                assert!(made.report.warnings.iter().any(on), "{said}");
+            }
+        }
+    }
+}
+
+/// Forty grants short of the whole cost all end as that, and a stop that is set is heard.
+#[test]
+fn a_short_grant_past_two_folds_is_no_answer() {
+    let (wall, roof) = (widens(), dips_between());
+    let body = bar(&wall, &roof);
+    let asks = [
+        (face(&body, &wall, 1, Vec3::Y, 1.0), 2.215_106_8),
+        (face(&body, &roof, 2, Vec3::Z, 1.0), 1.0),
+    ]
+    .map(|(f, d)| (f, Length::from_mm(d)));
+    let goes = |grant: u64, stop: &Stop| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let settings = settings.with_budget(grant);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        offset_faces_with(&body, &asks, Join::Extend, PastEnd::AsBefore, &mut cx)
+            .map(|m| m.report.work)
+    };
+    let whole = goes(u64::MAX, &Stop::new()).unwrap();
+    for part in 0..40 {
+        let got = goes(whole * part / 40, &Stop::new());
+        let spent = matches!(&got, Err(e) if e.kind() == ErrorKind::Exhausted);
+        assert!(spent, "{part} of 40 parts of {whole}: {got:?}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let got = goes(u64::MAX, &stop);
+    assert!(
+        matches!(&got, Err(e) if e.kind() == ErrorKind::Cancelled),
+        "{got:?}"
+    );
+}
+
+/// Both faces by the same distance as one direct move, which was refused. The space the wall sweeps reaches no further
+/// than the faces beside it, and never stands in for the move past the second fold.
+#[test]
+fn a_direct_move_goes_past_two_folds() {
+    let (wall, roof) = (widens(), dips_between());
+    for (body, into, want) in bar_and_pocket(&wall, &roof, 2_040.773_687) {
+        let two = [
+            face(&body, &wall, 1, Vec3::Y, into),
+            face(&body, &roof, 2, Vec3::Z, into),
+        ];
+        for p in [Proofs::Prove, Proofs::Sample] {
+            for end in [PastEnd::AsBefore, PastEnd::Stop, PastEnd::CutThrough] {
+                let made = run(p, |cx| {
+                    let by = Motion::Offset(Length::from_mm(into));
+                    direct::move_faces_with(&body, &two, by, end, cx)
+                });
+                let said = format!("{into} {p:?} {end:?}");
+                match made {
+                    Ok(made) => {
+                        let got = vol(&made.body);
+                        assert!((got - want).abs() < 1e-5, "{said}: {got} for {want}");
+                    }
+                    Err(e) => {
+                        let named = matches!(e.kind(), ErrorKind::Refused);
+                        assert!(named && end != PastEnd::AsBefore, "{said}: {e:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Past three folds, and past two the other way: the level wall out, and the slanted one in.
+#[test]
+fn a_walls_corner_goes_past_three_folds_and_back() {
+    let three = vec![
+        [-20., 10.],
+        [-7., 10.],
+        [-4., 7.],
+        [-2., 8.],
+        [2., 11.],
+        [12., 11.],
+    ];
+    for (wall, want) in [(1.5, 2_299.460_197), (2.215_106_8, 2_461.009_394)] {
+        goes_past(&widens(), &three, (1, wall), Some((3, 0.3)), want);
+    }
+    let right = vec![[-20., 10.], [-1., 10.], [2., 6.], [5., 9.], [12., 9.]];
+    for (i, j, want) in [
+        ((0, 1.0), (1, 1.0), 2_131.982_143),
+        ((1, -1.0), (1, -1.0), 1_815.596_704),
+    ] {
+        goes_past(&widens(), &right, i, Some(j), want);
+    }
+}
+
 /// `body` less the outline, up through all of it.
 fn less(body: &Brep, outline: Vec<Segment>) -> Brep {
     run(Proofs::Prove, |cx| {
@@ -395,6 +702,7 @@ fn a_round_face_elsewhere_changes_nothing() {
         (falls(), (0, 1.0), (1, 1.0), 10.0),
         (falls(), (0, 1.49), (1, 0.01), 10.0),
         (rises(), (1, 2.0), (1, 2.0), 8.0),
+        (dips_between(), (1, 2.215_106_8), (2, 1.0), 9.0),
     ] {
         let wall = widens();
         let (want, _) = by_hand(lines(&wall, i), lines(&roof, j));

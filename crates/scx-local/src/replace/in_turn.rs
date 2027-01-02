@@ -9,11 +9,13 @@
 //!
 //! So of two such edges the one that closes first does, and the other one is asked again with its ends
 //! where the first one leaves them. Where it runs the right way there, it never closed. Where it
-//! still does not, more happens than one flip at a time can tell, and both stay refused as before.
+//! still does not, it closes too, later and on what the first one leaves ([`super::onward`]), or, where that is not
+//! told there, both stay refused as before.
 //!
 //! **When an edge closes** is told only where all four faces at it are planes, or nets that lie by one within the
-//! tolerance, that keep their directions: then its corners go evenly along lines, and its length along itself is linear in the part of the move. Two that close
-//! together, the other one no longer than the tolerance as the first closes, are in no order that is told.
+//! tolerance, that keep their directions: then its corners go evenly along lines, and its length along itself is
+//! linear in the part of the move. Two that close together, the other one no longer than the tolerance as the first
+//! closes, are in no order that is told.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,7 +27,7 @@ use super::{LocalError, Work, absent};
 
 /// An edge that closes on the way.
 #[derive(Clone, Copy, Debug)]
-struct Closing {
+pub(super) struct Closing {
     /// The way it ran, and how long it was.
     run: Vec3,
     long: f64,
@@ -134,7 +136,7 @@ impl Work<'_, '_> {
 
     /// When the edge of `flip` closes; `None` where a face at it is not flat or turns
     /// ([`Self::keeps_its_direction`]).
-    fn closing(
+    pub(super) fn closing(
         &mut self,
         flip: &Flip,
         vertices: &BTreeMap<VertexId, Point3>,
@@ -159,7 +161,11 @@ impl Work<'_, '_> {
 
     /// Whether face `f` is a plane, or a net that lies by one within the tolerance, and goes to one parallel to
     /// it, to the tolerance over `reach`.
-    fn keeps_its_direction(&mut self, f: FaceId, reach: f64) -> Result<bool, LocalError> {
+    pub(super) fn keeps_its_direction(
+        &mut self,
+        f: FaceId,
+        reach: f64,
+    ) -> Result<bool, LocalError> {
         let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
         let (Some(was), Some(now)) = (self.by_a_plane(face.surface())?, self.flat_side(f)?) else {
             return Ok(false);

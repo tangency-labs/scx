@@ -73,6 +73,21 @@ impl Corner {
 /// The four quarters round an edge between `w` and `a`: whether a point is on the solid's side of each.
 const QUARTERS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
 
+impl Corner {
+    /// Whether `w` and `a` gone on past `s`, as they bound the solid beside their edge, make another body than the
+    /// three do, for a face that passes the corner out of the solid (`out`) or into it: more is added out there, or
+    /// less is cut away in there.
+    fn runs_on(self, out: bool) -> bool {
+        let edge = |w: bool, a: bool| if self.convex[0] { w && a } else { w || a };
+        QUARTERS.iter().any(|&(w, a)| {
+            [false, true].into_iter().any(|s| {
+                let (on, given) = (edge(w, a), self.solid(w, a, s));
+                if out { on && !given } else { given && !on }
+            })
+        })
+    }
+}
+
 /// The one of an edge's two faces that goes on past an end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum On {
@@ -152,6 +167,37 @@ impl Work<'_, '_> {
             && [s, t]
                 .into_iter()
                 .all(|f| deep(f).is_some_and(|d| d == 0.0 || d == by))
+    }
+
+    /// Whether the faces `[w, a]` of edge `e` can run on past its end `v` where the face `by` passes that
+    /// ([`super::onward`]): another body than the one of the three faces there. Where one of the two moves as well that is
+    /// so only at a corner of three convex edges or three hollow ones, the end of a step: behind a valley nothing was
+    /// left to run on there before either. `false` where its corner does not tell it.
+    ///
+    /// # Errors
+    ///
+    /// The stop, or the budget spent; an entity the body lacks.
+    pub(super) fn can_run_on(
+        &mut self,
+        (e, faces): (EdgeId, [FaceId; 2]),
+        v: VertexId,
+        by: FaceId,
+    ) -> Result<bool, LocalError> {
+        super::joints::turn(1, self.budget, self.stop)?;
+        let was = self.body.face(by).ok_or_else(|| absent(by.into()))?;
+        let planes = self.by_a_plane(was.surface())?.zip(self.flat_side(by)?);
+        let Some((((from, _), _), ((to, _), _))) = planes else {
+            return Ok(false);
+        };
+        let Some(n) = self.outward(by, from)? else {
+            return Ok(false);
+        };
+        let Some((corner, _)) = self.corner_of(e, faces, v)? else {
+            return Ok(false);
+        };
+        let step = corner.convex.iter().all(|c| *c == corner.convex[0]);
+        let still = !faces.iter().any(|f| self.new.contains_key(f));
+        Ok((step || still) && corner.runs_on((to - from).dot(n) > 0.0))
     }
 
     /// [`Self::turned_over`] for the faces round `e` as listed.
@@ -285,6 +331,23 @@ mod tests {
 
     const fn corner(convex: [bool; 3], within: bool) -> Corner {
         Corner { convex, within }
+    }
+
+    /// A face that goes out past the end of a step finds more on the planes run on than on the step, one that goes in
+    /// finds no less. Behind a valley, and at the mirror of each with solid and air changed about, it is the other way.
+    #[test]
+    fn faces_run_on_past_a_step_one_way_and_past_a_valley_the_other() {
+        for (convex, out) in [
+            ([true, true, true], true),
+            ([true, true, false], false),
+            ([true, false, true], false),
+            ([false, false, false], false),
+            ([false, false, true], true),
+            ([false, true, false], true),
+        ] {
+            let corner = corner(convex, true);
+            assert!(corner.runs_on(out) && !corner.runs_on(!out), "{convex:?}");
+        }
     }
 
     /// The front `w` and the post `a`: the box's top at one end, the chamfer at the other. In either order of

@@ -509,7 +509,7 @@ fn space(
     let body = if with.is_empty() {
         made.body
     } else {
-        match replace_step(&made.body, &with, cx) {
+        match replace_step(&made.body, &with, !may.ends.is_empty(), cx) {
             Ok((done, _)) => {
                 cx.scratch.note_unreported(done.report.work);
                 done.body
@@ -2506,6 +2506,7 @@ fn in_turn<K>(
     let mut spaces: Vec<Space> = Vec::with_capacity(with.len());
     let mut rooms: Vec<Extent3d> = Vec::with_capacity(with.len());
     let mut mouth = false;
+    let stops = !search.ends.is_empty();
     let mut so_far: Option<Brep> = None;
     let mut size = largest_coordinate(body.bounding_box());
     // One grant for every wall read near a space and every outline still to move, over all the turns.
@@ -2564,7 +2565,7 @@ fn in_turn<K>(
         }
         let from = i.saturating_sub(one.len());
         let step = with.get(from..=i).unwrap_or_default();
-        match replace_step(on, step, cx) {
+        match replace_step(on, step, stops, cx) {
             Ok((done, least)) => {
                 cx.scratch.note_unreported(done.report.work);
                 // A corner the resolution off another loop's side stays two with it (D190). The
@@ -2588,7 +2589,6 @@ fn in_turn<K>(
             Err(_) => return Ok(Swept::Unread),
         }
     }
-    let stops = !search.ends.is_empty();
     if !stops && !mouth && passed.is_empty() {
         return Ok(Swept::Unread);
     }
