@@ -256,7 +256,7 @@ impl<'a> Cut<'a> {
             }
         }
         beside.remove(&self.flat.id());
-        let [x, y, _] =
+        let [_, x, y] =
             (self.up.make_unit_ortho_vectors(None)).map_err(|_| LocalDefect::Boundary)?;
         let held = Held::along([x.as_vec(), y.as_vec(), self.up]);
         let (flat, whole) = self.boxes(held, work)?;
