@@ -266,6 +266,7 @@ mod foot_over_a_dome_seam;
 mod foot_over_a_seam;
 mod foot_over_dome_seams;
 mod foot_over_drawn_lines;
+mod foot_past_own_round;
 mod foot_past_side_beside_blend;
 mod foot_past_top;
 mod foot_round_then_edge;
