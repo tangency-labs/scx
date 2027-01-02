@@ -46,7 +46,9 @@
 //! read at points of every piece of the rail (`rail_gap`), and never less than the fit's aim
 //! (row PF2850); a gap past the aim is recorded as it is. The proof owed is that gap enclosed
 //! (as `scx_surface::pcurve_edge_gap` encloses it), after the net's distance from the moved
-//! round. Any other edge of the round stands within the zone.
+//! round. Any other edge of the round stands within the zone. An edge that runs smoothly into the
+//! face beside it, decided at samples ([`joins`]), is recorded as a rail is, on every piece of it in
+//! the result ([`pieces`]), whether or not a face beside it is such a round.
 //!
 //! **Cost.** The fit's samples and four points of each of its spans, each one evaluation of the
 //! round; then five points of each piece of each rail on each of its two faces. Nothing is read
@@ -55,7 +57,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, VertexId};
+use scx_brep::{
+    Brep, Edge, EdgeId, EdgeShape, EntityChanges, Face, FaceId, Use, UseGeom, VertexId,
+};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
@@ -694,7 +698,8 @@ fn rails(face: Face<'_>, net: &NurbsSurface<3>) -> BTreeMap<EdgeId, Curve> {
 ///   ball rolled on, or beside a round written as a net the wall it is tangent to. The two touch
 ///   along the moved edge, and nothing crosses there.
 ///
-/// The edges of `given` are left alone but for the rounds' own. `new` is each moved face's new
+/// The second is decided at samples, so those edges are named apart ([`Joined::sampled`]): each owes
+/// its proof whatever the two faces owe. The edges of `given` are left alone but for the rounds' own. `new` is each moved face's new
 /// surface, `alongs` how far it moves along its natural normal.
 ///
 /// # Errors
@@ -707,9 +712,10 @@ pub(crate) fn joins(
     (new, alongs): (&BTreeMap<FaceId, &Surface>, &BTreeMap<FaceId, f64>),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BTreeMap<EdgeId, Curve>, OffsetError> {
+) -> Result<Joined, OffsetError> {
     let zone = body.resolution().zone().mm();
     let mut out = BTreeMap::new();
+    let mut sampled = BTreeSet::new();
     // the edges one round ends on so far, each with its column of that round's net
     let mut ends: BTreeMap<EdgeId, Curve> = BTreeMap::new();
     let mut arced: BTreeSet<FaceId> = BTreeSet::new();
@@ -764,7 +770,47 @@ pub(crate) fn joins(
                 stop,
             )? {
                 out.insert(edge.id(), line);
+                sampled.insert(edge.id());
             }
+        }
+    }
+    Ok(Joined {
+        lines: out,
+        sampled,
+    })
+}
+
+/// What [`joins`] gives.
+#[derive(Debug, Default)]
+pub(crate) struct Joined {
+    /// Each edge's line on its net.
+    pub(crate) lines: BTreeMap<EdgeId, Curve>,
+    /// The edges among them that [`runs_into`] decided, at samples.
+    pub(crate) sampled: BTreeSet<EdgeId>,
+}
+
+/// The edges of a result that `edges` of its source went to, by `changes`: each itself where it is
+/// still there, and every piece of it where it was cut.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+pub(crate) fn pieces(
+    edges: &BTreeSet<EdgeId>,
+    changes: &EntityChanges<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<EdgeId>, OffsetError> {
+    let mut out = BTreeSet::new();
+    if edges.is_empty() {
+        return Ok(out);
+    }
+    let kept = changes.kept_index(|n| (0..n).try_for_each(|_| pay(budget, stop)))?;
+    for &e in edges {
+        pay(budget, stop)?;
+        for piece in kept.of(e) {
+            pay(budget, stop)?;
+            out.insert(piece);
         }
     }
     Ok(out)
@@ -1094,58 +1140,74 @@ fn runs_into(
     Ok(true)
 }
 
-/// `body` with the edges of `rounds` recorded as sampled (module docs, "The record"). A rail
-/// (`rails`: a row of the net given as the moved edge) is recorded at the larger of its
-/// measured gap ([`rail_gap`]) and the fit's aim, `AIM * aim`: the fit's achieved distance,
-/// never the aim alone, and the measured gap where it is past the aim. Any other edge of a
-/// round stands within the zone, as an edge with no record does. Either keeps a larger
+/// `body` with the edges of `rounds`, and those of `joined`, recorded as sampled (module docs, "The
+/// record"). `joined` are the edges [`runs_into`] decided, as they stand in `body` ([`pieces`]): they
+/// owe the same where neither face beside them is one of `rounds`, as between two nets of a spline
+/// copy. A rail (`rails`: a row of the net given as the moved edge) or a joined edge is recorded at
+/// the larger of its measured gap ([`rail_gap`]) and the fit's aim, `AIM * aim`: the fit's achieved
+/// distance, never the aim alone, and the measured gap where it is past the aim. Any other edge of a
+/// round stands within the zone, as an edge with no record does. Each keeps a larger
 /// accuracy it has.
 ///
 /// # Errors
 ///
 /// [`NetWhy::Apart`] (inside [`OffsetError::Unsupported`]) for a rail whose gap is not
-/// finite, and the finish's defects.
+/// finite, [`OffsetError::Stopped`], [`OffsetError::Exhausted`], and the finish's defects.
 pub(crate) fn recorded(
     body: &Brep,
     rounds: &[FaceId],
-    rails: &BTreeSet<EdgeId>,
+    (rails, joined): (&BTreeSet<EdgeId>, &BTreeSet<EdgeId>),
     aim: f64,
     cx: &Cx<'_>,
+    budget: &mut Budget,
 ) -> Result<Brep, OffsetError> {
+    let stop = cx.stop;
     let Some(within) = Accuracy::new(body.resolution().zone()) else {
         return Ok(body.clone());
     };
-    let mut draft = body.edit();
+    // the edges to record, each with the face a gap that is not finite is told of
+    let mut owing: BTreeMap<EdgeId, FaceId> = BTreeMap::new();
     for face in rounds.iter().filter_map(|&f| body.face(f)) {
         for u in face.uses() {
-            let edge = u.edge();
-            let floor = if rails.contains(&edge.id()) {
-                let gap = rail_gap(edge);
-                if !gap.is_finite() {
-                    return Err(OffsetError::Unsupported(OffsetUnsupported::Net {
-                        face: face.id(),
-                        why: NetWhy::Apart,
-                    }));
-                }
-                Accuracy::new(Length::from_mm(gap.max(AIM * aim))).unwrap_or(within)
-            } else {
-                within
-            };
-            if let Some(g) = draft.edge_mut(edge.id()) {
-                let acc = g
-                    .accuracy
-                    .as_deref()
-                    .map_or(floor, |r| if r.acc > floor { r.acc } else { floor });
-                scx_brep::op::rewrite(
-                    &mut g.accuracy,
-                    Some(Arc::new(Recorded {
-                        acc,
-                        basis: Basis::Sampled {
-                            owed: Owed::MovedRound,
-                        },
-                    })),
-                );
+            pay(budget, stop)?;
+            owing.entry(u.edge().id()).or_insert_with(|| face.id());
+        }
+    }
+    for edge in joined.iter().filter_map(|&e| body.edge(e)) {
+        pay(budget, stop)?;
+        if let Some(fin) = edge.fins().next() {
+            owing.entry(edge.id()).or_insert(fin.face);
+        }
+    }
+    let mut draft = body.edit();
+    for (id, face) in owing {
+        let Some(edge) = body.edge(id) else { continue };
+        let floor = if rails.contains(&id) || joined.contains(&id) {
+            let gap = rail_gap(edge, budget, stop)?;
+            if !gap.is_finite() {
+                return Err(OffsetError::Unsupported(OffsetUnsupported::Net {
+                    face,
+                    why: NetWhy::Apart,
+                }));
             }
+            Accuracy::new(Length::from_mm(gap.max(AIM * aim))).unwrap_or(within)
+        } else {
+            within
+        };
+        if let Some(g) = draft.edge_mut(id) {
+            let acc = g
+                .accuracy
+                .as_deref()
+                .map_or(floor, |r| if r.acc > floor { r.acc } else { floor });
+            scx_brep::op::rewrite(
+                &mut g.accuracy,
+                Some(Arc::new(Recorded {
+                    acc,
+                    basis: Basis::Sampled {
+                        owed: Owed::MovedRound,
+                    },
+                })),
+            );
         }
     }
     draft
@@ -1157,29 +1219,38 @@ pub(crate) fn recorded(
 /// The largest distance, read at points, between `edge`'s curve and each of its faces through
 /// its pcurve there, `|S(p(t)) - C(t)|` (a pcurve shares its edge's parameter): at the ends,
 /// the middle and [`PLACES`] of every piece between the curve's and the pcurves' knots inside
-/// the edge's interval. Infinite where a point is not finite or a use is not a pcurve.
-fn rail_gap(edge: Edge<'_>) -> f64 {
+/// the edge's interval. Infinite where a point is not finite or a use is not a pcurve. A unit is
+/// paid for each knot and each piece before it is read.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+fn rail_gap(edge: Edge<'_>, budget: &mut Budget, stop: &Stop) -> Result<f64, OffsetError> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return f64::INFINITY;
+        return Ok(f64::INFINITY);
     };
     let (lo, hi) = (interval.min(), interval.max());
-    let inside = |k: &[f64]| {
-        k.iter()
-            .copied()
-            .filter(|&t| t > lo && t < hi)
-            .collect::<Vec<_>>()
+    let inside = |k: &[f64], budget: &mut Budget| -> Result<Vec<f64>, OffsetError> {
+        let mut out = Vec::new();
+        for &t in k {
+            pay(budget, stop)?;
+            if t > lo && t < hi {
+                out.push(t);
+            }
+        }
+        Ok(out)
     };
     let mut breaks = vec![lo, hi];
     if let Curve::Nurbs(n) = curve {
-        breaks.extend(inside(n.knots()));
+        breaks.extend(inside(n.knots(), budget)?);
     }
     let mut pcurves = Vec::new();
     for u in edge.uses() {
         let UseGeom::Pcurve { curve: p, .. } = u.geom() else {
-            return f64::INFINITY;
+            return Ok(f64::INFINITY);
         };
         if let Curve2::Nurbs(n) = p {
-            breaks.extend(inside(n.knots()));
+            breaks.extend(inside(n.knots(), budget)?);
         }
         pcurves.push((u.face().surface(), p));
     }
@@ -1187,6 +1258,7 @@ fn rail_gap(edge: Edge<'_>) -> f64 {
     breaks.dedup();
     let mut most = 0.0_f64;
     for (&a, &b) in breaks.iter().zip(breaks.iter().skip(1)) {
+        pay(budget, stop)?;
         let at = [0.0, 0.5, 1.0]
             .into_iter()
             .chain(PLACES)
@@ -1197,13 +1269,13 @@ fn rail_gap(edge: Edge<'_>) -> f64 {
                 let off = (s.point(p.point(t)) - c).length();
                 // a point that is not finite is not within any accuracy
                 if off.is_nan() {
-                    return f64::INFINITY;
+                    return Ok(f64::INFINITY);
                 }
                 most = most.max(off);
             }
         }
     }
-    most
+    Ok(most)
 }
 
 /// The round's points moved by `d` along its unit normals, over a box of its domain.
@@ -1831,12 +1903,7 @@ mod tests {
     }
 
     /// The lines [`joins`] gives for `b`, every face kept on its surface and said to move by `by`.
-    fn lines(
-        b: &Brep,
-        by: f64,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<BTreeMap<EdgeId, Curve>, OffsetError> {
+    fn lines(b: &Brep, by: f64, budget: &mut Budget, stop: &Stop) -> Result<Joined, OffsetError> {
         let new = b.faces().map(|f| (f.id(), f.surface())).collect();
         let alongs = b.faces().map(|f| (f.id(), by)).collect();
         joins(
@@ -1853,6 +1920,9 @@ mod tests {
     fn a_net_s_own_line_runs_as_its_edge_does() {
         let b = copied();
         let made = lines(&b, 0.0, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        // each was decided at samples, and is told so
+        assert!(made.sampled.iter().eq(made.lines.keys()));
+        let made = made.lines;
         assert_eq!(made.len(), b.edges().count());
         for e in b.edges() {
             let line = &made[&e.id()];
@@ -1868,7 +1938,7 @@ mod tests {
     #[test]
     fn a_net_s_own_line_is_no_edge_where_the_faces_move_apart() {
         let made = lines(&copied(), 0.1, &mut Budget::unlimited(), &Stop::new()).unwrap();
-        assert!(made.is_empty(), "{made:?}");
+        assert!(made.lines.is_empty() && made.sampled.is_empty(), "{made:?}");
     }
 
     #[test]
@@ -1885,5 +1955,82 @@ mod tests {
         stop.set();
         let stopped = lines(&b, 0.0, &mut Budget::unlimited(), &stop);
         assert!(matches!(stopped, Err(OffsetError::Stopped)), "{stopped:?}");
+    }
+
+    /// An edge that was cut is every piece of it, one still there is itself, and one that is gone is
+    /// nothing.
+    #[test]
+    fn the_edges_of_a_join_are_followed_to_every_piece_of_them() {
+        let b = copied();
+        let ids: Vec<EdgeId> = b.edges().map(Edge::id).collect();
+        let mut changes = EntityChanges::default();
+        changes.split.push(scx_brep::Split {
+            from: ids[0],
+            pieces: vec![ids[0], ids[5]],
+        });
+        changes.removed.push(ids[2]);
+        let asked = BTreeSet::from([ids[0], ids[1], ids[2]]);
+        let mut whole = Budget::unlimited();
+        let got = pieces(&asked, &changes, &mut whole, &Stop::new()).unwrap();
+        assert_eq!(got, BTreeSet::from([ids[0], ids[1], ids[5]]));
+        let used = whole.used();
+        let under = |n: u64| pieces(&asked, &changes, &mut Budget::new(n), &Stop::new());
+        assert_eq!(under(used).unwrap(), got);
+        assert!(matches!(under(used - 1), Err(OffsetError::Exhausted)));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = pieces(&asked, &changes, &mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)));
+    }
+
+    /// The edges decided at samples owe their proof with no round beside them, each at least at the
+    /// fit's aim and never under what it stood at; no other edge does.
+    #[test]
+    fn an_edge_decided_at_samples_owes_its_proof_with_no_round_beside_it() {
+        let b = copied();
+        let ids: Vec<EdgeId> = b.edges().map(Edge::id).collect();
+        let doc = Document::default();
+        let wide = Accuracy::new(Length::from_mm(3.0e-5)).unwrap();
+        let mut draft = b.edit();
+        draft.edge_mut(ids[1]).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: wide,
+            basis: Basis::Measured,
+        }));
+        let (b, _) = draft.finish(&doc).unwrap();
+        let joined = BTreeSet::from([ids[0], ids[1]]);
+        let aim = 1.0e-5;
+        let run = |budget: &mut Budget, stop: &Stop| {
+            let none = BTreeSet::new();
+            let mut plain = PlainCx::new();
+            let cx = plain.cx_stopping(&doc, stop);
+            recorded(&b, &[], (&none, &joined), aim, &cx, budget)
+        };
+        let mut whole = Budget::unlimited();
+        let made = run(&mut whole, &Stop::new()).unwrap();
+        for e in made.edges() {
+            let owes = e.accuracy().filter(|r| {
+                r.basis.lead()
+                    == Basis::Sampled {
+                        owed: Owed::MovedRound,
+                    }
+            });
+            assert_eq!(owes.is_some(), joined.contains(&e.id()), "{:?}", e.id());
+            if let Some(r) = owes {
+                let least = if e.id() == ids[1] {
+                    wide
+                } else {
+                    Accuracy::new(Length::from_mm(AIM * aim)).unwrap()
+                };
+                assert_eq!(r.acc, least, "{:?}", e.id());
+            }
+        }
+        let used = whole.used();
+        assert!(run(&mut Budget::new(used), &Stop::new()).is_ok());
+        let short = run(&mut Budget::new(used - 1), &Stop::new());
+        assert!(matches!(short, Err(OffsetError::Exhausted)));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = run(&mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)));
     }
 }

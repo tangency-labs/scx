@@ -89,6 +89,83 @@ pub fn cut_margin_at_part(n: &NurbsSurface<3>, keep: Extent2d) -> Result<MarginC
     cut(n, keep, OtherSides::Inside, true)
 }
 
+/// `n` with a last span that is no more than a sliver of it given up, and the span before it run on by
+/// its own polynomial to the net's own end: for a net that folds there and nowhere a cut of its margin
+/// can take away, since `keep` ends on the sliver. Such a span comes of a surface cut a hair past one of
+/// its knots (a rim's torus past the quarter of its tube); its control points stand closer together
+/// than the fit's own accuracy, in any order. A side is asked where `keep` runs past the knot the
+/// span starts at, and the span is no longer than a thousandth of the diagonal of `keep`, the length a
+/// cut leaves no shorter span than.
+///
+/// The domain stays. [`MarginCut::moved`] is proved over all of it: the cut's and the run-on's own
+/// bounds up to that knot, and past it the distance between the two nets' pieces.
+///
+/// # Errors
+///
+/// [`MarginKept`], the net as it was: [`MarginKept::NoRoom`] with no such side.
+// perf: for each such side the Bezier pieces of both nets over the domain, and twice over the sliver
+pub fn run_on_past_sliver(n: &NurbsSurface<3>, keep: Extent2d) -> Result<MarginCut, MarginKept> {
+    if !core::ptr::eq(n.formula(), n) {
+        return Err(MarginKept::Piece);
+    }
+    let axes = [ParamAxis::U, ParamAxis::V];
+    if axes
+        .iter()
+        .any(|&a| n.period(a).is_some() || !n.knot_vector(a).is_clamped())
+    {
+        return Err(MarginKept::NoEnd);
+    }
+    let long = SNAP * Vec2::new(keep.x_max() - keep.x_min(), keep.y_max() - keep.y_min()).length();
+    let d = n.domain();
+    let mut out: Option<MarginCut> = None;
+    for axis in axes {
+        let (ends, held) = match axis {
+            ParamAxis::U => (d.x_interval(), keep.x_interval()),
+            ParamAxis::V => (d.y_interval(), keep.y_interval()),
+        };
+        let knots = n.knots(axis);
+        let low = (knots.iter().copied().find(|&k| k > ends.min()))
+            .filter(|&k| k < ends.max() && held.min() < k && k - ends.min() <= long);
+        let high = (knots.iter().rev().copied().find(|&k| k < ends.max()))
+            .filter(|&k| k > ends.min() && held.max() > k && ends.max() - k <= long);
+        for (knot, [rest, sliver]) in [
+            low.map(|k| (k, [[k, ends.max()], [ends.min(), k]])),
+            high.map(|k| (k, [[ends.min(), k], [k, ends.max()]])),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            // both ends of a net of two spans: the first taken away leaves no inner knot
+            let (from, moved) = out.as_ref().map_or((n, 0.0), |m| (&m.net, m.moved));
+            if !from.knots(axis).contains(&knot) {
+                continue;
+            }
+            let over = |[a, b]: [f64; 2]| match axis {
+                ParamAxis::U => Extent2d::from_bounds(a, d.y_min(), b, d.y_max()),
+                ParamAxis::V => Extent2d::from_bounds(d.x_min(), a, d.x_max(), b),
+            };
+            let made = || {
+                let (rest, sliver) = (over(rest)?, over(sliver)?);
+                let piece = from.restrict(&rest).ok()?;
+                let cut = restriction_error(from, &rest, &piece)?;
+                let (net, on) = piece.extended_within(d).ok()?;
+                let strip = net.restrict(&sliver).ok()?;
+                let past = restriction_error(from, &sliver, &strip)?
+                    + restriction_error(&net, &sliver, &strip)?;
+                let by = (cut + on?).next_up().max(past.next_up());
+                let moved = if moved > 0.0 {
+                    (moved + by).next_up()
+                } else {
+                    by
+                };
+                Some(MarginCut { net, moved })
+            };
+            out = Some(made().ok_or(MarginKept::Changed)?);
+        }
+    }
+    out.ok_or(MarginKept::NoRoom)
+}
+
 /// [`cut_margin`], or [`cut_margin_at_part`] for `every` side.
 fn cut(
     n: &NurbsSurface<3>,

@@ -677,7 +677,9 @@ pub(crate) fn fits_past(
 /// folds across), the other sides are cut at the box too, and then, where it does still between
 /// the box and such a place (a foot chamfer that ends in a span a few micrometres wide, near the
 /// apex of its offset, row `PF12647`), every side. Each is a cut of the net as it was fitted, not of the
-/// one before. The first with no fold and no crease is taken, else the first with no fold; how far
+/// one before. The first with no fold and no crease is taken, else the first with no fold. Where none
+/// is, and the box ends on a sliver of a span that the source's own knots left at the net's end, the
+/// span before it runs on over the sliver ([`scx_surface::run_on_past_sliver`]). How far
 /// it moves the net, proved, is added to what the uses and edges state
 /// ([`Draft::recut_surface`]) and to the net's fit ([`fits_past`]). A net that cannot be cut so, or
 /// folds still, is left whole and the face named.
@@ -763,6 +765,18 @@ pub(crate) fn cut_past_folds(
                     best = Some((piece, seen));
                     if sound {
                         break;
+                    }
+                }
+            }
+            // The box ends on a sliver of a span, which no cut may leave out (row PF13824)
+            if folding && best.is_none() {
+                cx.stop.check().map_err(|_| crate::OffsetError::Stopped)?;
+                pay_for(n, budget)?;
+                let run = keep.and_then(|keep| scx_surface::run_on_past_sliver(n, keep).ok());
+                if let Some(piece) = run {
+                    let seen = Seen::of(&piece.net, budget)?;
+                    if !seen.folds {
+                        best = Some((piece, seen));
                     }
                 }
             }

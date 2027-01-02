@@ -18,13 +18,14 @@ use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Owed};
 use scx_num::fmath::{cos, sin};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, shell};
 use scx_surface::blend::Section;
+use scx_surface::{Flaw, Surface};
 
 use crate::sc_b11::{edge_at, face_at, frame, inside, mm, vol};
 
@@ -164,21 +165,23 @@ impl Ask {
                 "{name}: {off} off the stretch"
             );
         }
-        // what stands on samples says so
+        // what stands on samples says so. A copy has no round of its own, only splines, so none of its
+        // faces owes: there the mark is that of an edge decided at samples, between two splines
+        let copy = name.contains("copy");
+        let spline = |f| matches!(made.face(f).unwrap().surface(), Surface::Nurbs(_));
+        assert!(!copy || b.faces().all(|f| matches!(f.surface(), Surface::Nurbs(_))));
         let owes = made.edges().any(|e| {
-            e.accuracy().is_some_and(|r| {
+            let moved = e.accuracy().is_some_and(|r| {
                 matches!(
                     r.basis.lead(),
                     Basis::Sampled {
                         owed: Owed::MovedRound
                     }
                 )
-            })
+            });
+            moved && (!copy || e.fins().all(|fin| spline(fin.face)))
         });
-        assert!(
-            owes || name.contains("copy"),
-            "{name}: no edge owes its moved round"
-        );
+        assert!(owes, "{name}: no edge owes its moved round");
     }
 
     fn holds(&self, want: f64) {
@@ -242,4 +245,41 @@ fn a_spline_copy_moves_in_as_the_post_itself() {
 #[test]
 fn a_spline_copy_with_a_narrow_round_at_the_arm_moves_in() {
     ask(2.0, 2.5, 24.0, 1.0).copy_holds(2757.460383);
+}
+
+/// Seams turned so that the copy of a rim's torus is cut a hair past the quarter of its tube: its last
+/// span is 2e-7 wide, which the check names on the copy itself before the shell. The moved face's net
+/// turned back over that sliver, and the shell handed out a fold the copy did not have.
+#[test]
+fn a_spline_copy_cut_a_hair_past_a_knot_gains_no_fold() {
+    let ask = Ask {
+        seams: [-1.2, -0.9],
+        ..ask(4.5, 2.5, 24.0, 1.0)
+    };
+    let b = nurbs_twin(&ask.body(), &[]).unwrap().body;
+    let found = |b: &Brep| {
+        under(sampled(), |cx| scx_check::check(b, cx, Scope::Full))
+            .unwrap()
+            .list
+    };
+    let before = found(&b);
+    let open = face_at(&b, [0.0, -LONG, HIGH]);
+    let settings = sampled().with_geometry_promotion_disabled(true);
+    let made = under(settings, |cx| {
+        shell(&b, &[open], mm(-ask.wall), Join::Extend, cx)
+    });
+    let made = made.unwrap().body;
+    assert!((vol(&made) - 2748.270137).abs() < 1.0e-4);
+    let after = found(&made);
+    let fold = |f: &Finding| {
+        matches!(
+            f,
+            Finding::SurfaceFlaw {
+                flaw: Flaw::Folds,
+                ..
+            }
+        )
+    };
+    assert!(!after.iter().any(fold), "{after:?}");
+    assert!(after.iter().all(|f| before.contains(f)), "{after:?}");
 }

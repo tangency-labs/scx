@@ -2461,14 +2461,15 @@ fn replaced_on_nets(
     // an edge along which a net runs smoothly into the face beside it is the net's own line
     // (row `PF13824`)
     let is_round = |f: FaceId| round_exacts.contains_key(&f);
-    rails.extend(moved_round::joins(
+    let joined = moved_round::joins(
         body,
         (is_round, moved_round::on_arcs),
         &given,
         (&new, &alongs),
         budget,
         stop,
-    )?);
+    )?;
+    rails.extend(joined.lines);
     // and their ends stand on them, not where another edge is found to cross the net there
     let ends = moved_round::line_ends(body, &rails, &new, budget, stop)?;
     let ends = ends.into_iter().map(|(v, p)| (v, (p, aim))).collect();
@@ -2543,10 +2544,11 @@ fn replaced_on_nets(
             cx.scratch
                 .owe(Owed::FoldPast, Some(scx_brep::Entity::Face(face)));
         }
-        if !rounds.is_empty() {
-            done.body = cx.metered(budget, |cx| {
-                moved_round::recorded(&done.body, &rounds, &rail_edges, aim, cx)
-            })?;
+        // an edge decided at samples owes its proof whether or not a face beside it does
+        let joined = moved_round::pieces(&joined.sampled, &done.changes.edges, budget, stop)?;
+        if !rounds.is_empty() || !joined.is_empty() {
+            let along = (&rail_edges, &joined);
+            done.body = moved_round::recorded(&done.body, &rounds, along, aim, cx, budget)?;
         }
         // the creases met at stations keep their ids, written with their records
         for e in owed {
