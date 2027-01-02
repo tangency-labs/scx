@@ -5868,8 +5868,9 @@ pub(crate) fn blend_unplaced(
 ) -> Result<Blended, InsertError> {
     debug_assert!(crate::ends::is_in_order(&opts.end_at), "{:?}", opts.end_at);
     // a line or circle picked in pieces, past a face's far edge: one edge, before anything counts
-    // the picks (rows PF9244, PF9245). The read of the far edges is on one allowance with the blend;
-    // the proofs that a split's two faces are one surface have their own, as in the other joins
+    // the picks (rows PF9244, PF9245). The read of the far edges and the proofs that a split's two
+    // faces are one surface are on one allowance with the blend, each proof within a cap of its own, as
+    // in the other joins
     let mut left = cx.budget();
     let whole = crate::own_splits::at_far_edges(body, asks, opts, &mut left, cx);
     let read = left.used();
@@ -9442,8 +9443,28 @@ pub(crate) fn blend_past_slot(
         return stood(body, made, picks, before, cx);
     }
     // the splits of one surface where asked edges meet, taken out (row `PF898`); the pin
-    // takes them out in ops (`without_splits_with_ends`) before its session sizes anything
-    let clean = crate::own_splits::out(body, asks, opts, cx);
+    // takes them out in ops (`without_splits_with_ends`) before its session sizes anything.
+    // One budget for the proofs that a split's two faces are one surface and what is blended after them
+    let mut left = cx.budget();
+    let clean = crate::own_splits::out(body, asks, opts, &mut left, cx);
+    let read = left.used();
+    cx.scratch.note_charged(read);
+    let clean = clean?;
+    on_the_rest(left, read, cx, |cx| {
+        blend_past_splits(body, asks, clean, opts, earlier, cx)
+    })
+}
+
+/// The rest of [`blend_past_slot`]: `clean` as [`blend_unsplit`] has it.
+fn blend_past_splits(
+    body: &Brep,
+    asks: &[BlendAsk],
+    clean: Option<crate::own_splits::Clean>,
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let picks = (asks, opts, earlier);
     // a straight edge its corners take whole, refused naming the length that leaves some
     // of it (the fork's a3d6d81, `corner_takes_per_radius`), on the body without those
     // splits, as the pin's session sees it: a split that cuts a corner's edge short is not an

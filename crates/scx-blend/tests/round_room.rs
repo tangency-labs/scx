@@ -297,11 +297,12 @@ fn the_two_sizes_are_tried_on_one_budget() {
             assert_eq!(site.unwrap().from, from, "{what}");
             assert_eq!(on(Some(all)), (refused, all), "{what}");
             // the last two end in the second trial, the others before it. A blend alone goes up to a
-            // thirteenth past a short grant here, by steps that share one inside it (the even wall)
+            // seventh past a short grant here, by steps that share one inside it (the even wall under
+            // Sample, where the look at the judged rails' feet is in what it tells)
             for (grant, past) in [
                 (all / 4, all / 12),
                 (all / 2, all / 12),
-                (all * 3 / 4, all / 12),
+                (all * 3 / 4, all / 7),
                 (all * 19 / 20, all / 100),
                 (all - 1, 1),
             ] {

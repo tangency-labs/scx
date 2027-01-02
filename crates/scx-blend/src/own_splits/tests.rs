@@ -3,10 +3,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, Imprint, Tool, boolean, imprint, split_faces};
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
@@ -14,13 +15,14 @@ use scx_nurbs_surface::Net;
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
-use super::{Clean, farther, out};
+use super::{BUDGET, Clean, Covers, farther, out, splits_at};
 use crate::corner::{BlendOptions, SetBack};
 use crate::plan::BlendAsk;
-use crate::{Chamfer, Size};
+use crate::{Chamfer, InsertError, Size};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-fn with_cx<T>(f: impl FnOnce(&mut scx_brep::op::Cx<'_>) -> T) -> T {
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut PlainCx::new().cx(&Document::default()))
 }
 
@@ -85,7 +87,7 @@ fn radius(r: f64) -> Size {
 }
 
 fn cleaned(b: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Option<Clean> {
-    with_cx(|cx| out(b, asks, opts, cx))
+    with_cx(|cx| out(b, asks, opts, &mut Budget::unlimited(), cx)).unwrap()
 }
 
 fn plain(b: &Brep, edges: &[EdgeId]) -> Option<Clean> {
@@ -364,6 +366,90 @@ fn a_spline_proved_on_the_cylinder_beside_it_goes_onto_it() {
     }
 }
 
+/// A caller's budget spent in the proof, or its stop, ends the reading as that: neither says that the spline is
+/// off the cylinder, so that the split would stay.
+#[test]
+fn a_proof_short_of_budget_or_stopped_is_no_split_that_stays() {
+    let (b, picks, upper) = split_wall();
+    let b = refitted(&b, upper, 0.0, None);
+    let picked = asks(&picks, &radius(1.0), Section::Circle);
+    let doc = Document::default();
+    let read = |limit: u64, stop: &Stop| {
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let mut budget = Budget::new(limit);
+        let got = out(&b, &picked, &BlendOptions::default(), &mut budget, &cx);
+        (got.map(|clean| clean.is_some()), budget.charged())
+    };
+    let (go, stop) = (Stop::new(), Stop::new());
+    let (got, used) = read(u64::MAX, &go);
+    assert!(got == Ok(true) && used > 0, "{got:?} {used}");
+    assert_eq!(read(used, &go), (Ok(true), used));
+    for limit in 0..used {
+        let (got, _) = read(limit, &go);
+        assert!(
+            matches!(got, Err(InsertError::Exhausted(x)) if x.limit == limit),
+            "{limit} of {used}: {got:?}"
+        );
+    }
+    stop.set();
+    assert_eq!(read(u64::MAX, &stop).0, Err(InsertError::Stopped));
+}
+
+/// A proof that needs more than its own cap leaves the split as one that fails does, whatever the caller has, and
+/// what it did up to the cap is paid.
+#[test]
+fn a_proof_past_its_own_cap_leaves_the_split() {
+    let (b, picks, upper) = split_wall();
+    let b = refitted(&b, upper, 0.0, None);
+    let [p, q] = picks.map(|e| b.edge(e).unwrap().ends());
+    let v = p.into_iter().find(|v| q.contains(v)).unwrap();
+    let picks = BTreeSet::from(picks);
+    let read = |cap: u64| {
+        let mut covers = Covers {
+            cap,
+            ..Covers::default()
+        };
+        let mut budget = Budget::unlimited();
+        let got =
+            with_cx(|cx| splits_at(&b, v, &picks, false, &mut covers, &mut budget, cx)).unwrap();
+        (got.is_some(), budget.charged())
+    };
+    let (on, used) = read(BUDGET);
+    assert!(on && used > 1, "{used}");
+    assert_eq!(read(1), (false, 1));
+}
+
+/// A round past a split beside a spline is out of budget on each twentieth of its work, and on the whole of it it is
+/// the round without a limit. No limit one short of the work is held: the blend builds on a little less.
+#[test]
+fn a_round_past_a_spline_split_on_a_part_of_its_work_is_out_of_budget() {
+    let (b, picks, upper) = split_wall();
+    let b = refitted(&b, upper, 0.0, None);
+    let picked = asks(&picks, &radius(1.0), Section::Circle);
+    let doc = Document::default();
+    let within = |limit: u64| {
+        let (settings, stop) = (Settings::new().with_budget(limit), Stop::new());
+        let mut scratch = Scratch::new();
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = crate::blend(&b, &picked, cx);
+        let work = scratch.charged();
+        made.map(|made| {
+            let Done { body, report, .. } = made.done;
+            let faces: Vec<_> = body.faces().map(|f| (f.id(), f.surface())).collect();
+            let edges: Vec<_> = body.edges().map(|e| (e.id(), e.shape())).collect();
+            (format!("{faces:?} {edges:?}"), report.warnings, work)
+        })
+    };
+    let whole = within(u64::MAX).unwrap();
+    let work = whole.2;
+    for limit in (0..20).map(|k| work * k / 20) {
+        let kind = within(limit).err().map(|e| e.kind());
+        assert_eq!(kind, Some(ErrorKind::Exhausted), "{limit} of {work}");
+    }
+    assert_eq!(within(work).unwrap(), whole);
+}
+
 /// Either of the two may be the spline, in either order of asking.
 #[test]
 fn either_piece_may_be_the_spline() {
@@ -528,13 +614,7 @@ fn a_bend_not_read_joins_nothing() {
             .unwrap()
             .body;
     let rims: Vec<_> = (tube.edges())
-        .filter(|e| {
-            e.fins()
-                .map(|x| x.face)
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                == 2
-        })
+        .filter(|e| e.fins().map(|x| x.face).collect::<BTreeSet<_>>().len() == 2)
         .map(scx_brep::Edge::id)
         .collect();
     let both = [rims[0], rims[1]];
@@ -547,13 +627,10 @@ fn a_bend_not_read_joins_nothing() {
         ask([rims[0], EdgeId::from_raw(9999)], 1_000_000, &go),
         Ok(true)
     );
-    assert!(matches!(
-        ask(both, 0, &go),
-        Err(crate::InsertError::Exhausted(_))
-    ));
+    assert!(matches!(ask(both, 0, &go), Err(InsertError::Exhausted(_))));
     let set = Stop::new();
     set.set();
-    assert_eq!(ask(both, 1_000_000, &set), Err(crate::InsertError::Stopped));
+    assert_eq!(ask(both, 1_000_000, &set), Err(InsertError::Stopped));
 }
 
 /// Row `PF13149`: a round's pick in many pieces, across a narrow flat from another, is one edge with them, read
@@ -599,7 +676,7 @@ fn a_pick_in_many_pieces_is_read_at_the_price_of_its_pieces() {
                 .done
                 .body;
         }
-        let pieces: std::collections::BTreeSet<_> = (0..n)
+        let pieces: BTreeSet<_> = (0..n)
             .map(|i| {
                 near(
                     &body,
@@ -619,31 +696,24 @@ fn a_pick_in_many_pieces_is_read_at_the_price_of_its_pieces() {
         }];
         let run = super::Run {
             pieces: pieces.iter().map(|&e| (e, 0)).collect(),
-            at: std::collections::BTreeSet::new(),
+            at: BTreeSet::new(),
             ends: None,
         };
         let read = |limit: u64, stop: &Stop| {
             let mut budget = Budget::new(limit);
-            let settings = scx_brep::op::Settings::new();
-            let mut scratch = scx_brep::op::Scratch::new();
-            let cx =
-                scx_brep::op::Cx::new(&doc, &settings, &mut scratch, stop, &scx_brep::op::NoTrace);
+            let settings = Settings::new();
+            let mut scratch = Scratch::new();
+            let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
             let got = super::across_from_one(&body, &asks, &run, &mut budget, &cx);
             (got.map_err(|e| e.kind()), budget.used())
         };
         let (got, used) = read(u64::MAX, &Stop::new());
         assert_eq!(got, Ok(true));
         assert_eq!(read(used, &Stop::new()).0, Ok(true));
-        assert_eq!(
-            read(used - 1, &Stop::new()).0,
-            Err(scx_num::error::ErrorKind::Exhausted)
-        );
+        assert_eq!(read(used - 1, &Stop::new()).0, Err(ErrorKind::Exhausted));
         let stop = Stop::new();
         stop.set();
-        assert_eq!(
-            read(u64::MAX, &stop).0,
-            Err(scx_num::error::ErrorKind::Cancelled)
-        );
+        assert_eq!(read(u64::MAX, &stop).0, Err(ErrorKind::Cancelled));
         used
     });
     assert!(used[1] > used[0] && used[1] <= 4 * used[0], "{used:?}");

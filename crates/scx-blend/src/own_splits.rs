@@ -91,10 +91,12 @@ use scx_surface::{Surface, SurfaceError};
 
 use crate::corner::{BlendOptions, EdgeExtension, EdgeTurn, SetBack};
 use crate::flat::Halt;
+use crate::made_merge::share;
 use crate::plan::BlendAsk;
 use crate::{Chamfer, InsertError, Size};
 
-/// The pieces and points one spline face's proof and its pcurves may take.
+/// The pieces and points one spline face's proof and its pcurves may take of the caller's budget
+/// ([`share`]): past it the face is not proved to be on the surface beside it, and the split stays.
 pub(crate) const BUDGET: u64 = 1 << 20;
 
 /// The body without the splits where its asks meet, its changes, and the asks on it.
@@ -169,25 +171,33 @@ impl Clean {
 const ROUND_OFF: f64 = 64.0 * f64::EPSILON;
 
 /// [`Clean`] for `asks` on `body`; `None` where no split comes out (module docs).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
 pub(crate) fn out(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Option<Clean> {
+) -> Result<Option<Clean>, InsertError> {
     let constant = |a: &BlendAsk| matches!(a.size, Size::Radius(_) | Size::ChordWidth(_));
     let chamfer = |a: &BlendAsk| matches!(a.size, Size::Chamfer(Chamfer::Equal(_)));
     if !opts.setbacks.is_empty() {
-        return None;
+        return Ok(None);
     }
     let rounds = asks.iter().all(constant);
     if !rounds && !asks.iter().all(chamfer) {
-        return None;
+        return Ok(None);
     }
     let picks: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let mut ends: BTreeMap<VertexId, usize> = BTreeMap::new();
     for &e in &picks {
-        for v in body.edge(e)?.ends() {
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
+        for v in edge.ends() {
             *ends.entry(v).or_default() += 1;
         }
     }
@@ -195,13 +205,14 @@ pub(crate) fn out(
     // equal chamfers only on a ruling split in two (module docs), decided before any merge
     let cones = !rounds;
     if cones && !ends.keys().all(|&v| ruling_split(body, v, &picks)) {
-        return None;
+        return Ok(None);
     }
     // the edges not asked at each, `None` where one of them is an edge of the solid
     let mut splits: BTreeMap<VertexId, Option<Vec<EdgeId>>> = BTreeMap::new();
     let mut covers = Covers::default();
     for &v in ends.keys() {
-        splits.insert(v, splits_at(body, v, &picks, cones, &mut covers, cx));
+        let found = splits_at(body, v, &picks, cones, &mut covers, budget, cx)?;
+        splits.insert(v, found);
     }
     let mut at: BTreeSet<VertexId> = splits
         .iter()
@@ -211,9 +222,11 @@ pub(crate) fn out(
     for _ in 0..2 {
         let free = free_at(body, &splits, &at);
         if free.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let draft = without(body, &free, &covers, cx)?;
+        let Some(draft) = without(body, &free, &covers, budget, cx)? else {
+            return Ok(None);
+        };
         let held: Vec<VertexId> = at
             .iter()
             .copied()
@@ -224,13 +237,13 @@ pub(crate) fn out(
             })
             .collect();
         if held.is_empty() {
-            return joined(draft, asks, opts, (&at, true), cx).filter(|c| c.one_size);
+            return Ok(joined(draft, asks, opts, (&at, true), cx).filter(|c| c.one_size));
         }
         for v in held {
             at.remove(&v);
         }
     }
-    None
+    Ok(None)
 }
 
 /// [`Clean`] for `asks` on `body` where a run of picks split into pieces comes to a face's
@@ -317,17 +330,18 @@ pub(crate) fn at_far_edges(
     }
     let picks: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let mut covers = Covers::default();
-    let splits: BTreeMap<VertexId, Option<Vec<EdgeId>>> = at
-        .iter()
-        .map(|&v| (v, splits_at(body, v, &picks, false, &mut covers, cx)))
-        .collect();
+    let mut splits: BTreeMap<VertexId, Option<Vec<EdgeId>>> = BTreeMap::new();
+    for &v in &at {
+        let found = splits_at(body, v, &picks, false, &mut covers, budget, cx)?;
+        splits.insert(v, found);
+    }
     let at: BTreeSet<VertexId> = splits
         .iter()
         .filter(|(_, s)| s.is_some())
         .map(|(v, _)| *v)
         .collect();
     let free = free_at(body, &splits, &at);
-    Ok(without(body, &free, &covers, cx)
+    Ok(without(body, &free, &covers, budget, cx)?
         .and_then(|draft| joined(draft, asks, opts, (&at, false), cx))
         .filter(|c| c.body.edges().len() < body.edges().len())
         .map(|mut c| {
@@ -461,10 +475,20 @@ impl Run {
 
 /// `body` in edit with the splits `free` gone, the faces beside them put on the surfaces that
 /// cover them; `None` where a face does not go on one or a merge fails.
-fn without(body: &Brep, free: &BTreeSet<EdgeId>, covers: &Covers, cx: &Cx<'_>) -> Option<Draft> {
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn without(
+    body: &Brep,
+    free: &BTreeSet<EdgeId>,
+    covers: &Covers,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Draft>, InsertError> {
     let mut draft = body.edit();
     if free.is_empty() {
-        return Some(draft);
+        return Ok(Some(draft));
     }
     let kept: BTreeSet<EdgeId> = body
         .edges()
@@ -476,11 +500,30 @@ fn without(body: &Brep, free: &BTreeSet<EdgeId>, covers: &Covers, cx: &Cx<'_>) -
         .filter_map(|e| body.edge(*e))
         .flat_map(|e| e.fins().map(|f| f.face))
         .collect();
-    for (face, cover) in covers.0.iter().filter(|(f, _)| beside.contains(f)) {
-        put(&mut draft, *face, cover, &mut Budget::new(BUDGET), cx)?;
+    for (face, cover) in covers.on.iter().filter(|(f, _)| beside.contains(f)) {
+        if !goes_on(&mut draft, *face, cover, covers.cap, budget, cx)? {
+            return Ok(None);
+        }
     }
-    draft.merge_faces(&kept, cx.doc).ok()?;
-    Some(draft)
+    Ok(draft.merge_faces(&kept, cx.doc).is_ok().then_some(draft))
+}
+
+/// Whether `face` of `draft` goes on `cover` ([`put`]) within `cap` units of `budget`.
+///
+/// # Errors
+///
+/// Those of [`share`].
+fn goes_on(
+    draft: &mut Draft,
+    face: FaceId,
+    cover: &(Surface, Length),
+    cap: u64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    share(budget, cap, cx.stop, |own| {
+        put(draft, face, cover, own, cx).is_some()
+    })
 }
 
 /// Whether the asked edges at `v` are two collinear pieces of one line, to the records'
@@ -537,27 +580,35 @@ fn ruling_split(body: &Brep, v: VertexId, picks: &BTreeSet<EdgeId>) -> bool {
 /// The edges at `v` that are not asked and lie between two faces on one surface (between two
 /// cones only, where `cones`); `None` where another edge not asked ends there that is not a
 /// closed face's own seam.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
 fn splits_at(
     body: &Brep,
     v: VertexId,
     picks: &BTreeSet<EdgeId>,
     cones: bool,
     covers: &mut Covers,
+    budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Option<Vec<EdgeId>> {
+) -> Result<Option<Vec<EdgeId>>, InsertError> {
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(None);
+    };
     let mut out = Vec::new();
-    for e in body.vertex(v)?.edges() {
+    for e in vertex.edges() {
         if picks.contains(&e.id()) || own_seam(e.fins()) {
             continue;
         }
         let mut faces = e.fins().map(|f| body.face(f.face));
         let (Some(Some(a)), Some(Some(b)), None) = (faces.next(), faces.next(), faces.next())
         else {
-            return None;
+            return Ok(None);
         };
         let cone = |f: &Face<'_>| matches!(f.surface(), Surface::Cone(_));
         if cones && !(cone(&a) && cone(&b)) {
-            return None;
+            return Ok(None);
         }
         // an edge along the seam of either face's closed surface is no split the pin takes
         // out (its `is_topological`, cheap test 4: an iso-line of a closed direction on the
@@ -570,14 +621,14 @@ fn splits_at(
             .any(|f| crate::split_back::on_seam_of(body, e, f))
             && runs_on(body, e, v, [a.id(), b.id()])
         {
-            return None;
+            return Ok(None);
         }
-        if !covers.one(body, a, b, cx) {
-            return None;
+        if !covers.one(body, a, b, budget, cx)? {
+            return Ok(None);
         }
         out.push(e.id());
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 /// Whether split `e` (between faces `pieces`), at its end away from `v`, meets two or more
@@ -598,22 +649,46 @@ fn runs_on(body: &Brep, e: scx_brep::Edge<'_>, v: VertexId, pieces: [FaceId; 2])
 
 /// The spline faces proved to lie on the analytic surface of the face beside them, each with
 /// that surface and the proved bound of its distance from it (the module docs).
-#[derive(Default)]
-struct Covers(BTreeMap<FaceId, (Surface, Length)>);
+struct Covers {
+    /// Each such face's surface and bound.
+    on: BTreeMap<FaceId, (Surface, Length)>,
+    /// What each proof and each move may take of the caller's budget ([`BUDGET`]).
+    cap: u64,
+}
+
+impl Default for Covers {
+    fn default() -> Self {
+        Self {
+            on: BTreeMap::new(),
+            cap: BUDGET,
+        }
+    }
+}
 
 impl Covers {
     /// Whether the faces at a split are on one surface, each as it is or as covered; a cover
-    /// found for that is kept.
-    fn one(&mut self, body: &Brep, a: Face<'_>, b: Face<'_>, cx: &Cx<'_>) -> bool {
+    /// found for that is kept. A proof that needs more than the cap is none, and its work is paid.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn one(
+        &mut self,
+        body: &Brep,
+        a: Face<'_>,
+        b: Face<'_>,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
         let now = |f: Face<'_>| {
-            self.0
+            self.on
                 .get(&f.id())
                 .map_or_else(|| f.surface(), |(s, _)| s)
                 .clone()
         };
         let (sa, sb) = (now(a), now(b));
         if sa == sb {
-            return true;
+            return Ok(true);
         }
         // two analytic records of one point set written on other frames (a revolve's collinear
         // profile pieces: two cones of one apex and half-angle, row PF1290): `b` is put on
@@ -621,44 +696,32 @@ impl Covers {
         // of the records' own numbers, not within the zone: two planes a near-straight kink
         // apart are two faces, and the kink stays an edge
         if let Some(round_off) = one_point_set(a, b, &sa, &sb)
-            && side_alike(b, &sb, &sa, &mut Budget::new(BUDGET), cx)
+            && share(budget, self.cap, cx.stop, |own| {
+                side_alike(b, &sb, &sa, own, cx)
+            })?
         {
             let cover = (sa.clone(), round_off.zone());
-            if put(
-                &mut body.edit(),
-                b.id(),
-                &cover,
-                &mut Budget::new(BUDGET),
-                cx,
-            )
-            .is_some()
-            {
-                self.0.insert(b.id(), cover);
-                return true;
+            if goes_on(&mut body.edit(), b.id(), &cover, self.cap, budget, cx)? {
+                self.on.insert(b.id(), cover);
+                return Ok(true);
             }
         }
         for (f, own, to) in [(a, &sa, &sb), (b, &sb, &sa)] {
             if !matches!(own, Surface::Nurbs(_)) {
                 continue;
             }
-            let Some(bound) = lies_on(f, to, cx) else {
+            // what ends the reading is told apart by `share`: its own cap is no proof
+            let proved = share(budget, self.cap, cx.stop, |own| lies_on_by(f, to, own, cx))?;
+            let Ok(Some(bound)) = proved else {
                 continue;
             };
             let cover = (to.clone(), bound);
-            if put(
-                &mut body.edit(),
-                f.id(),
-                &cover,
-                &mut Budget::new(BUDGET),
-                cx,
-            )
-            .is_some()
-            {
-                self.0.insert(f.id(), cover);
-                return true;
+            if goes_on(&mut body.edit(), f.id(), &cover, self.cap, budget, cx)? {
+                self.on.insert(f.id(), cover);
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 }
 
@@ -722,6 +785,8 @@ pub(crate) fn side_alike(
 /// `uv` box; a procedural one (a blend's net, row `PF5146`) by its net there, the gap of
 /// its points from the net's ([`scx_surface::Procedural::net_pad`], 0 for a blend's placed
 /// net) added to the bound. Any other kind, and a net that states an estimate: `None`.
+///
+/// On an allowance of its own, for a read that has no caller's budget ([`crate::kept()`]).
 pub(crate) fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> {
     lies_on_by(f, to, &mut Budget::new(BUDGET), cx).ok()?
 }
@@ -1053,16 +1118,44 @@ pub(crate) fn beside(
     beside: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Clean>, InsertError> {
-    let Some(found) = splits_beside(body, asks, beside, cx) else {
+    let mut budget = cx.budget();
+    let read = read_beside(body, asks, beside, &mut budget, cx);
+    // charged also where a reading ran out
+    let spent = budget.used();
+    drop(budget);
+    cx.scratch.note_charged(spent);
+    let Some((found, at)) = read? else {
+        return Ok(None);
+    };
+    Ok(taken_out(
+        body,
+        asks,
+        opts,
+        (found.draft, &found.splits, &at),
+        cx,
+    ))
+}
+
+/// What [`beside`] reads: the splits, and which of the vertices along them go.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn read_beside(
+    body: &Brep,
+    asks: &[BlendAsk],
+    beside: &[FaceId],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(Beside, BTreeSet<VertexId>)>, InsertError> {
+    let Some(found) = splits_beside(body, asks, beside, budget, cx)? else {
         return Ok(None);
     };
     let picked = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
     let size = cx.doc.resolution().approx().mm();
-    let mut budget = cx.budget();
     // a vertex whose edges, the splits gone, are two; not one between two asks, nor where the crease
     // turns over (row PF9744)
     let mut at = BTreeSet::new();
-    let mut read = Ok(());
     for &v in &found.at {
         let left: Vec<EdgeId> = body
             .vertex(v)
@@ -1074,29 +1167,11 @@ pub(crate) fn beside(
         if picked(a) != picked(b) {
             continue;
         }
-        match turns_over(body, [a, b], size, &mut budget, cx.stop) {
-            Ok(true) => {}
-            Ok(false) => {
-                at.insert(v);
-            }
-            Err(e) => {
-                read = Err(e);
-                break;
-            }
+        if !turns_over(body, [a, b], size, budget, cx.stop)? {
+            at.insert(v);
         }
     }
-    // charged also where a reading ran out
-    let spent = budget.used();
-    drop(budget);
-    cx.scratch.note_charged(spent);
-    read?;
-    Ok(taken_out(
-        body,
-        asks,
-        opts,
-        (found.draft, &found.splits, &at),
-        cx,
-    ))
+    Ok(Some((found, at)))
 }
 
 /// What [`beside`] finds: the splits, every vertex on the faces' edges, and the faces of one
@@ -1108,7 +1183,17 @@ struct Beside {
 }
 
 /// The splits of [`beside`] and the vertices along them, nothing yet taken out.
-fn splits_beside(body: &Brep, asks: &[BlendAsk], beside: &[FaceId], cx: &Cx<'_>) -> Option<Beside> {
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn splits_beside(
+    body: &Brep,
+    asks: &[BlendAsk],
+    beside: &[FaceId],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Beside>, InsertError> {
     let picked = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
     let mut splits: BTreeSet<EdgeId> = BTreeSet::new();
     let mut at: BTreeSet<VertexId> = BTreeSet::new();
@@ -1118,7 +1203,9 @@ fn splits_beside(body: &Brep, asks: &[BlendAsk], beside: &[FaceId], cx: &Cx<'_>)
     let mut next: Vec<FaceId> = beside.to_vec();
     while let Some(f) = next.pop() {
         for id in crate::on_edge::face_edges(body, f) {
-            let edge = body.edge(id)?;
+            let Some(edge) = body.edge(id) else {
+                return Ok(None);
+            };
             at.extend(edge.ends());
             let fins: Vec<FaceId> = edge.fins().map(|x| x.face).collect();
             let g = match fins.as_slice() {
@@ -1131,16 +1218,22 @@ fn splits_beside(body: &Brep, asks: &[BlendAsk], beside: &[FaceId], cx: &Cx<'_>)
                 }
                 _ => continue,
             };
-            let (a, b) = (body.face(f)?, body.face(g)?);
+            let (Some(a), Some(b)) = (body.face(f), body.face(g)) else {
+                return Ok(None);
+            };
             if picked(id).is_some()
                 || splits.contains(&id)
                 || one_point_set(a, b, a.surface(), b.surface()).is_none()
-                || !side_alike(b, b.surface(), a.surface(), &mut Budget::new(BUDGET), cx)
+                || !share(budget, BUDGET, cx.stop, |own| {
+                    side_alike(b, b.surface(), a.surface(), own, cx)
+                })?
             {
                 continue;
             }
             splits.insert(id);
-            let from = *seen.get(&f)?;
+            let Some(&from) = seen.get(&f) else {
+                return Ok(None);
+            };
             let to = *seen.get(&g).unwrap_or(&g);
             if from == to {
                 continue;
@@ -1152,23 +1245,26 @@ fn splits_beside(body: &Brep, asks: &[BlendAsk], beside: &[FaceId], cx: &Cx<'_>)
                 .map(|(x, _)| *x)
                 .chain([g])
                 .collect();
-            let onto = draft.face(from)?.surface().clone();
+            let Some(onto) = draft.face(from).map(|f| f.surface().clone()) else {
+                return Ok(None);
+            };
             for x in moved.into_iter().collect::<BTreeSet<_>>() {
-                let by = one_point_set(
-                    body.face(from)?,
-                    body.face(x)?,
-                    &onto,
-                    body.face(x)?.surface(),
-                )?;
+                let by = (body.face(from).zip(body.face(x)))
+                    .and_then(|(a, b)| one_point_set(a, b, &onto, b.surface()));
+                let Some(by) = by else {
+                    return Ok(None);
+                };
                 let there = (onto.clone(), by.zone());
-                put(&mut draft, x, &there, &mut Budget::new(BUDGET), cx)?;
+                if !goes_on(&mut draft, x, &there, BUDGET, budget, cx)? {
+                    return Ok(None);
+                }
                 if seen.insert(x, from).is_none() {
                     next.push(x);
                 }
             }
         }
     }
-    Some(Beside { splits, at, draft })
+    Ok(Some(Beside { splits, at, draft }))
 }
 
 /// `draft` of `body` with `splits` and the vertices `at` taken out; `None` where nothing comes out.
