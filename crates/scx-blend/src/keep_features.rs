@@ -9103,7 +9103,10 @@ fn kept_in_steps(
         })?;
         at = less;
     }
-    // the cuts under a fill: the round less its fill in each cut's prism, `R0 \ (C \ B)`
+    // the cuts under a fill: the round less its fill in each cut's prism, `R0 \ (C \ B)`. Where a prism first comes
+    // out of the fill is read on the round as it is before any of them is opened: a cut opened before would part
+    // the run of one that crosses it, and what lies past the crossing would stay (scx issue 4036)
+    let mut closed: Option<Brep> = None;
     for (i, f) in kept.features.iter().enumerate() {
         let Some(Through {
             frame,
@@ -9231,8 +9234,14 @@ fn kept_in_steps(
         // have no order about their edge. The whole blend, before and after, under Sample (Prove): a hole
         // under a leaning wall r 6 206M to 334M (357M to 551M), r 9 352M to 1246M (797M to 2400M); a bore
         // at 30 degrees out through the wall r 3.5 367M to 748M (548M to 1159M)
-        let taken = op(since, &tool.body, &at, BooleanOp::Intersect, cx)
-            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        let taken = op(
+            since,
+            &tool.body,
+            closed.as_ref().unwrap_or(&at),
+            BooleanOp::Intersect,
+            cx,
+        )
+        .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         let mut near = None;
         // the solids of it on a mouth, where there is more than one and the mouths are told
         let mut at_mouth = None;
@@ -9359,7 +9368,8 @@ fn kept_in_steps(
                 &mut Walk::new(budget, cx.stop),
             )
         })?;
-        at = step.body;
+        let before = std::mem::replace(&mut at, step.body);
+        closed.get_or_insert(before);
     }
     // and where one cut opens another, after them: that mouth may cross the line the round ends on
     // and would meet the fill there in a tangent curve (as in row PF7372), were the fill over it not gone
