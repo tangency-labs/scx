@@ -116,7 +116,8 @@ pub enum Side {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PastSide {
     /// A tenth of the tolerance, square to the side: how near the end is known. A geodesic along a
-    /// side ends a rounding to either side of it.
+    /// side ends a rounding to either side of it. An end just outside the surface can be refused
+    /// although it lies within that, where the way back to the side can't be bounded tightly enough.
     Settled,
     /// As far as the steps read the surface, `1e-4` of the parameter whatever its length: for a
     /// caller that holds what it makes of the offset to the surface itself.
