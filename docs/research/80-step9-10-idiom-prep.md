@@ -18977,7 +18977,7 @@ The pin moves from SolidCraft f449fcde2c to 9cfd7e8b9f, whose `solidcore/` is th
 
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 393 pin bodies changed, 39 of their rows go from ported to partial, 707 rows are added, unmapped, 19 functions are gone.
 
-**Form twins.** The census c41j on the join this move stands on, at 9e9bbeb137 and still with the recordings of f449fcde2c, against c40: 3446 calls in both, none lower, 15 better (rounds whose spline twin was invalid and is held now). The 25 that differ and the 295 that are refused read as before. Nine more merges went into the join after it, and the census on those has not run.
+**Form twins.** The census c41j on the join this move stands on, at 9e9bbeb137 and still with the recordings of f449fcde2c, against c40: 3446 calls in both, none lower, 15 better (rounds whose spline twin was invalid and is held now). The 25 that differ and the 295 that are refused read as before. The join had #4726 in it then, which was taken out later, and nine more merges came after it: the census on the final kernel is still to run.
 
 **Rows that waited.** PF5774 (two holes of radius 3, 10 apart, grown by 3 until they are one): scx builds it, 7862.467522 by hand and in both kernels, and its test runs again. PF6034 (a capsule with a flat side, hollowed): one shape in three sizes, the same volume in both kernels; its other cases were not run. PF6313 was not run. The lab's point `sphere_box` `face_near_corner` is marked as ahead of the pin, and the pin builds that round now, with scx's volume.
 
