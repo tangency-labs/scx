@@ -26,18 +26,19 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use scx_algo::box_tree::BoxTree;
 use scx_base::error::ErrorKind;
-use scx_base::hash::FixedState;
+use scx_base::hash::{FixedState, mix};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::line::distance_to_segment_2d;
+use scx_num::interval::Ivl;
+use scx_num::key::key_bits;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
@@ -367,10 +368,8 @@ fn arrange_boolean(
 
 /// Whether `b` goes before `a` in an operation that treats them alike: the larger one goes
 /// first, as the union of two discs on one centre is the larger, or in a common part the
-/// smaller. Where their areas are the same number, the one with the lesser corners and middles of
-/// its segments does, both sets sorted; where those are the same too, the caller's order stays.
-///
-/// A unit for each segment and a look at the stop, before any is read.
+/// smaller. Where their areas are the same number, the marks of their segments decide
+/// ([`paid_measure`]); where those are the same too the caller's order stays.
 fn goes_second(
     a: &[&Region],
     b: &[&Region],
@@ -378,47 +377,101 @@ fn goes_second(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, RegionBooleanError> {
-    let segments = |rs: &[&Region]| -> usize {
-        rs.iter()
-            .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
-            .map(|l| l.segments().len())
-            .sum()
-    };
-    paid(segments(a) + segments(b), budget, stop)?;
-    let area = |rs: &[&Region]| rs.iter().map(|r| r.area()).sum::<f64>();
+    let (area_a, mark_a) = paid_measure(a, budget, stop)?;
+    let (area_b, mark_b) = paid_measure(b, budget, stop)?;
     let by_area = match op {
-        RegionOp::Intersect => area(a).total_cmp(&area(b)),
-        _ => area(b).total_cmp(&area(a)),
+        RegionOp::Intersect => area_a.total_cmp(&area_b),
+        _ => area_b.total_cmp(&area_a),
     };
-    if by_area.is_ne() {
-        return Ok(by_area.is_gt());
-    }
-    let corners = |rs: &[&Region]| {
-        let mut of: Vec<Point2> = rs
-            .iter()
-            .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
-            .flat_map(|l| {
-                l.segments()
-                    .iter()
-                    .flat_map(|s| [s.start(), s.point_at(0.5)])
-            })
-            .collect();
-        of.sort_by(by_place);
-        of
-    };
-    let (ca, cb) = (corners(a), corners(b));
-    let first = ca.iter().zip(&cb).map(|(p, q)| by_place(p, q));
-    Ok(first
-        .fold(core::cmp::Ordering::Equal, core::cmp::Ordering::then)
-        .then(ca.len().cmp(&cb.len()))
-        .is_gt())
+    Ok(by_area.then(mark_a.cmp(&mark_b)).is_gt())
 }
 
-/// The order of two points by `x`, then `y`, the two zeros alike.
-fn by_place(p: &Point2, q: &Point2) -> core::cmp::Ordering {
-    (p.x + 0.0)
-        .total_cmp(&(q.x + 0.0))
-        .then((p.y + 0.0).total_cmp(&(q.y + 0.0)))
+/// The area of `rs`, and a mark of their segments: the sum of a hash of the numbers that define
+/// each ([`segment_key`]), so it is the same in any order of the regions, loops and segments and
+/// takes no sorting. Regions of the same segments have the same mark; those of others have
+/// another but for a collision of 64 bits. Which mark is the lesser means nothing.
+///
+/// A unit for each segment and a look at the stop, loop by loop, before the loop's segments are
+/// read.
+fn paid_measure(
+    rs: &[&Region],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(f64, u64), RegionBooleanError> {
+    let (mut area, mut mark) = (0.0, 0_u64);
+    for r in rs {
+        for l in core::iter::once(r.outer()).chain(r.holes()) {
+            paid(l.segments().len(), budget, stop)?;
+            area += l.signed_area();
+            for seg in l.segments() {
+                mark = mark.wrapping_add(mix(&segment_key(seg)));
+            }
+        }
+    }
+    Ok((area, mark))
+}
+
+/// A segment's kind and the numbers it is given by, as bits: equal for equal segments alone.
+type SegmentKey = [u64; 1 + 2 * scx_profile::MAX_BEZIER_CTRL];
+
+/// The key of one segment.
+fn segment_key(seg: &Segment) -> SegmentKey {
+    let mut key = [0; 1 + 2 * scx_profile::MAX_BEZIER_CTRL];
+    let mut put = |kind: u64, of: &[f64]| {
+        for (k, v) in key
+            .iter_mut()
+            .zip(core::iter::once(kind).chain(of.iter().map(|&x| key_bits(x))))
+        {
+            *k = v;
+        }
+    };
+    match *seg {
+        Segment::Line { start: p, end: q } => put(0, &[p.x, p.y, q.x, q.y]),
+        Segment::Arc {
+            centre: c,
+            start: p,
+            end: q,
+            sense,
+        } => put(1, &[c.x, c.y, p.x, p.y, q.x, q.y, sense.sign()]),
+        Segment::Circle {
+            centre: c,
+            radius,
+            seam,
+            sense,
+        } => put(2, &[c.x, c.y, radius, seam.x, seam.y, sense.sign()]),
+        Segment::Ellipse {
+            centre: c,
+            major: m,
+            ratio,
+            start: p,
+            end: q,
+            sense,
+        } => put(
+            3,
+            &[c.x, c.y, m.x, m.y, ratio, p.x, p.y, q.x, q.y, sense.sign()],
+        ),
+        Segment::Cubic {
+            start: p,
+            c1,
+            c2,
+            end: q,
+        } => put(4, &[p.x, p.y, c1.x, c1.y, c2.x, c2.y, q.x, q.y]),
+        Segment::Conic {
+            start: p,
+            apex: c,
+            end: q,
+            weight,
+        } => put(5, &[p.x, p.y, c.x, c.y, q.x, q.y, weight]),
+        Segment::Bezier(b) => {
+            let mut of = [0.0; 2 * scx_profile::MAX_BEZIER_CTRL];
+            let numbers = b.controls().iter().flat_map(|p| [p.x, p.y]);
+            for (x, v) in of.iter_mut().zip(numbers) {
+                *x = v;
+            }
+            put(6 + b.controls().len() as u64, &of);
+        }
+    }
+    key
 }
 
 fn arrange_in_order(
@@ -1278,9 +1331,9 @@ fn spaced(seg: &Segment, cuts: Vec<Cut>, zone: f64) -> Vec<Cut> {
 enum Drawn {
     /// The chords of a curve, between consecutive cuts, and how far at most dropped cuts
     /// ([`Drawn::drop_inner`]) have moved them from the chords first cut.
-    Chords(Vec<Cut>, f64),
+    Chords(VecDeque<Cut>, f64),
     /// A line through the other operand's points.
-    Pieces(Vec<Cut>),
+    Pieces(VecDeque<Cut>),
     /// The segment itself.
     Whole(Segment),
 }
@@ -1306,11 +1359,13 @@ impl Drawn {
     }
 
     /// Drops the vertex [`Drawn::inner`] gives, if the chords stay within `zone` of the ones
-    /// first cut; whether it did.
+    /// first cut; whether it did. First cut is as they are when [`clear_corners`] begins, after
+    /// the cuts were spaced and the ends moved.
     ///
     /// The two chords at the vertex become one, which is as far from them as the vertex is from
     /// it, and no further: the sum of those distances bounds the whole move of the curve's
-    /// chords, whichever end they were dropped at.
+    /// chords, whichever end they were dropped at. Each distance and the sum are bounds from
+    /// above ([`offset_bound`]), and a sum not proved within `zone` keeps the vertex.
     fn drop_inner(&mut self, back: bool, zone: f64) -> bool {
         let Self::Chords(cuts, moved) = self else {
             return false;
@@ -1319,18 +1374,43 @@ impl Drawn {
         let (Some(from), Some(p), Some(to)) = ends else {
             return false;
         };
-        let after = *moved + distance_to_segment_2d(p, from, to);
-        if after > zone {
+        let after = Ivl::from(*moved).add_ulp(Ivl::from(offset_bound(p, from, to)));
+        let within = after.hi <= zone;
+        if !within {
             return false;
         }
-        *moved = after;
-        cuts.remove(if back { cuts.len() - 2 } else { 1 });
+        *moved = after.hi;
+        // the end of the curve takes the vertex's place, and nothing else moves
+        let n = cuts.len();
+        if back {
+            cuts.swap(n - 2, n - 1);
+            cuts.pop_back();
+        } else {
+            cuts.swap(0, 1);
+            cuts.pop_front();
+        }
         true
     }
 }
 
+/// A bound from above on the distance from `p` to the segment from `a` to `b`: the distance to
+/// one point of it, near the closest, in numbers taken from `a`, so that it is as good far from
+/// the origin as near it. Infinite where nothing is proved.
+fn offset_bound(p: Point2, a: Point2, b: Point2) -> f64 {
+    let (along, to) = (b - a, p - a);
+    let t = to.dot(along) / along.dot(along);
+    // any point of the segment will do, so its place needs no proof
+    let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+    let off = |p: f64, a: f64, b: f64| {
+        let step = Ivl::from(t).mul_ulp(Ivl::difference(b, a));
+        Ivl::difference(p, a).sub_ulp(step).square_ulp()
+    };
+    let d = off(p.x, a.x, b.x).add_ulp(off(p.y, a.y, b.y)).sqrt_ulp();
+    if d.hi.is_nan() { f64::INFINITY } else { d.hi }
+}
+
 /// The `k`th of `cuts` from the front, or from the back.
-fn nth(cuts: &[Cut], k: usize, back: bool) -> Option<Point2> {
+fn nth(cuts: &VecDeque<Cut>, k: usize, back: bool) -> Option<Point2> {
     let k = if back {
         cuts.len().checked_sub(k + 1)?
     } else {
@@ -1434,13 +1514,13 @@ fn chorded_region(
             };
             drawn.push(match *seg {
                 Segment::Line { start, end } => match lines.get(&line_key(start, end)) {
-                    Some(cuts) => Drawn::Pieces(ends_moved(cuts.clone())),
+                    Some(cuts) => Drawn::Pieces(ends_moved(cuts.clone()).into()),
                     None => Drawn::Whole(Segment::line(mv(start), mv(end))),
                 },
                 _ if chorded(seg) => {
                     let beside = rec.beside.get(source);
                     let cuts = chord_cuts(seg, chords(seg), other, beside, res);
-                    Drawn::Chords(ends_moved(cuts), 0.0)
+                    Drawn::Chords(ends_moved(cuts).into(), 0.0)
                 }
                 _ => Drawn::Whole(*seg),
             });
@@ -2254,7 +2334,6 @@ fn touch(
     zone: f64,
     at_limit: AtLimit,
 ) -> Result<Option<Point2>, RegionBooleanError> {
-    use scx_num::interval::Ivl;
     let iv = Ivl::from;
     let abs = |x: Ivl| Ivl::new(x.mig(), x.mag());
     // Some(true) within the zone, Some(false) beyond it, None not certified. `rounded` is what
@@ -4243,10 +4322,10 @@ mod tests {
             Drawn::Chords(cuts, _) => cuts.len(),
             _ => 0,
         };
-        // 0.5 off the chord that replaces it, which is the zone itself
+        // 0.5 off the chord that replaces it
         let mut d = of(&[0.0, 0.5, 0.0]);
-        assert!(d.drop_inner(false, 0.5));
-        assert!(!d.drop_inner(false, 0.5), "its two ends stay");
+        assert!(d.drop_inner(false, 0.501));
+        assert!(!d.drop_inner(false, 0.501), "its two ends stay");
         assert_eq!(left(&d), 2);
         let mut d = of(&[0.0, 0.5, 0.0]);
         assert!(!d.drop_inner(true, 0.499));
@@ -4257,6 +4336,46 @@ mod tests {
             assert!(d.drop_inner(back, 0.5));
             assert!(!d.drop_inner(!back, 0.5));
             assert_eq!(left(&d), 4);
+        }
+        // the ends and the cuts between keep their places and their order
+        let mut d = of(&[0.0, 0.1, 0.2, 0.3, 0.4]);
+        assert!(d.drop_inner(false, 1.0) && d.drop_inner(true, 1.0));
+        let Drawn::Chords(cuts, _) = d else {
+            unreachable!()
+        };
+        assert_eq!(
+            cuts.iter().map(|c| c.0).collect::<Vec<_>>(),
+            [0.0, 0.5, 1.0]
+        );
+    }
+
+    /// A vertex `1.0000076e-5` from the chord that would replace it stays at a zone of `1e-5`,
+    /// at the origin and five million away, where a foot in world coordinates rounds towards it.
+    #[test]
+    fn a_vertex_just_past_the_zone_stays_far_from_the_origin() {
+        let h = 1.0 / f64::from(1 << 30);
+        for away in [0.0, 5_000_000.0] {
+            let at = |x: f64, y: f64| Point2::new(away + x, away + y * h);
+            let (x1, x2) = (1.0 / 8192.0, 1.0 / 4096.0);
+            let (a, p, c, q) = (at(0.0, 0.0), at(x1, 10739.0), at(x2, 3.0), at(x2, 21478.0));
+            for turned in [false, true] {
+                let ends = if turned { [c, a] } else { [a, c] };
+                let cuts = [(0.0, ends[0]), (0.5, p), (1.0, ends[1])];
+                let mut drawn = [
+                    Drawn::Chords(cuts.into(), 0.0),
+                    Drawn::Whole(Segment::line(ends[1], q)),
+                    Drawn::Whole(Segment::line(q, ends[0])),
+                ];
+                clear_corners(&mut drawn, 1e-5, &mut Budget::unlimited(), &Stop::new()).unwrap();
+                let Drawn::Chords(cuts, moved) = &drawn[0] else {
+                    unreachable!()
+                };
+                assert_eq!((cuts.len(), *moved), (3, 0.0), "{away} away");
+            }
+            let slope = 3.0 * h * 4096.0;
+            let exact = 10737.5 * h / (1.0 + slope * slope).sqrt();
+            let bound = offset_bound(p, a, c);
+            assert!(bound >= exact && bound <= exact * (1.0 + 1e-12), "{bound}");
         }
     }
 

@@ -157,6 +157,59 @@ fn the_order_of_the_outlines_changes_nothing() {
     }
 }
 
+/// Two curves with the same area under them, the same ends and the same middle, that bow opposite
+/// ways by less than the resolution: which one stays does not depend on the order either, for a
+/// cubic and for a Bézier, and wherever each outline starts.
+#[test]
+fn curves_of_one_area_and_one_middle_do_not_depend_on_the_order() {
+    let p = Point2::new;
+    let outline = |z: f64, bezier: bool, first: usize| {
+        let bottom = if bezier {
+            let y = [0.0, z, 0.0, -z, 0.0];
+            let of: Vec<Point2> = (0..5_u32)
+                .zip(y)
+                .map(|(i, y)| p(0.75 * f64::from(i), 1.0 + y))
+                .collect();
+            Segment::bezier(&of).unwrap()
+        } else {
+            Segment::cubic(p(0.0, 1.0), p(1.0, 1.0 + z), p(2.0, 1.0 - z), p(3.0, 1.0))
+        };
+        let mut segs = vec![
+            bottom,
+            Segment::line(p(3.0, 1.0), p(3.0, 2.0)),
+            Segment::line(p(3.0, 2.0), p(0.0, 2.0)),
+            Segment::line(p(0.0, 2.0), p(0.0, 1.0)),
+        ];
+        segs.rotate_left(first);
+        Region::new(segs, vec![], Resolution::DEFAULT).unwrap()
+    };
+    // at most 8.8e-6 and 5.9e-6 apart
+    for (bezier, z) in [(false, 1.0 / 65536.0), (true, 1.0 / 131_072.0)] {
+        for first in 0..4 {
+            let (a, b) = (outline(z, bezier, 0), outline(-z, bezier, first));
+            assert_eq!(a.area().to_bits(), b.area().to_bits());
+            for op in [
+                RegionOp::Union,
+                RegionOp::Intersect,
+                RegionOp::ExclusiveOr,
+                RegionOp::Merge,
+            ] {
+                let ask = |a: &Region, b: &Region| {
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let res = Resolution::DEFAULT;
+                    boolean_with_sources(&[a], &[b], op, res, &mut budget, &stop)
+                        .map(|of| segments(&of))
+                };
+                let (ab, ba) = (ask(&a, &b), ask(&b, &a));
+                assert_eq!(ab, ba, "{op:?}, {bezier}, {first}");
+                if matches!(op, RegionOp::Union | RegionOp::Intersect) {
+                    assert!(ab.is_ok(), "{op:?}, {bezier}, {first}: {ab:?}");
+                }
+            }
+        }
+    }
+}
+
 /// What a union uses is enough for it, one unit less is not, and a raised stop ends it.
 #[test]
 fn a_union_pays_for_choosing_the_first_outline() {
