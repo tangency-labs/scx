@@ -829,11 +829,17 @@ impl LeadIn {
     /// The second-order ([`SmoothOrder::G2`]) section between two straight sides in the plane,
     /// for a drawing or a profile: the controls and weights of a rational Bézier curve of degree 6
     /// from side `a` to side `b`, where the sides leave `corner` along `a` and `b` and the
-    /// section touches the circular round of radius `touched` in its middle. Between the planes
-    /// standing on the sides the blend's own section is this curve, up to rounding.
+    /// section touches the circular round of radius `touched` in its middle. In exact arithmetic it
+    /// is the blend's own section between the planes standing on the sides.
     ///
-    /// `None` where there is no corner to round, the sides within 2e-6 radians of folding back on
-    /// each other or of running straight on, and for a radius that is not positive and finite.
+    /// The controls are rounded, with no bound given on their error. Each is the corner plus its
+    /// way from it, so beside a corner far from the origin a small section loses digits, down to
+    /// every control in the corner.
+    ///
+    /// `None` where there is no corner to round: the sides less than 2e-6 radians from folding back
+    /// on each other or from running straight on (an angle of just that is taken). `None` too for a
+    /// radius that is not positive and finite, a corner that is not finite, and a control past the
+    /// largest finite number.
     #[must_use]
     pub fn between(
         self,

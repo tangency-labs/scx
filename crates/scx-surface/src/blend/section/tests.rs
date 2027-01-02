@@ -1439,6 +1439,17 @@ fn a_lead_in_between_two_sides_is_the_blends_section() {
     for radius in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert_eq!(lead.between(corner, [x, x.perp()], mm(radius)), None);
     }
+    // No corner that is not finite and no control past the largest number. A corner far off takes
+    // up a small section whole, as the function's text says.
+    let square = |x0: f64, radius: f64| {
+        let corner = Point2::new(x0, 0.0);
+        lead.between(corner, [x, x.perp()], mm(radius))
+    };
+    for (x0, radius) in [(f64::NAN, r), (f64::INFINITY, r), (0.0, f64::MAX)] {
+        assert_eq!(square(x0, radius), None);
+    }
+    let far = square(1e20, r).unwrap();
+    assert!(far.iter().all(|(p, _)| p.x == 1e20), "{far:?}");
 }
 
 /// The curvature of a second-order lead-in leaves both planes at zero and climbs to one peak, in

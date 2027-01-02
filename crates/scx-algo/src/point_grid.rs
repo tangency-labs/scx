@@ -82,14 +82,25 @@ fn cell(p: Point3, side: f64) -> Option<Cube> {
 /// pairs links, so a group can be far longer than `reach`. A point that is not finite is alone.
 /// The groups do not depend on the points' order; the index named is the group's lowest.
 ///
-/// Each point is measured against those before it in its own cube of a [`PointGrid`] and the
-/// cubes round it: a step for each. Points spread out cost a few steps each, `n` of them within
-/// one reach `n (n - 1) / 2`.
+/// A distance is right to rounding at every size, the smallest and the largest numbers included.
+/// A `reach` of 0 links equal points alone, an infinite one every finite point; under a negative
+/// one or a NaN every point is alone.
+///
+/// # Work
+///
+/// `go_on` is asked once before each point is read. It is asked again at each finite point before
+/// each look at a finite point in its cube of a [`PointGrid`] or the 26 round it. Those looks count the
+/// point itself and both ways of a pair, though a pair is measured once: `n` points in one
+/// cube ask `n + n^2` times, two near points 6 times. Points far apart against the reach ask a few
+/// times each. The cubes are at least 2e-12 of the largest coordinate wide, so one point very far
+/// out can bring the others into one cube.
+///
+/// Sorting the points into cubes before the looks, and naming each point's group after them, are
+/// two stretches in proportion to the number of points in which `go_on` is not asked.
 ///
 /// # Errors
 ///
-/// What `go_on` fails with. It is asked before each point is read and before each step, so a
-/// caller that counts its calls bounds the work and can stop it.
+/// What `go_on` fails with, at once.
 pub fn groups_within<E>(
     points: &[Point3],
     reach: f64,
@@ -99,7 +110,8 @@ pub fn groups_within<E>(
     let mut size = 0.0_f64;
     for (i, p) in points.iter().enumerate() {
         go_on()?;
-        if p.is_finite() {
+        // Under a reach that is negative or NaN nothing is measured.
+        if p.is_finite() && reach >= 0.0 {
             finite.push((i, *p));
             size = size.max(p.max_dimension());
         }
@@ -112,7 +124,7 @@ pub fn groups_within<E>(
         for other in grid.near(p) {
             go_on()?;
             if let Some(&(j, q)) = finite.get(other).filter(|_| other < k)
-                && p.distance(q) <= reach
+                && within(p, q, reach)
             {
                 union_find::join(&mut parent, j, i);
             }
@@ -121,6 +133,16 @@ pub fn groups_within<E>(
     Ok((0..points.len())
         .map(|i| union_find::root(&mut parent, i))
         .collect())
+}
+
+/// Whether `p` and `q`, both finite, are no more than `reach` apart (`reach >= 0`), with no square
+/// that overflows or vanishes.
+fn within(p: Point3, q: Point3, reach: f64) -> bool {
+    // No length: the points are equal, or further apart than any finite number.
+    match (q - p).length_and_unit() {
+        Some((apart, _)) => apart <= reach,
+        None => p == q || reach == f64::INFINITY,
+    }
 }
 
 #[cfg(test)]
@@ -151,6 +173,63 @@ mod tests {
         assert!(groups(&[], 1.0).is_empty());
     }
 
+    /// Distances whose squares vanish or overflow are measured all the same, beside a third point
+    /// and without it, and equal points are one group at a reach of 0 at every size.
+    #[test]
+    fn the_smallest_and_largest_distances_are_measured() {
+        let at = |x: f64| Point3::new(x, 0.0, 0.0);
+        let least = f64::from_bits(1);
+        assert_eq!(groups(&[at(0.0), at(1e-200), at(1.0)], 0.0), [0, 1, 2]);
+        assert_eq!(groups(&[at(0.0), at(1e-200)], 0.0), [0, 1]);
+        assert_eq!(groups(&[at(0.0), at(least), at(1.0)], 0.0), [0, 1, 2]);
+        assert_eq!(groups(&[at(0.0), at(least), at(1.0)], least), [0, 0, 2]);
+        assert_eq!(groups(&[at(0.0), at(1e-200), at(1.0)], 1e-200), [0, 0, 2]);
+        assert_eq!(groups(&[at(0.0), at(1e200)], 2e200), [0, 0]);
+        assert_eq!(groups(&[at(0.0), at(1e200)], 0.9e200), [0, 1]);
+        assert_eq!(groups(&[at(-f64::MAX), at(f64::MAX)], f64::MAX), [0, 1]);
+        assert_eq!(groups(&[at(0.0), at(f64::MAX)], f64::MAX), [0, 0]);
+        for x in [0.0, least, 1e-200, 1.0, 1e200, f64::MAX] {
+            assert_eq!(groups(&[at(x), at(3.0), at(x)], 0.0), [0, 1, 0], "{x}");
+        }
+        assert_eq!(groups(&[at(0.0), at(-0.0)], 0.0), [0, 0]);
+    }
+
+    /// No reach below 0 and no NaN links anything, equal points neither; an infinite one links
+    /// every finite point.
+    #[test]
+    fn a_reach_that_is_no_length() {
+        let at = |x: f64| Point3::new(x, 0.0, 0.0);
+        let points = [at(f64::MAX), at(f64::NAN), at(-f64::MAX), at(2.0), at(2.0)];
+        for reach in [-1.0, -1e-300, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(groups(&points, reach), [0, 1, 2, 3, 4], "{reach}");
+        }
+        assert_eq!(groups(&points, f64::INFINITY), [0, 1, 0, 0, 0]);
+    }
+
+    /// The calls the function's text names: two near points 6, `n` in one cube `n + n^2`, and as
+    /// many where one far out makes the cubes wide; a point that is not finite is only read.
+    #[test]
+    fn the_calls_are_as_told() {
+        let calls = |points: &[Point3], reach: f64| {
+            let mut n = 0;
+            let done = groups_within(points, reach, || {
+                n += 1;
+                Ok::<(), ()>(())
+            });
+            assert!(done.is_ok());
+            n
+        };
+        let at = |x: f64| Point3::new(x, 0.0, 0.0);
+        assert_eq!(calls(&[at(0.1), at(0.2)], 1.0), 6);
+        assert_eq!(calls(&[at(0.1), at(0.2), at(f64::NAN)], 1.0), 7);
+        assert_eq!(calls(&[at(0.1), at(0.2)], -1.0), 2);
+        let mut row: Vec<Point3> = (1..=20).map(|i| at(0.01 * f64::from(i))).collect();
+        assert_eq!(calls(&row, 1.0), 20 + 400);
+        assert_eq!(calls(&row, 1e-4), 20 + 20);
+        row.push(at(1e30));
+        assert_eq!(calls(&row, 1e-4), 21 + 401);
+    }
+
     /// The groups are those of measuring every pair, in any order of the points, beside a point
     /// very far out too.
     #[test]
@@ -163,7 +242,8 @@ mod tests {
             .collect();
         points.extend([points[3], Point3::new(1e30, 0.0, 0.0), points[3]]);
         for _ in 0..2 {
-            for reach in [0.0, 0.5, 1.2, 2.5] {
+            // No two points are a reach apart to rounding, which the two ways of measuring may split.
+            for reach in [0.0, 0.55, 1.25, 2.55] {
                 let mut slow: Vec<usize> = (0..points.len()).collect();
                 for i in 0..points.len() {
                     for j in 0..i {

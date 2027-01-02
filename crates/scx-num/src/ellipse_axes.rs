@@ -18,18 +18,22 @@ pub struct EllipseAxes<V> {
     pub major: V,
     /// The shorter one, a quarter turn on the way from `u` to `v`.
     pub minor: V,
-    /// The angle `s`, in `(-pi/2, pi/2]`, at which `u cos s + v sin s` is `major`.
+    /// The angle `s`, from `-pi/2` to `pi/2`, at which `u cos s + v sin s` is `major`.
     pub at: f64,
 }
 
-/// An axis shorter than this share of the other has a direction that is rounding alone.
+/// The least share of the longer axis that the shorter one must be over. A choice of conditioning:
+/// not far below it the shorter axis is rounding alone.
 const FLAT: f64 = 1e-12;
 
 impl EllipseAxes<Vec3> {
-    /// The axes of the ellipse `u cos s + v sin s` in space. A circle keeps `u` and `v`.
+    /// The axes of the ellipse `u cos s + v sin s` in space. A circle keeps `u` and `v`, up to
+    /// rounding. Near a circle the axes' directions and the angle hang on the last digits of `u` and
+    /// `v`; the ellipse they give is as accurate as any other.
     ///
-    /// `None` for a diameter that is not finite, and for a flat ellipse: `u` and `v` along one
-    /// line, or so nearly that the shorter axis is under 1e-12 of the longer.
+    /// `None` for a diameter that is not finite, and for a flat ellipse: the shorter axis must be
+    /// strictly longer than 1e-12 of the longer one. `None` too where an axis cannot be written in
+    /// `f64`: a coordinate past the largest finite number, or a shorter axis that rounds to zero.
     #[must_use]
     pub fn of_conjugate(u: Vec3, v: Vec3) -> Option<Self> {
         let size = u.max_dimension().max(v.max_dimension());
@@ -43,9 +47,13 @@ impl EllipseAxes<Vec3> {
         let at = 0.5 * fmath::atan2(2.0 * p.dot(q) + 0.0, p.dot(p) - q.dot(q) + 0.0);
         let (sin, cos) = fmath::sin_cos(at);
         let (major, minor) = (p * cos + q * sin, q * cos - p * sin);
-        (minor.length() > FLAT * major.length()).then(|| Self {
-            major: major * size,
-            minor: minor * size,
+        if minor.length() <= FLAT * major.length() {
+            return None;
+        }
+        let (major, minor) = (major * size, minor * size);
+        (major.is_finite() && minor.is_finite() && minor != Vec3::ZERO).then_some(Self {
+            major,
+            minor,
             at,
         })
     }
@@ -118,6 +126,42 @@ mod tests {
             assert!((long.major - y * 2.0).length() < 1e-15, "{long:?}");
             assert!((long.minor + x).length() < 1e-15, "{long:?}");
         }
+    }
+
+    /// Diameters that are finite can have a longer axis that is not, or a shorter one that is
+    /// nothing: no axes. Half the size, or a shorter axis that is still a number, has them.
+    #[test]
+    fn axes_that_are_no_numbers_are_none() {
+        let sheared = |m: f64| {
+            EllipseAxes::<Vec3>::of_conjugate(Vec3::new(m, 0.0, 0.0), Vec3::new(m, m, 0.0))
+        };
+        assert_eq!(sheared(f64::MAX), None);
+        let half = sheared(0.5 * f64::MAX).unwrap();
+        let golden = 0.5 * (1.0 + 5.0_f64.sqrt());
+        let size = half.major.length_and_unit().unwrap().0 / (0.5 * f64::MAX);
+        assert!((size - golden).abs() < 1e-14, "{size}");
+
+        let thin = |x: f64, y: f64| {
+            EllipseAxes::<Vec2>::of_conjugate(Vec2::new(x, 0.0), Vec2::new(0.0, y))
+        };
+        let least = f64::from_bits(1);
+        let small = thin(least * 1024.0, least).unwrap();
+        assert_eq!(small.minor, Vec2::new(0.0, least));
+        // Square to each other at a slant, the shorter one under half the least number a side.
+        let u = Vec2::new(least * 1024.0, least * 1024.0);
+        assert_eq!(
+            EllipseAxes::<Vec2>::of_conjugate(u, u + Vec2::new(least, 0.0)),
+            None
+        );
+    }
+
+    /// The shorter axis must be over 1e-12 of the longer: exactly that share is flat.
+    #[test]
+    fn the_least_share_itself_is_flat() {
+        let thin =
+            |y: f64| EllipseAxes::<Vec2>::of_conjugate(Vec2::new(1.0, 0.0), Vec2::new(0.0, y));
+        assert_eq!(thin(1e-12), None);
+        assert!(thin(1.000_001e-12).is_some());
     }
 
     #[test]
