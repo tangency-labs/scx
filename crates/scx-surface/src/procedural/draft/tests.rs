@@ -14,6 +14,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
+use scx_num::quadrature::gauss_legendre;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -289,30 +290,6 @@ fn reversal_and_transform_map_every_point() {
     }
 }
 
-/// Gauss-Legendre nodes and weights on `[-1, 1]`, by Newton on the Legendre polynomial.
-fn gauss(n: usize) -> Vec<(f64, f64)> {
-    (0..n)
-        .map(|i| {
-            let mut x = fmath::cos(PI * (i as f64 + 0.75) / (n as f64 + 0.5));
-            let mut dp = 0.0;
-            for _ in 0..100 {
-                let (mut p0, mut p1) = (1.0, x);
-                for k in 2..=n {
-                    let kf = k as f64;
-                    (p0, p1) = (p1, ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf);
-                }
-                dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
-                let dx = p1 / dp;
-                x -= dx;
-                if dx.abs() < 1e-16 {
-                    break;
-                }
-            }
-            (x, 2.0 / ((1.0 - x * x) * dp * dp))
-        })
-        .collect()
-}
-
 /// The section's area at height `z`, `1/2 oint (x y_u - y x_u) du`, each quarter arc by
 /// Gauss-Legendre.
 fn section_area(s: &Procedural, z: f64, nodes: &[(f64, f64)]) -> f64 {
@@ -349,8 +326,8 @@ fn ellipse_perimeter(a: f64, b: f64) -> f64 {
 /// (exactly quadratic in `z`, so two Gauss points in `z` are exact).
 #[test]
 fn drafted_prism_volumes_are_steiners() {
-    let nodes = gauss(24);
-    let two = gauss(2);
+    let nodes = gauss_legendre(24);
+    let two = gauss_legendre(2);
     for (a, b, t, h) in [
         (4.0, 2.0, 0.5, 1.8),
         (3.0, 3.0, 0.2, 4.0),

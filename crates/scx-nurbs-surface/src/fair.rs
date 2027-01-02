@@ -43,6 +43,7 @@
 
 use core::fmt;
 
+use scx_num::consts::GAUSS_LEGENDRE_4;
 use scx_num::error::ErrorKind;
 use scx_num::ordered_solve::{Band, MAX_COORDINATES, SolveError};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
@@ -63,13 +64,6 @@ const _: () = assert!(
 const CURVE_ENERGY: [(usize, usize, f64); 1] = [(2, 0, 1.0)];
 /// The thin-plate energy `‖S_uu‖² + 2‖S_uv‖² + ‖S_vv‖²`.
 const SURFACE_ENERGY: [(usize, usize, f64); 3] = [(2, 0, 1.0), (1, 1, 2.0), (0, 2, 1.0)];
-/// Four-point Gauss-Legendre nodes and weights on `[-1, 1]` (exact to degree 7).
-const GAUSS4: [(f64, f64); 4] = [
-    (-0.861_136_311_594_052_6, 0.347_854_845_137_453_8),
-    (-0.339_981_043_584_856_3, 0.652_145_154_862_546_2),
-    (0.339_981_043_584_856_3, 0.652_145_154_862_546_2),
-    (0.861_136_311_594_052_6, 0.347_854_845_137_453_8),
-];
 /// How often a step is halved before the run calls the point converged.
 const MAX_HALVINGS: u32 = 40;
 /// A step smaller than this fraction of the net's size is rounding, not fairing.
@@ -409,7 +403,7 @@ impl Gram {
             if b <= a {
                 continue;
             }
-            for &(x, w) in &GAUSS4 {
+            for &(x, w) in &GAUSS_LEGENDRE_4 {
                 let t = 0.5 * (a + b) + 0.5 * (b - a) * x;
                 let d = knots
                     .basis_derivs::<3>(t, Approach::Above)

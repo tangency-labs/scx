@@ -3,6 +3,7 @@
 
 use super::*;
 use core::f64::consts::PI;
+use scx_num::consts::GAUSS_LEGENDRE_10;
 use scx_num::error::ErrorKind;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -110,15 +111,6 @@ fn the_face_box_runs_apex_to_apex() {
     }
 }
 
-/// The 10-point Gauss-Legendre rule on `[-1, 1]`.
-const GAUSS: [(f64, f64); 5] = [
-    (0.148_874_338_981_631_2, 0.295_524_224_714_752_9),
-    (0.433_395_394_129_247_2, 0.269_266_719_309_996_3),
-    (0.679_409_568_299_024_4, 0.219_086_362_515_982),
-    (0.865_063_366_688_984_5, 0.149_451_349_150_580_6),
-    (0.973_906_528_517_171_7, 0.066_671_344_308_688_1),
-];
-
 /// `(area, volume)` of the part by quadrature over its face box: the area the integral of
 /// `|S_u x S_v|`, the volume `1/3` of the integral of `(S - O) . (S_u x S_v)`, signed by the
 /// normal (positive where it points out of what the part bounds).
@@ -145,8 +137,9 @@ fn measured(s: &SpindlePart) -> (f64, f64) {
     let (us, vs) = (cuts(o.x_min(), o.x_max()), cuts(o.y_min(), o.y_max()));
     let nodes = |(a, b): (f64, f64)| {
         let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
-        GAUSS
+        GAUSS_LEGENDRE_10
             .iter()
+            .skip(5)
             .flat_map(move |&(x, w)| [(m - h * x, w * h), (m + h * x, w * h)])
     };
     let (mut area, mut vol) = (0.0, 0.0);

@@ -9,10 +9,12 @@ use scx_algo::krawczyk::{
     newton_in_systems, newton_until, plus_c_times, scaled_contraction, start_minus_y,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::{GAUSS_LEGENDRE_3, GAUSS_LEGENDRE_4, GAUSS_LEGENDRE_8};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::interval_box::within;
 use scx_num::jet::CurveJet;
+use scx_num::quadrature::on_unit;
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::vector2d::Point2;
@@ -384,31 +386,13 @@ fn tapered<T: Trig>(
 }
 
 /// Gauss-Legendre's eight nodes and weights on `[0, 1]`.
-const GAUSS8: [(f64, f64); 8] = [
-    (0.019_855_071_751_231_856, 0.050_614_268_145_188_13),
-    (0.101_666_761_293_186_63, 0.111_190_517_226_687_24),
-    (0.237_233_795_041_835_5, 0.156_853_322_938_943_64),
-    (0.408_282_678_752_175_1, 0.181_341_891_689_180_99),
-    (0.591_717_321_247_824_9, 0.181_341_891_689_180_99),
-    (0.762_766_204_958_164_5, 0.156_853_322_938_943_64),
-    (0.898_333_238_706_813_4, 0.111_190_517_226_687_24),
-    (0.980_144_928_248_768_2, 0.050_614_268_145_188_13),
-];
+const GAUSS8: [(f64, f64); 8] = on_unit(GAUSS_LEGENDRE_8);
 
 /// Its four.
-const GAUSS4: [(f64, f64); 4] = [
-    (0.069_431_844_202_973_71, 0.173_927_422_568_726_93),
-    (0.330_009_478_207_571_87, 0.326_072_577_431_273_07),
-    (0.669_990_521_792_428_1, 0.326_072_577_431_273_07),
-    (0.930_568_155_797_026_3, 0.173_927_422_568_726_93),
-];
+const GAUSS4: [(f64, f64); 4] = on_unit(GAUSS_LEGENDRE_4);
 
 /// Its three.
-const GAUSS3: [(f64, f64); 3] = [
-    (0.112_701_665_379_258_31, 5.0 / 18.0),
-    (0.5, 8.0 / 18.0),
-    (0.887_298_334_620_741_7, 5.0 / 18.0),
-];
+const GAUSS3: [(f64, f64); 3] = on_unit(GAUSS_LEGENDRE_3);
 
 /// The chord from `from` to `f`, the point of `s` at `uv`, where the two are one point of the section
 /// by the plane square to `d`: no further apart in that plane than twice what the evaluation of
