@@ -1002,3 +1002,66 @@ fn a_knot_goes_in_beside_its_equal_on_a_rational_curve() {
     assert_eq!(knots, [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0].map(rat));
     assert_eq!(points, homogeneous(&[a, b, [4.0, 6.0, 1.0, 1.25], c, d]));
 }
+
+/// Fractions come out in order and once each, whatever order and however often they go in.
+#[test]
+fn exact_breaks_are_put_in_order_and_kept_once() {
+    // thirds of the least normal double, below and above zero: no double holds most of them
+    let unit = rat(f64::MIN_POSITIVE).checked_div(&rat(3.0)).unwrap();
+    let all: Vec<Rational> = (-20..=40)
+        .map(|k| unit.checked_mul(&rat(f64::from(k))).unwrap())
+        .collect();
+    let n = all.len();
+    let ends_of_cells = || (1..n).flat_map(|i| [i - 1, i]);
+    let lists: [Vec<usize>; 9] = [
+        vec![],
+        vec![7],
+        vec![7; 5],
+        (0..n).collect(),
+        (0..n).rev().collect(),
+        // the ends of a net's cells along its rows and across them, and of the same net turned over
+        (0..4).flat_map(|_| ends_of_cells()).collect(),
+        (1..n).flat_map(|i| [i - 1, i].repeat(4)).collect(),
+        [0, n - 1]
+            .into_iter()
+            .chain(ends_of_cells().rev())
+            .collect(),
+        // in and out from both ends, then a full walk in strides
+        (0..n)
+            .flat_map(|i| [i, n - 1 - i])
+            .chain((0..3 * n).map(|i| i * 23 % n))
+            .collect(),
+    ];
+    for (i, list) in lists.iter().enumerate() {
+        let mut vals: Vec<Rational> = list.iter().map(|&k| all[k].clone()).collect();
+        let want: Vec<Rational> = (0..n)
+            .filter(|k| list.contains(k))
+            .map(|k| all[k].clone())
+            .collect();
+        assert_eq!(sort_and_dedup_exact(&mut vals), Some(()), "list {i}");
+        assert_eq!(vals, want, "list {i}");
+    }
+}
+
+/// Two fractions whose comparison passes the size bound have no order: the list is refused.
+#[test]
+fn exact_breaks_past_the_size_bound_are_refused() {
+    // `(7/3)^4096`: 11499 and 6493 bits, so across two such fractions the products do not fit
+    let mut long = rat(7.0).checked_div(&rat(3.0)).unwrap();
+    for _ in 0..12 {
+        long = long.checked_mul(&long).unwrap();
+    }
+    let other = long.checked_mul(&rat(5.0)).unwrap();
+    assert_eq!(long.checked_cmp(&other), None);
+    for list in [
+        vec![long.clone(), other.clone()],
+        vec![other.clone(), long.clone()],
+        vec![rat(1.0), long.clone(), rat(0.0), other, rat(1.0)],
+    ] {
+        assert_eq!(sort_and_dedup_exact(&mut list.clone()), None);
+    }
+    // one of them alone still has its place among short ones
+    let mut vals = vec![long.clone(), rat(1.0), rat(-1.0), rat(1.0)];
+    assert_eq!(sort_and_dedup_exact(&mut vals), Some(()));
+    assert_eq!(vals, [rat(-1.0), rat(1.0), long]);
+}
