@@ -79,6 +79,15 @@ fn holed(big: f64, hx: f64) -> (Brep, EdgeId) {
 
 /// [`holed`], the hole's radius `r` and its seam (its rim's own vertex) turned `seam` degrees from `+x`.
 fn holed_from(big: f64, hx: f64, r: f64, seam: f64) -> (Brep, EdgeId) {
+    let holed = drilled(big, hx, r, seam);
+    let rim = edge(&holed, |q| {
+        (fmath::hypot(q.x - hx, q.y - 25.0) - r).abs() < 1e-7 && (q.z - 10.0).abs() < 1e-9
+    });
+    (holed, rim)
+}
+
+/// [`holed_from`]'s block, whatever its rim is made of.
+fn drilled(big: f64, hx: f64, r: f64, seam: f64) -> Brep {
     let doc = Document::default();
     let sizes = [mm(50.0), mm(50.0), mm(10.0)];
     let b = block(&up(Point3::ORIGIN), sizes, &mut PlainCx::new().cx(&doc))
@@ -102,13 +111,9 @@ fn holed_from(big: f64, hx: f64, r: f64, seam: f64) -> (Brep, EdgeId) {
     .unwrap()
     .body;
     let cx = &mut PlainCx::new();
-    let holed = boolean(&rounded, &hole, BooleanOp::Subtract, &mut cx.cx(&doc))
+    boolean(&rounded, &hole, BooleanOp::Subtract, &mut cx.cx(&doc))
         .unwrap()
-        .body;
-    let rim = edge(&holed, |q| {
-        (fmath::hypot(q.x - hx, q.y - 25.0) - r).abs() < 1e-7 && (q.z - 10.0).abs() < 1e-9
-    });
-    (holed, rim)
+        .body
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -205,4 +210,58 @@ fn a_rims_blend_starts_at_the_quarter_on_its_face() {
             );
         }
     }
+}
+
+/// Row `PF14226`: the hole stands with its axis on the round's tangent line, half its rim on the flat
+/// top and half on the round, and the whole rim is chamfered by as much as its wall is high. On the top
+/// the chamfer's foot on the wall runs along the wall's lower edge, and its run past each end is held at the
+/// farthest place the arc lets it come to, short of where it is asked on to. It was traced again
+/// twelve times to such a place, for 14.5 million units in all against 5.1 without.
+///
+/// The volume has no step at this size: it is the mean of the two beside it, but for the square of
+/// their distance from it, 1e-6, times how fast the chamfer's area grows.
+#[test]
+fn a_chamfer_as_large_as_its_wall_is_high_is_not_traced_again_to_the_same_end() {
+    let body = drilled(10.0, 10.0, 5.0, 0.0);
+    // the hole's edges but its seam and its foot on the bottom
+    let rim: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let at =
+                    |k: f64| curve.point(interval.min() + (interval.max() - interval.min()) * k);
+                let upright = fmath::hypot(at(0.0).x - at(0.3).x, at(0.0).y - at(0.3).y) < 0.1;
+                let on_hole = [0.0, 0.3, 0.7, 1.0].iter().all(|&k| {
+                    let q = at(k);
+                    (fmath::hypot(q.x - 10.0, q.y - 25.0) - 5.0).abs() < 1e-6 && q.z > 0.5
+                });
+                on_hole && !upright
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let chamfered = |d: f64| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(Proofs::Prove);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let asks = [BlendAsk {
+            edges: rim.clone(),
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        }];
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend(&body, &asks, &mut cx)
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .done
+            .body;
+        (vol(&out), scratch.charged())
+    };
+    let (below, _) = chamfered(9.999);
+    let (at, work) = chamfered(10.0);
+    let (above, _) = chamfered(10.001);
+    let mean = 0.5 * (below + above);
+    assert!(above < at && at < below, "{below} {at} {above}");
+    assert!((at - mean).abs() < 1e-3, "{at}, not {mean}");
+    assert!(work < 6_000_000, "{work}");
 }
