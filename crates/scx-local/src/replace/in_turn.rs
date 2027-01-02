@@ -9,7 +9,8 @@
 //!
 //! So of two such edges the one that closes first does, and the other one is asked again with its ends
 //! where the first one leaves them. Where it runs the right way there, it never closed. Where it
-//! still does not, it closes too, later and on what the first one leaves ([`super::onward`]).
+//! still does not, it closes too, later and on what the first one leaves ([`super::onward`]), or, where that is not
+//! told there, both stay refused as before.
 //!
 //! **When an edge closes** is told only where all four faces at it are planes, or nets that lie by one within the
 //! tolerance, that keep their directions: then its corners go evenly along lines, and its length along itself is

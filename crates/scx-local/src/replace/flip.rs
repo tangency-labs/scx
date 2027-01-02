@@ -1359,10 +1359,13 @@ impl Work<'_, '_> {
         let followed = if flips.is_empty() {
             super::onward::Followed::default()
         } else {
-            super::joints::turn(fixed.len() + 2 * out.squeezed.len(), self.budget, self.stop)?;
+            super::joints::turn(fixed.len() + 3 * out.squeezed.len(), self.budget, self.stop)?;
             let squeezed = out.squeezed.iter().flat_map(|s| [s.1, s.2]);
-            let settled: BTreeSet<VertexId> = fixed.iter().copied().chain(squeezed).collect();
-            self.onward(vertices, changed, &settled, (&mut flips, &aside))?
+            let settled = super::onward::Settled {
+                corners: fixed.iter().copied().chain(squeezed).collect(),
+                gone: out.squeezed.iter().map(|s| s.0).collect(),
+            };
+            self.onward(vertices, changed, settled, (&mut flips, &aside))?
         };
         // An end shared by two flips, or by a flip and a squeeze, has more changes than one
         // edge: those stay as they are (and refuse as before).
@@ -1947,7 +1950,8 @@ fn nearest_ratio(a: &Expansion, b: &Expansion) -> Option<f64> {
 /// removed with their uses, but for those of [`Reshape::in_order`], which go here in their turn.
 ///
 /// The merges are paid for, a unit for each vertex and for each run of a crossing read there, and for the flips in
-/// order the loops of the four faces.
+/// order the loops of the four faces; for an edge squeezed out after them the loops of its two faces and the draft's
+/// edges.
 pub(super) fn build(
     draft: &mut Draft,
     reshape: &Reshape,

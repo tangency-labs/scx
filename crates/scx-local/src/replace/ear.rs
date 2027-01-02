@@ -40,7 +40,7 @@ use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
-use super::flip::{corner, plane};
+use super::flip::corner;
 use super::{LocalError, Work, absent};
 
 /// What is solid at a corner of three faces `w`, `a` and `s`.
@@ -185,8 +185,8 @@ impl Work<'_, '_> {
     ) -> Result<bool, LocalError> {
         super::joints::turn(1, self.budget, self.stop)?;
         let was = self.body.face(by).ok_or_else(|| absent(by.into()))?;
-        let planes = plane(was.surface()).zip(plane(self.surface_of(by)?));
-        let Some(((from, _), (to, _))) = planes else {
+        let planes = self.by_a_plane(was.surface())?.zip(self.flat_side(by)?);
+        let Some((((from, _), _), ((to, _), _))) = planes else {
             return Ok(false);
         };
         let Some(n) = self.outward(by, from)? else {

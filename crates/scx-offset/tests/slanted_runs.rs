@@ -591,7 +591,7 @@ fn a_lip_past_the_first_fold_is_kept() {
     }
 }
 
-/// Every grant short of the whole cost ends as that, and a stop that is set is heard.
+/// Forty grants short of the whole cost all end as that, and a stop that is set is heard.
 #[test]
 fn a_short_grant_past_two_folds_is_no_answer() {
     let (wall, roof) = (widens(), dips_between());

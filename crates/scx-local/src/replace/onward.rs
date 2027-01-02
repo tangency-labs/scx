@@ -14,8 +14,8 @@
 //! Where the corner stops on a fold, or a hair past it, the edge behind it ends with no length. It is squeezed out once
 //! the flips are made, its two corners one.
 //!
-//! **When an edge closes** is told as in [`super::in_turn`]: every face round it is a plane that keeps its direction, so
-//! from one flip to the next each corner goes evenly along a line.
+//! **When an edge closes** is told as in [`super::in_turn`], from one flip to the next, but for analytic planes alone:
+//! every face round it is one that keeps its direction, so each corner goes evenly along a line.
 //!
 //! **The first edge may be one that [`Work::reshape`] sets aside.** Where the edge upright between the walls seems to
 //! close as well, read by a corner that is gone by then, it gives up an edge beside it whose own faces stay. Here both
@@ -23,7 +23,7 @@
 //!
 //! **Where it is not told** the flips stay as they were without this, all of them in the move, and what comes out is
 //! what came out before: mostly a refusal, or a body built another way, and that one can be wrong. So it is at a face
-//! round the edge that is no plane or turns, a corner of more than three faces or one that a split, a
+//! round the edge that is no analytic plane (a net that lies in one is none here) or turns, a corner of more than three faces or one that a split, a
 //! step or a squeeze places, two edges at one corner that close together within the tolerance or both end with no
 //! length, an edge made here that closes again, a face with only three edges left, and a whole body offset inward,
 //! where an edge may turn over and stay ([`super::ear`]).
@@ -91,13 +91,19 @@ enum Closes {
     Untold,
 }
 
+/// What something else than the flips followed takes: the corners it places, and the edges it takes out of their loops.
+pub(super) struct Settled {
+    pub(super) corners: BTreeSet<VertexId>,
+    pub(super) gone: BTreeSet<EdgeId>,
+}
+
 /// The edges round the flips, as the flips so far leave them.
 #[derive(Default)]
 struct Way {
     /// `None` for one that is no straight edge of two faces.
     edges: BTreeMap<EdgeId, Option<Link>>,
     corners: BTreeMap<VertexId, (Corner, Vec<EdgeId>)>,
-    /// How many edges a loop has.
+    /// How many edges a loop has, without those that something else takes.
     left: BTreeMap<(FaceId, usize), usize>,
     flips: Vec<Flip>,
     /// The edges with no length at the end.
@@ -219,7 +225,7 @@ impl Way {
 impl Work<'_, '_> {
     /// Follows `flips` on along the edges round them (module docs), and takes those it followed out of them. Nothing
     /// where the ones in `flips` are all there is or it is not told. `vertices` are the corners' new places before any
-    /// flip, `settled` the corners that something else places, `aside` the flips that gave way to one of `flips`.
+    /// flip, `settled` what something else takes, `aside` the flips that gave way to one of `flips`.
     ///
     /// # Errors
     ///
@@ -228,13 +234,12 @@ impl Work<'_, '_> {
         &mut self,
         vertices: &BTreeMap<VertexId, Point3>,
         changed: &BTreeSet<EdgeId>,
-        settled: &BTreeSet<VertexId>,
+        mut settled: Settled,
         (flips, aside): (&mut Vec<Flip>, &[Flip]),
     ) -> Result<Followed, LocalError> {
         if self.moves.inset || self.stage == Stage::Step {
             return Ok(Followed::default());
         }
-        let mut settled = settled.clone();
         let mut given = BTreeSet::new();
         for flip in flips.iter() {
             turn(1, self.budget, self.stop)?;
@@ -242,7 +247,8 @@ impl Work<'_, '_> {
             if flat && self.closing(flip, vertices)?.is_some() {
                 given.insert(flip.edge);
             } else {
-                settled.extend(flip.ends);
+                settled.corners.extend(flip.ends);
+                settled.gone.insert(flip.edge);
             }
         }
         let mut all = given.clone();
@@ -299,7 +305,7 @@ impl Work<'_, '_> {
         given: &BTreeSet<EdgeId>,
         vertices: &BTreeMap<VertexId, Point3>,
         changed: &BTreeSet<EdgeId>,
-        settled: &BTreeSet<VertexId>,
+        settled: &Settled,
     ) -> Result<Option<Way>, LocalError> {
         let (zone, tol) = (self.res.zone().mm(), self.tol);
         let mut way = Way::default();
@@ -308,7 +314,7 @@ impl Work<'_, '_> {
         let mut due: BTreeMap<EdgeId, f64> = BTreeMap::new();
         // Not one that a flip made, nor one that something else places an end of or that is not to be asked.
         let free = |work: &Self, e: EdgeId, link: &Link| {
-            let held = link.ends.iter().any(|v| settled.contains(v));
+            let held = link.ends.iter().any(|v| settled.corners.contains(v));
             !held && !link.made && (work.passing || changed.contains(&e))
         };
         // perf: five edges asked again for each flip, and the closings there are looked through for the first.
@@ -317,7 +323,7 @@ impl Work<'_, '_> {
                 turn(1, self.budget, self.stop)?;
                 due.remove(&e);
                 way.last.remove(&e);
-                self.read(&mut way, e)?;
+                self.read(&mut way, e, &settled.gone)?;
                 let Some(link) = way.link(e) else {
                     if given.contains(&e) {
                         return Ok(None);
@@ -325,7 +331,7 @@ impl Work<'_, '_> {
                     continue;
                 };
                 for v in link.ends {
-                    self.meet_at(&mut way, v, vertices)?;
+                    self.meet_at(&mut way, v, vertices, &settled.gone)?;
                 }
                 match way.closes(e, zone, tol) {
                     Some(Closes::At(part)) => drop(due.insert(e, part)),
@@ -463,7 +469,12 @@ impl Work<'_, '_> {
     }
 
     /// Reads edge `e` off the body, where the way has not come to it.
-    fn read(&mut self, way: &mut Way, e: EdgeId) -> Result<(), LocalError> {
+    fn read(
+        &mut self,
+        way: &mut Way,
+        e: EdgeId,
+        gone: &BTreeSet<EdgeId>,
+    ) -> Result<(), LocalError> {
         if way.edges.contains_key(&e) {
             return Ok(());
         }
@@ -477,7 +488,8 @@ impl Work<'_, '_> {
             turn(uses, self.budget, self.stop)?;
             for (i, lp) in face.loops().enumerate() {
                 if lp.uses().any(|u| u.edge().id() == e) {
-                    way.left.entry((fin.face, i)).or_insert(lp.len());
+                    let left = || lp.uses().filter(|u| !gone.contains(&u.edge().id())).count();
+                    way.left.entry((fin.face, i)).or_insert_with(left);
                     faces.push((fin.face, i));
                 }
             }
@@ -509,6 +521,7 @@ impl Work<'_, '_> {
         way: &mut Way,
         v: VertexId,
         vertices: &BTreeMap<VertexId, Point3>,
+        gone: &BTreeSet<EdgeId>,
     ) -> Result<(), LocalError> {
         if way.corners.contains_key(&v) {
             return Ok(());
@@ -518,7 +531,7 @@ impl Work<'_, '_> {
         turn(vertex.edges().count(), self.budget, self.stop)?;
         let at: Vec<EdgeId> = vertex.edges().map(scx_brep::Edge::id).collect();
         for &e in &at {
-            self.read(way, e)?;
+            self.read(way, e, gone)?;
         }
         let (from, to) = (vertex.point(), vertices.get(&v).copied());
         let corner = Corner {

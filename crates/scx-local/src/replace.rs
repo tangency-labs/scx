@@ -2012,7 +2012,7 @@ fn replace_once(
         cx.settle_mark(m, None);
     }
     let balls = std::mem::take(&mut work.balls);
-    let mut dropped_from: Vec<FaceId> = Vec::new();
+    let mut dropped_from: BTreeSet<FaceId> = BTreeSet::new();
     for &e in &plan.dropped {
         dropped_from.extend(
             body.edge(e)
