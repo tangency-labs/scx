@@ -6317,8 +6317,8 @@ fn join_edges(
 ///
 /// The budget's exhaustion and a stop.
 // perf: only at a vertex two pieces of a seam and two other edges come to, a unit for 16 of its edges, their
-// fins and the face's loops and uses together ([`Visits`]); one curve-surface gap search per edge from there, until one
-// runs along the face and one leaves.
+// fins and the face's loops and uses together ([`Visits`]); one curve-surface gap search per edge from there to a
+// corner, and per other edge only where one of those runs along the face, until one leaves.
 fn passing_seam(
     draft: &Draft,
     zone: f64,
@@ -6365,34 +6365,36 @@ fn passing_seam(
                 .flat_map(scx_brep::Edge::ends),
         );
     }
+    let others = es.iter().filter(|e| !own.contains(e));
+    let (to_corner, rest): (Vec<_>, Vec<_>) = (others.filter_map(|&e| draft.edge(e)))
+        .partition(|e| e.ends().iter().any(|v| corners.contains(v)));
+    // `None` on doubt: the seam stays held
+    let mut stands =
+        |e: &scx_brep::Edge<'_, scx_brep::Drafting<'_>>| -> Result<Option<bool>, BooleanError> {
+            let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+                return Ok(None);
+            };
+            let (wall, ends) = (face.surface(), [0.0; 2]);
+            crate::faceface::window_stands(curve, *interval, ends, wall, zone, budget, stop)
+                .or_else(|e| crate::returning::unproved(&e).map(|()| None))
+        };
     let (mut runs, mut leaves) = (false, false);
-    for e in es.iter().filter(|e| !own.contains(e)) {
-        let Some(edge) = draft.edge(*e) else {
-            continue;
-        };
-        let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
-            continue;
-        };
-        let to_corner = edge.ends().iter().any(|v| corners.contains(v));
-        if leaves && !to_corner {
-            continue;
-        }
-        match crate::faceface::window_stands(
-            curve,
-            *interval,
-            [0.0; 2],
-            face.surface(),
-            zone,
-            budget,
-            stop,
-        ) {
-            Ok(Some(true)) => runs |= to_corner,
-            Ok(Some(false)) => leaves = true,
-            // on doubt the seam stays held
-            Ok(None) => {}
-            Err(e) => crate::returning::unproved(&e)?,
+    for e in &to_corner {
+        match stands(e)? {
+            Some(true) => runs = true,
+            Some(false) => leaves = true,
+            None => {}
         }
         if runs && leaves {
+            return Ok(Some([a, b]));
+        }
+    }
+    if !runs {
+        return Ok(None);
+    }
+    // an edge that ends elsewhere counts only where one runs to a corner
+    for e in &rest {
+        if stands(e)? == Some(false) {
             return Ok(Some([a, b]));
         }
     }
