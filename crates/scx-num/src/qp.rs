@@ -348,6 +348,22 @@ impl QpRows for DenseRows<'_> {
         scratch.extend_from_slice(row);
         self.b.get(slot).copied()
     }
+
+    /// Rows not as long as `y` are refused before one is copied: they are all as wide as `C`, which
+    /// the count of products, one a slot and unknown, doesn't know.
+    fn violated_paid(
+        &self,
+        y: &[f64],
+        tol: f64,
+        taken: &[bool],
+        pay: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Vec<(f64, usize)>> {
+        if !self.b.is_empty() && self.c.num_columns() != y.len() {
+            return Err(QpError::Dimensions);
+        }
+        pay(products(self.slot_count(), y.len()))?;
+        self.violated(y, tol, taken)
+    }
 }
 
 /// The dual method's state: `J` (`J' G J = I`, turned as rows join), the solution, the active
@@ -768,7 +784,9 @@ fn solve(
     // `L` a sixth of `n^3`, `J` a half, and the minimum
     let square = products(n, n);
     meter.step(square.saturating_mul(n as u64) / 3 * 2 + 2 * square)?;
-    let mut taken = vec![false; rows.slot_count()];
+    let slots = rows.slot_count();
+    meter.part(slots as u64)?;
+    let mut taken = vec![false; slots];
     let mut held = 0;
     let Some(mut state) = start(gm, g, n)? else {
         return Ok(QpOutcome::NotDefinite);
@@ -793,6 +811,9 @@ fn solve(
                 QpOutcome::Infeasible { proven: false }
             });
         }
+        // a sort looks at each pair about `log2` of their count times
+        let turns = violated.len().ilog2() as usize + 1;
+        meter.part(products(violated.len(), turns))?;
         // the pairs' order (slack, then slot) is total on distinct slots
         violated.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         meter.part(products(violated.len().min(BLOCK), n))?;

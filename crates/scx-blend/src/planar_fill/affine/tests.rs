@@ -6,11 +6,12 @@
 
 use scx_algo::bernstein::Bernstein2;
 use scx_base::Rng;
+use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Vec3;
 
 use super::AffinePatch;
-use crate::planar_fill::HomNet;
 use crate::planar_fill::certify::fundamentals;
+use crate::planar_fill::{HomNet, Work};
 
 /// A rational patch of degrees (3, 4) near the plane `z = 0`, weights in `[0.5, 1.5]`, with
 /// three unknowns' shares.
@@ -46,9 +47,11 @@ fn patch(rng: &mut Rng) -> AffinePatch {
 fn affine_determinants_are_the_moved_nets() {
     let mut rng = Rng::new(14460);
     let e = Vec3::new(0.3, -0.2, 1.0);
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let work = &mut Work { budget, stop };
     for _ in 0..4 {
         let a = patch(&mut rng);
-        let f = a.fundamentals(e).unwrap();
+        let f = a.fundamentals(e, work).unwrap();
         let y: Vec<f64> = (0..6).map(|_| rng.next_f64() - 0.5).collect();
         let direct = fundamentals(&a.net(&y, e).unwrap(), e).unwrap();
         for s in 0..=4 {

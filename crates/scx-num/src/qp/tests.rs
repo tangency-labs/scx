@@ -609,28 +609,78 @@ fn limited(n: usize, rows: &impl QpRows, limit: u64) -> (super::Result<Solve>, u
     (out, budget.charged())
 }
 
+/// One unknown and a budget of 0, a stop that is set while the one row is read and met, and a row of
+/// a million numbers: out of budget, stopped, and refused before the row is paid for or copied.
+#[test]
+fn the_smallest_programme_pays_and_hears_the_stop_and_a_wide_row_is_not_read() {
+    let (zero, one) = (square(1, &[0.0]), square(1, &[1.0]));
+    let (cm, b) = (square(1, &[1.0]), [-3.0]);
+    let dense = DenseRows::new(&cm, &b).unwrap();
+    let run = |gm: &Matrix, rows: &DenseRows<'_>, limit| {
+        let mut budget = Budget::new(limit);
+        let out = dual_qp_until(gm, &[1.0], rows, 0.0, &mut budget, &Stop::new());
+        (out, budget.charged())
+    };
+    let spent = Err(super::QpError::Exhausted(Exhausted { limit: 0 }));
+    assert_eq!(run(&zero, &dense, 0), (spent, 1));
+    let solved = run(&one, &dense, u64::MAX).0.unwrap();
+    assert_eq!(solved.outcome, QpOutcome::Solved(vec![-1.0]));
+
+    let stop = Stop::new();
+    let rows = Stopping {
+        dense,
+        stop: &stop,
+        at: 1,
+        calls: AtomicUsize::new(0),
+        after: AtomicUsize::new(0),
+    };
+    let out = dual_qp_until(&one, &[1.0], &rows, 0.0, &mut Budget::unlimited(), &stop);
+    assert_eq!(out, Err(super::QpError::Stopped));
+
+    let wide = Matrix::from_row_major(1, 1_000_000, vec![0.0; 1_000_000]).unwrap();
+    let wide = DenseRows::new(&wide, &b).unwrap();
+    // the start and the scan, a unit each
+    let refused = Err(super::QpError::Dimensions);
+    assert_eq!(run(&one, &wide, u64::MAX), (refused, 2));
+    let mut asked = 0;
+    let mut pay = |_| {
+        asked += 1;
+        Ok(())
+    };
+    let out = wide.violated_paid(&[0.0], 0.0, &[false], &mut pay);
+    assert_eq!((out, asked), (Err(super::QpError::Dimensions), 0));
+}
+
 /// `y_k >= 1` for 40 unknowns, one row joining a step: the units are the steps, the two scans and
 /// the products by 2^14, counted here from the sizes. A budget that pays the start alone reads no
-/// row, and one that pays the first scan too builds none.
+/// row, one that pays the first scan too builds none, and one more unit pays for the 40 rows.
 #[test]
 fn a_programme_pays_for_its_work_by_its_size() {
     let n = 40;
     let unit: Vec<f64> = (0..n * n).map(|i| f64::from(i % (n + 1) == 0)).collect();
     let (cm, b) = (square(n, &unit), vec![1.0; n]);
     let dense = DenseRows::new(&cm, &b).unwrap();
-    let start = n * n * n / 3 * 2 + 2 * n * n;
+    // the slots' marks with the start; the 40 rows found sorted, each looked at six times
+    let start = n * n * n / 3 * 2 + 2 * n * n + n;
+    let sorted = 6 * n;
     // two scans, the rows that join, and the held ones read at each step
     let read = (2 + 1 + n + 1) * n * n;
     let steps: usize = (0..n)
         .map(|q| n * (2 * n - q + 3) + q * q / 2 + 4 * n * (n - 1 - q))
         .sum();
-    let filled = (start + read + steps) as u64 / PRODUCTS_A_UNIT;
+    let filled = (start + sorted + read + steps) as u64 / PRODUCTS_A_UNIT;
     assert!(filled > 10, "{filled}");
     let (out, used) = limited(n, &dense, u64::MAX);
     assert_eq!(out.unwrap().work.steps, n + 2);
     assert_eq!(used, (n + 2 + 2) as u64 + filled);
     let paid = 1 + start as u64 / PRODUCTS_A_UNIT;
-    for (limit, calls) in [(0, 0), (paid - 1, 0), (paid, 0), (paid + 1, 1 + n)] {
+    for (limit, calls) in [
+        (0, 0),
+        (paid - 1, 0),
+        (paid, 0),
+        (paid + 1, 1),
+        (paid + 2, 1 + n),
+    ] {
         let stop = Stop::new();
         let rows = Stopping {
             dense,

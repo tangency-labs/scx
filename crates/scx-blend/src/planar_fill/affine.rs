@@ -16,7 +16,7 @@
 use scx_algo::bernstein::Bernstein2;
 use scx_num::vector3d::Vec3;
 
-use super::{HomNet, algebra};
+use super::{HomNet, Work, algebra, count_of};
 use crate::fill::{FillError, defect};
 
 /// A patch of the graph fill (module docs): its net at the unknowns 0, and each unknown that
@@ -25,6 +25,11 @@ use crate::fill::{FillError, defect};
 pub(crate) struct AffinePatch {
     pub base: HomNet,
     pub shares: Vec<(usize, Bernstein2)>,
+}
+
+/// The products of multiplying `a` by `b`: each coefficient of one by each of the other.
+pub(crate) fn multiplying(a: &Bernstein2, b: &Bernstein2) -> u64 {
+    count_of(&[a.coefficients().len(), b.coefficients().len()])
 }
 
 /// An affine patch's curvature determinants (module docs).
@@ -62,7 +67,22 @@ impl AffinePatch {
 
     /// `l`, `m`, `n` affine in the unknowns and `o` (module docs; the pin's
     /// `sm_SbAffineFundamentals`).
-    pub(crate) fn fundamentals(&self, e: Vec3) -> Result<AffineFundamentals, FillError> {
+    /// The products of the polynomials are paid from `work`.
+    pub(crate) fn fundamentals(
+        &self,
+        e: Vec3,
+        work: &mut Work<'_>,
+    ) -> Result<AffineFundamentals, FillError> {
+        // the coefficients of the net, of a product of two of its size and of three
+        let of = |times: usize| (times * self.base.p + 1) * (times * self.base.q + 1);
+        let [one, two, three] = [of(1), of(2), of(3)];
+        // the minors of ten triples of rows, nine of them with a constant one; then the rows along
+        // them: nine cofactors, three at the unknowns 0 and `o`
+        work.products(
+            count_of(&[240, one, one])
+                .saturating_add(count_of(&[48, one, two]))
+                .saturating_add(count_of(&[12, one + 1, three])),
+        )?;
         let (x, w) = self.base.polynomials()?;
         let h = [x.x, x.y, x.z, w];
         let du = |r: &[Bernstein2; 4]| r.each_ref().map(Bernstein2::deriv_u);
@@ -104,6 +124,8 @@ impl AffinePatch {
                     1 => zu.deriv_v(),
                     _ => zv.deriv_v(),
                 };
+                let factors = [(z, &cof[0]), (zu, &cof[1]), (zv, &cof[2]), (&zx, &o)];
+                work.products(factors.iter().map(|(a, b)| multiplying(a, b)).sum())?;
                 let s = z
                     .mul(&cof[0])
                     .and_then(|s| s.add(&zu.mul(&cof[1])?))

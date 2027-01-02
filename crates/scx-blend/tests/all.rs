@@ -760,6 +760,7 @@ mod segment_rim;
 mod separate_ends;
 mod setback;
 mod setback_both_convexities;
+mod setback_cost;
 mod setback_fill;
 mod setback_insert;
 mod setback_overlap;

@@ -425,7 +425,8 @@ fn the_box_corner_s_sides_on_its_faces_keep_off_the_rails_and_turn_one_way() {
 }
 
 /// The stop ends the programme that keeps the sides on the wall side of their rails as a stop, not
-/// as a degree with no map: nothing else in [`super::fair`] asks it.
+/// as a degree with no map. The set-up before it asks the stop too, so [`super::programme`] is
+/// asked by itself.
 #[test]
 fn a_stop_in_the_programme_of_the_rails_is_a_stop() {
     let sides = box_corner([2.0; 3], [2.5; 3]);
@@ -441,6 +442,8 @@ fn a_stop_in_the_programme_of_the_rails_is_a_stop() {
     stop.set();
     let out = super::fair(&sides, &maps, TOLERANCE, &mut work);
     assert!(matches!(out, Err(FillError::Patch(PatchError::Stopped))));
+    let out = super::programme(scx_num::qp::QpError::Stopped);
+    assert!(matches!(out, FillError::Patch(PatchError::Stopped)));
 }
 
 /// The step's fill within each limit short of its cost is `Exhausted`, in its programmes too: no

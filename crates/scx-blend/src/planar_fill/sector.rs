@@ -24,7 +24,7 @@ use scx_num::qp::{QpError, QpRows};
 use scx_num::vector3d::Vec3;
 
 use super::affine::{AffineFundamentals, AffinePatch};
-use super::algebra;
+use super::{Work, algebra, count_of};
 use crate::fill::{FillError, defect};
 
 /// The sector conditions' directions over a half turn (the pin's `GRAPH_DIRECTIONS`).
@@ -49,10 +49,11 @@ pub(crate) fn curvatures(
     patches: &[AffinePatch],
     e: Vec3,
     depth: usize,
+    work: &mut Work<'_>,
 ) -> Result<Result<Vec<Curvatures>, usize>, FillError> {
     let mut out = Vec::with_capacity(patches.len());
     for (p, patch) in patches.iter().enumerate() {
-        let fundamentals = patch.fundamentals(e)?;
+        let fundamentals = patch.fundamentals(e, work)?;
         let o = &fundamentals.o;
         let eps = 1.0e-12 * o.max_abs_coefficient();
         let side = if o.nonneg(eps, depth) == Nonneg::Proved {
@@ -120,6 +121,7 @@ impl SectorRows {
         particular: &[f64],
         directions: &[Vec<f64>],
         factor: f64,
+        work: &mut Work<'_>,
     ) -> Result<Self, FillError> {
         let free = directions.len();
         let mut rows = Self {
@@ -130,7 +132,8 @@ impl SectorRows {
             built: AtomicUsize::new(0),
         };
         for ((patch, curv), &kernel) in patches.iter().zip(curvatures).zip(kernel) {
-            let pieces = pieces(patch, &curv.fundamentals, kernel, particular, directions)?;
+            let f = &curv.fundamentals;
+            let pieces = pieces(patch, f, kernel, particular, directions, work)?;
             rows.add(pieces, curv.side, factor)?;
         }
         Ok(rows)
@@ -309,6 +312,8 @@ impl QpRows for SectorRows {
         if y.len() != self.free || taken.len() != self.slots {
             return Err(QpError::Dimensions);
         }
+        // the size of `y`, and the row held beside the patches'
+        pay(3 * self.free as u64)?;
         // Each affine component takes n products and sums, each exact row three weighted
         // terms an unknown, its normalisation and n products and sums for its slack:
         // 16 n + 64 bounds either path; four gamma factors cover both evaluations and the
@@ -328,6 +333,11 @@ impl QpRows for SectorRows {
         let mut scratch = Vec::new();
         for patch in &self.patches {
             let mut slot = patch.start;
+            let pieces = patch.at_particular.first().map_or(0, Vec::len);
+            // `l`, `m`, `n` at `y` for each coefficient, and their weights for each slot
+            let coefficients = (pieces * patch.coefficients) as u64;
+            let bounds = (3 * (self.free + patch.weights.len())) as u64;
+            pay(coefficients.saturating_mul(bounds))?;
             let turned: Vec<[f64; 3]> = patch
                 .weights
                 .iter()
@@ -338,11 +348,6 @@ impl QpRows for SectorRows {
                 .iter()
                 .flatten()
                 .all(|x| x.is_finite() && x.abs() <= 2.0);
-            let pieces = patch.at_particular.first().map_or(0, Vec::len);
-            // `l`, `m`, `n` at `y` for each coefficient, and their weights for each slot
-            let coefficients = (pieces * patch.coefficients) as u64;
-            let bounds = (3 * (self.free + patch.weights.len())) as u64;
-            pay(coefficients.saturating_mul(bounds))?;
             for piece in 0..pieces {
                 for i in 0..patch.coefficients {
                     let mut value = [0.0; 3];
@@ -437,6 +442,7 @@ fn pieces(
     kernel: Option<f64>,
     particular: &[f64],
     directions: &[Vec<f64>],
+    work: &mut Work<'_>,
 ) -> Result<Pieces, FillError> {
     let pi = core::f64::consts::PI;
     #[allow(clippy::cast_precision_loss)] // at most 16
@@ -459,7 +465,15 @@ fn pieces(
     let mut scale = 0.0_f64;
     let mut at_particular: [Vec<Vec<f64>>; 3] = Default::default();
     let mut per_free = vec![Vec::new(); 3 * free];
+    let size = (dp + 1) * (dq + 1);
     for (k, (zero, shares)) in f.at_zero.iter().zip(&f.per_unknown).enumerate() {
+        // for the patch's own part and each share: raised along `u` and `v`, and put over the free
+        // unknowns; then each of those halved along `u` and its halves along `v`, and the quarters
+        // copied twice
+        work.products(
+            count_of(&[shares.len() + 1, size, dp + dq + 2 + free + 1])
+                .saturating_add(count_of(&[free + 1, size, dp + dq + 8])),
+        )?;
         let mut s0 = zero
             .elevate(dp, dq)
             .map_err(algebra)?
