@@ -68,8 +68,9 @@ pub fn powers(mm: &Exchange, file: &Exchange, size: f64) -> BTreeMap<String, BTr
                 assert_eq!(*y, 0.0, "{at}");
                 continue;
             }
-            let near = |k: &i32| (y * size.powi(*k) - x).abs() <= 1e-14 * x.abs();
-            let power = (0..4).find(near);
+            let scales = [1.0, size, size * size, size * size * size];
+            let near = |s: f64| (y * s - x).abs() <= 1e-14 * x.abs();
+            let power = (0..).zip(scales).find(|(_, s)| near(*s)).map(|(k, _)| k);
             let power = power.unwrap_or_else(|| panic!("{at}: {x} became {y}"));
             found.entry(at.clone()).or_default().insert(power);
         }

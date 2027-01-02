@@ -88,7 +88,7 @@ fn a_cube_of_ten_millimetres_in_each_unit() {
             assert_eq!(factor.name(), "LENGTH_MEASURE_WITH_UNIT");
             let p = factor.params();
             assert_eq!(p[0], Param::typed("LENGTH_MEASURE", Param::Real(size)));
-            let milli = vec![Param::Enum("MILLI".into()), Param::Enum("METRE".into())];
+            let milli = [Param::Enum("MILLI".into()), Param::Enum("METRE".into())];
             assert_eq!(get(&ex, rid(&p[1])).record("SI_UNIT"), Some(&milli[..]));
             let powers = get(&ex, rid(&get(&ex, length).record("NAMED_UNIT").unwrap()[0]));
             let one = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0].map(Param::Real);
