@@ -1035,17 +1035,20 @@ const BARS: [([f64; 2], f64, f64, f64); 4] = [
 ];
 
 /// The inset of the bar's upper end runs past the opening, where the end itself stands clear of it. The wall behind the end
-/// is whole all the same (row `PF10439`), wherever the bar's seam is.
+/// is whole all the same (row `PF10439`), wherever the bar's seam is, and on nets.
 #[test]
 fn the_wall_is_whole_behind_the_end_of_a_bar_that_leans_out_of_the_opening() {
     let mut wrong = Vec::new();
     for (lean, half, wall, want) in BARS {
         for turn in [0.0, 0.6131, FRAC_PI_2, 2.5, PI, 4.0] {
             let c = bar(lean, half, turn, wall, want);
-            for proofs in [Proofs::Prove, Proofs::Sample] {
-                let (mark, word) = asked(&c, false, proofs);
+            for (nets, proofs) in WAYS {
+                let (mark, word) = asked(&c, nets, proofs);
                 if mark != '=' || word.contains("ThinBesideOpening") {
-                    wrong.push(format!("{mark} {} {proofs:?}: {word} for {want}", c.name));
+                    wrong.push(format!(
+                        "{mark} {} nets {nets} {proofs:?}: {word} for {want}",
+                        c.name
+                    ));
                 }
             }
         }

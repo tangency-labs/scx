@@ -1326,6 +1326,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: the skirt's wall is 0.5 up to the ledge at its top. The volume is 3984.604465599, summed over the grid of the lid's boxes.
 - solidcore: 3983.7295 in the case's older recorded run, less by the missing 0.35 x 0.5 x 5. The record of the pin 1cc827a823 gives 3984.604465598642, the whole wall.
 - scx: up to 0.9.0 the same thin wall. Now the whole one, or `FaceCloses` by the ledge's name (row PF13047).
+- The same under a round ledge: a block 40 x 40 x 20 open at its top, wall 2, with a bar of radius 5 and length 30 whose middle is at (20, 0, 20), 20 degrees down. The bar's upper end stands 1.263 along the bar off the top. The whole wall gives 10064.212183, integrated over the bar's chords; an older solidcore (ad0b97bd24) gives 10064.040265, less by the piece of the end wall under the opening. 15 degrees to the side as well: 10056.608584 and 10055.961260.
 - Evidence: `crates/scx-offset/tests/ledge_wall.rs`; the case above in scx-difftest `t_rig.rs`.
 - Seen: the older recorded run of the case. Cured in solidcore by the pin 1cc827a823.
 
