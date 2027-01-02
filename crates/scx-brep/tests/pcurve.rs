@@ -796,7 +796,14 @@ fn refusals_by_cause() {
     let m0 = edge(&mut d, mer_at(f, 0.3), span(-FRAC_PI_2, FRAC_PI_2), [s, n]);
     let m1 = edge(&mut d, mer_at(f, 1.1), span(-FRAC_PI_2, FRAC_PI_2), [s, n]);
     let got = err(&d, &sphere, vec![(m1, FWD), (m0, REV)]);
-    assert_eq!(got, PcurveWriteError::PoleNeedsEdge { lp: 0, at: 1 });
+    assert_eq!(
+        got,
+        PcurveWriteError::PoleNeedsEdge {
+            lp: 0,
+            at: 1,
+            line: None
+        }
+    );
     assert_eq!(got.name(), "pcurve_pole_needs_edge");
 
     // The same lune with a collapsed edge at its north vertex, written five zones off the

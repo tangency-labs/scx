@@ -209,7 +209,7 @@ fn a_pole_at_a_vertex_must_be_marked() {
     for (i, v) in c.vertices.iter().enumerate() {
         let got = charted(&b, &c, v.1 - c.centre()).write_pcurves(c.face, &Document::default());
         assert!(
-            matches!(got, Err(PcurveWriteError::PoleNeedsEdge { lp: 0, at }) if at == i),
+            matches!(got, Err(PcurveWriteError::PoleNeedsEdge { lp: 0, at, .. }) if at == i),
             "{got:?}"
         );
     }

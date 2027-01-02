@@ -202,7 +202,8 @@ fn speeds(surface: &Surface, uv: Point2) -> (f64, f64) {
 /// but the loop jumps along the pole's line, which a collapsed edge's pcurve must run
 /// (PF2813, the pole of an open Duffy triangle written as a point, PF2699).
 pub(crate) fn joint_off_pole(surface: &Surface, end: Point2, start: Point2, budget: f64) -> bool {
-    joint_by(surface, end, start, budget, true) && !along_collapsed(surface, end, start, budget)
+    joint_by(surface, end, start, budget, true)
+        && along_collapsed(surface, end, start, budget).is_none()
 }
 
 /// [`joint_off_pole`] without its net's-line test ([`near_domain`] makes its own), the
@@ -221,7 +222,7 @@ fn joint_by(surface: &Surface, end: Point2, start: Point2, budget: f64, enclose:
                 .is_some_and(|d| d <= budget)
 }
 
-/// Whether the joint from `end` to `start` moves along a NURBS net's iso line that is one
+/// The axis along which the joint from `end` to `start` moves on a NURBS net's iso line that is one
 /// point within `budget` over the whole of the net's range: certified on the control points
 /// ([`NurbsSurface::collapsed`](scx_nurbs_surface::NurbsSurface::collapsed)), no sampling.
 /// The whole line, not the part the joint crosses: any short enough part of a line is
@@ -234,9 +235,14 @@ fn joint_by(surface: &Surface, end: Point2, start: Point2, budget: f64, enclose:
 /// perf: one control-row reduction per axis the joint moves along, on a net only, and only
 /// for a joint already past the larger speed's reach (rare: a loop's uses meet in uv to
 /// rounding almost everywhere).
-pub(crate) fn along_collapsed(surface: &Surface, end: Point2, start: Point2, budget: f64) -> bool {
+pub(crate) fn along_collapsed(
+    surface: &Surface,
+    end: Point2,
+    start: Point2,
+    budget: f64,
+) -> Option<ParamAxis> {
     let Surface::Nurbs(n) = surface else {
-        return false;
+        return None;
     };
     let dom = surface.domain();
     let at = [nearest_in(&dom.u, end.x), nearest_in(&dom.v, end.y)];
@@ -245,7 +251,7 @@ pub(crate) fn along_collapsed(surface: &Surface, end: Point2, start: Point2, bud
         (ParamAxis::V, end.y, start.y),
     ]
     .into_iter()
-    .any(|(axis, a, b)| {
+    .find(|&(axis, a, b)| {
         a != b
             && matches!(
                 n.collapsed(axis, at, budget, None),
@@ -255,6 +261,7 @@ pub(crate) fn along_collapsed(surface: &Surface, end: Point2, start: Point2, bud
                     ))
             )
     })
+    .map(|(axis, ..)| axis)
 }
 
 /// The vertex at a loop's joint: its point, its reach and the body's zone.
@@ -4028,7 +4035,7 @@ mod tests {
         let s = patch([o, [0.0, 1.0, 0.0], o, [1.0, 1.0, 0.0]]);
         let (a, b) = (Point2::new(0.1, 0.0), Point2::new(0.9, 0.0));
         assert_eq!(dist(s.point(a), s.point(b)), 0.0);
-        assert!(along_collapsed(&s, a, b, 1e-5));
+        assert!(along_collapsed(&s, a, b, 1e-5).is_some());
         assert!(!joint_off_pole(&s, a, b, 1e-5));
         let joints = [
             Joint {
@@ -4072,7 +4079,7 @@ mod tests {
         // the side v = 1 is not collapsed: its own rule
         let top = patch([o, [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
         let (c, d) = (Point2::new(0.5, 1.0), Point2::new(0.5 + 4e-6, 1.0));
-        assert!(!along_collapsed(&top, c, d, 1e-5));
+        assert!(along_collapsed(&top, c, d, 1e-5).is_none());
         assert!(joint_off_pole(&top, c, d, 1e-5));
     }
 

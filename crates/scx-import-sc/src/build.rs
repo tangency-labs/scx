@@ -1176,7 +1176,7 @@ fn write_loops(
         match written {
             Ok(r) => return Ok(r),
             Err(PcurveWriteError::NeedsFit { .. }) if !fitting => fitting = true,
-            Err(e @ PcurveWriteError::PoleNeedsEdge { lp, at }) if inserted < joints => {
+            Err(e @ PcurveWriteError::PoleNeedsEdge { lp, at, .. }) if inserted < joints => {
                 let l = loops.get_mut(lp).ok_or(Written::Pcurve(e))?;
                 let n = l.len().max(1);
                 let &u = l.get(at % n).ok_or(Written::Pcurve(e))?;

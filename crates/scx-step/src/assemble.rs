@@ -682,6 +682,10 @@ struct Fit<'a> {
     /// The fitting writer's mode ([`Assembler::under`], row PF2830): under Defer and Sample a
     /// fitted use's bound is the pin's sampled trim gap, deferred (`Owed::PcurveEdgeGap`).
     proofs: Proofs,
+    /// Whose rules the pole's edges are made by.
+    rules: Rules,
+    /// Whether an edge was made that 0.8.0 did not make so ([`Assembler::read_since_0_8`]).
+    since_0_8: bool,
 }
 
 /// The shells of each plan shell: the shell on the side its faces point out to, and the one
@@ -1825,7 +1829,7 @@ impl<'a> Assembler<'a> {
         // A shallow step's floor bounded straight by the edges of the face above it (its walls
         // left out) gets those walls back, before anything is measured on its edges.
         self.walls(budget, cx.stop)?;
-        self.split_at_poles()?;
+        self.split_at_poles(budget, cx.stop)?;
         // Which side of its loop a face between two poles is on, by the faces beside it, before
         // its seams and gaps are read on it.
         self.settle_lunes();
@@ -1845,6 +1849,8 @@ impl<'a> Assembler<'a> {
                 entities: self.edges.iter().map(|e| (e.id, e.entity)).collect(),
                 meridians,
                 proofs: self.mode,
+                rules: self.rules,
+                since_0_8: false,
             },
         )?;
         self.unfolded()?;
@@ -2695,7 +2701,7 @@ impl<'a> Assembler<'a> {
         // the same `u` (a face bounded by its seam alone), which no gap would show.
         for lp in 0..face.loops.len() {
             while let Some((at, v)) = Self::pole_joint(draft, doc, ends, face, lp) {
-                let pole = Self::pole_edge(draft, &face.surface, v, doc, allowance).ok_or(
+                let pole = Self::pole_edge(draft, &face.surface, v, None, doc, allowance).ok_or(
                     BuildError::Pcurve {
                         face: face.entity,
                         cause: PcurveWriteError::PoleEdgeOffPole { lp, at },
@@ -2749,7 +2755,7 @@ impl<'a> Assembler<'a> {
                     }
                     fitting = true;
                 }
-                Err(PcurveWriteError::PoleNeedsEdge { lp, at }) => {
+                Err(cause @ PcurveWriteError::PoleNeedsEdge { lp, at, line }) => {
                     // The vertex between use `at - 1` and use `at` of the loop as written,
                     // which is the same joint of the file's loop.
                     let (lp_in, at_in) = if face.natural {
@@ -2760,12 +2766,12 @@ impl<'a> Assembler<'a> {
                     };
                     let uses = face.loops.get(lp_in).ok_or(BuildError::Pcurve {
                         face: face.entity,
-                        cause: PcurveWriteError::PoleNeedsEdge { lp, at },
+                        cause,
                     })?;
                     let m = uses.len().max(1);
                     let &(e, s) = uses.get(at_in % m).ok_or(BuildError::Pcurve {
                         face: face.entity,
-                        cause: PcurveWriteError::PoleNeedsEdge { lp, at },
+                        cause,
                     })?;
                     // A collapsed use at this joint already: another would end the run
                     // where this one does (see the doc above).
@@ -2785,14 +2791,21 @@ impl<'a> Assembler<'a> {
                         .map(|v| if s == Sense::Forward { v[0] } else { v[1] })
                         .ok_or(BuildError::Pcurve {
                             face: face.entity,
-                            cause: PcurveWriteError::PoleNeedsEdge { lp, at },
+                            cause,
                         })?;
-                    let pole = Self::pole_edge(draft, &face.surface, v, doc, allowance).ok_or(
-                        BuildError::Pcurve {
+                    let line = line.filter(|_| fit.rules != Rules::Of0_8);
+                    if let (Some(_), Surface::Nurbs(n)) = (line, &face.surface) {
+                        // `line_reach` reads the net at most four times: its box, and three lines.
+                        let work = 4 * n.points().points().len() as u64;
+                        fit.stop.check().map_err(|_| BuildError::Cancelled)?;
+                        fit.budget.charge(work).map_err(BuildError::Exhausted)?;
+                    }
+                    let pole = Self::pole_edge(draft, &face.surface, v, line, doc, allowance)
+                        .ok_or(BuildError::Pcurve {
                             face: face.entity,
                             cause: PcurveWriteError::PoleEdgeOffPole { lp, at },
-                        },
-                    )?;
+                        })?;
+                    fit.since_0_8 |= line.is_some() && pole.accuracy.is_some();
                     let c = draft.add_edge(pole)?;
                     if let Some(l) = face.loops.get_mut(lp_in) {
                         l.insert(at_in, (c, Sense::Forward));
@@ -2845,19 +2858,26 @@ impl<'a> Assembler<'a> {
     /// off its face), so the writer gives the use its pole and the check holds its ends to
     /// that gap (row PF2928: the lines of a face run past a cone's apex have their pcurves
     /// end at the apex, and the vertex where they meet, past it, stands off the pole by the
-    /// overrun). `None` where that gap is past the file's `allowance`: no accuracy is raised
-    /// past the file's for a pole.
+    /// overrun). Where the writer names the `line` of a net the joint runs along, the edge records
+    /// what it needs to stand for that line ([`pcurve::line_reach`]: a face whose sides end a little
+    /// before they reach the net's pole, or whose fitted pcurves do). `None` where that gap is past
+    /// the file's `allowance`: no accuracy is raised past the file's for a pole.
     fn pole_edge(
         draft: &Draft,
         surface: &Surface,
         v: VertexId,
+        line: Option<pcurve::IsoLine>,
         doc: Document,
         allowance: f64,
     ) -> Option<EdgeGeom> {
         let zone = doc.resolution().zone().mm();
         let vx = draft.vertex(v)?;
         let own = zone + vx.accuracy().map_or(0.0, |r| r.acc.length().mm());
-        let far = pcurve::pole_reach(surface, vx.point()).filter(|&far| far > own);
+        let far = match line {
+            Some(line) => pcurve::line_reach(surface, line, vx.point(), own),
+            None => pcurve::pole_reach(surface, vx.point()),
+        };
+        let far = far.filter(|&far| far > own);
         if far.is_some_and(|far| far > allowance) {
             return None;
         }
@@ -3176,6 +3196,7 @@ impl<'a> Assembler<'a> {
         for fi in 0..self.faces.len() {
             self.point_loops(fi, fit.budget, fit.stop)?;
         }
+        self.read_since_0_8 |= fit.since_0_8;
         Ok(())
     }
 
