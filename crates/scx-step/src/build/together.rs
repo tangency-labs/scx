@@ -33,7 +33,7 @@ use scx_p21::Exchange;
 use scx_stitch::{StitchError, StitchReport, Want, open_edges};
 use scx_surface::{Aim, curve_curve_gap};
 
-use super::{Result, allowance_of, each_edge_loop, may_look, nested, turned};
+use super::{Result, allowance_of, bounds_of, loop_of, may_look, nested, turned, uses_of};
 use crate::assemble::{Assembled, sew_on, sew_wanting};
 use crate::import::{BuildError, Built, Note};
 use crate::{ImportedBody, ShellPlan, ShellRole, SolidOrSheet};
@@ -41,8 +41,8 @@ use crate::{ImportedBody, ShellPlan, ShellRole, SolidOrSheet};
 /// A body whose open shells that share edges are one shell.
 pub(super) struct Joined {
     pub(super) body: ImportedBody,
-    /// A note for each such shell that stays open.
-    pub(super) notes: Vec<Note>,
+    /// Each shell so made: the first of its shells, and how many they are.
+    made: Vec<(u64, usize)>,
 }
 
 /// `body` with the shells that stay open alone and share an `EDGE_CURVE` made one shell, where the
@@ -76,22 +76,17 @@ pub(super) fn joined(
     }
     // Each edge's uses in each shell.
     let mut uses: BTreeMap<u64, BTreeMap<usize, usize>> = BTreeMap::new();
-    let mut walked = 0;
-    each_edge_loop(
-        ex,
-        body,
-        |_, _| true,
-        |face, l| {
-            walked += l.len() as u64;
-            if let Some(&k) = shell_of.get(&face) {
-                for &(edge, _) in l {
-                    *uses.entry(edge).or_default().entry(k).or_default() += 1;
-                }
-            }
-        },
-    );
-    work.charge(walked).map_err(BuildError::Exhausted)?;
-    stop.check().map_err(|_| BuildError::Cancelled)?;
+    for (face, bound) in bounds_of(ex, body) {
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        work.charge(1).map_err(BuildError::Exhausted)?;
+        let (Some((_, l)), Some(&k)) = (loop_of(ex, bound), shell_of.get(&face)) else {
+            continue;
+        };
+        for (edge, _) in uses_of(ex, l) {
+            work.charge(1).map_err(BuildError::Exhausted)?;
+            *uses.entry(edge).or_default().entry(k).or_default() += 1;
+        }
+    }
     let open: BTreeSet<usize> = (uses.values().flatten())
         .filter(|&(_, &n)| n == 1)
         .map(|(&k, _)| k)
@@ -109,17 +104,6 @@ pub(super) fn joined(
     if of_one.is_empty() {
         return Ok(None);
     }
-    // The edges each set leaves open, by its first shell.
-    let mut left: BTreeMap<usize, usize> = BTreeMap::new();
-    for by_shell in uses.values() {
-        let mut in_set: BTreeMap<usize, usize> = BTreeMap::new();
-        for (&k, &n) in by_shell.iter().filter(|&(&k, _)| sets.contains(k)) {
-            *in_set.entry(sets.root(k)).or_default() += n;
-        }
-        for (root, _) in in_set.into_iter().filter(|&(_, n)| n == 1) {
-            *left.entry(root).or_default() += 1;
-        }
-    }
     let mut shells: Vec<ShellPlan> = Vec::with_capacity(body.shells.len());
     let mut at: BTreeMap<usize, usize> = BTreeMap::new();
     for (k, s) in body.shells.iter().enumerate() {
@@ -135,21 +119,53 @@ pub(super) fn joined(
             f
         }));
     }
-    let notes = (of_one.iter())
-        .filter_map(|set| {
-            let first = set.first()?;
-            Some(Note::ShellsStayOpen {
-                shell: body.shells.get(*first)?.entity,
-                shells: set.len(),
-                edges: *left.get(first)?,
-            })
-        })
+    let made = (of_one.iter())
+        .filter_map(|set| Some((body.shells.get(*set.first()?)?.entity, set.len())))
         .collect();
     let body = ImportedBody {
         shells,
         ..body.clone()
     };
-    Ok(Some(Joined { body, notes }))
+    Ok(Some(Joined { body, made }))
+}
+
+/// A note for each shell of `joined` that has an open edge in `built`, the body made of it. The body
+/// says so and not the file's uses: an edge shorter than the document's zone is a point in it.
+///
+/// # Errors
+///
+/// As [`pay`], for the edges and the faces looked through.
+pub(super) fn left_open(
+    joined: &Joined,
+    built: &Built,
+    work: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Note>> {
+    let faces: usize = joined.body.shells.iter().map(|s| s.faces.len()).sum();
+    let more = built.faces.len() + faces;
+    pay(2 * built.body.edges().len() + more, work, cx)?;
+    let shell_of: BTreeMap<u64, u64> = (joined.body.shells.iter())
+        .flat_map(|s| s.faces.iter().map(|f| (f.entity, s.entity)))
+        .collect();
+    let of_face: BTreeMap<FaceId, u64> = (built.faces.iter())
+        .filter_map(|(f, id)| Some((*id, *shell_of.get(f)?)))
+        .collect();
+    let mut open: BTreeMap<u64, usize> = BTreeMap::new();
+    for e in open_edges(&built.body) {
+        let fins = built.body.edge(e).into_iter().flat_map(Edge::fins);
+        for shell in fins.filter_map(|f| of_face.get(&f.face)) {
+            *open.entry(*shell).or_default() += 1;
+        }
+    }
+    let notes = joined.made.iter().filter_map(|&(shell, shells)| {
+        let edges = *open.get(&shell)?;
+        Some(Note::ShellsStayOpen {
+            shell,
+            shells,
+            edges,
+        })
+    });
+    Ok(notes.collect())
 }
 
 /// Whether `body` is a surface model: no shell of it is said to bound material.
@@ -186,8 +202,12 @@ pub(super) fn sewn(
     let (mark, before) = (cx.scratch.owed_mark(), cx.scratch.overruns());
     let kept = parts.clone();
     let face = match sew_wanting(exploded, parts, Want::EachClosed, join, cx, work) {
-        Ok(made) => match doubtful(body, &made.0, &made.1, work, cx)? {
-            None => return Ok(made),
+        Ok(mut made) => match doubtful(body, &made.0, &made.1, work, cx)? {
+            None => {
+                let more = at_an_edge_of_more(body.entity, &made.0, &made.1, work, cx)?;
+                made.1.notes.extend(more);
+                return Ok(made);
+            }
             Some(face) => Some(face),
         },
         Err(BuildError::Stitch(why @ (StitchError::Unsupported(_) | StitchError::Refused(_)))) => {
@@ -257,6 +277,34 @@ fn doubtful(
         }
     }
     Ok(None)
+}
+
+/// Where no edge of `built` is open and an edge of it has three faces or more, as the wall between two
+/// cells has: [`Note::ClosedNotSolid`], of `body`, at a face there. No set of faces closes on its own across such an edge, so nothing was made
+/// solid there.
+///
+/// # Errors
+///
+/// As [`pay`], for the edges and the faces looked through.
+fn at_an_edge_of_more(
+    body: u64,
+    built: &Brep,
+    parts: &Assembled,
+    work: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Note>> {
+    pay(2 * built.edges().len(), work, cx)?;
+    let Some(edge) = built.edges().find(|e| e.fins().len() > 2) else {
+        return Ok(None);
+    };
+    if !open_edges(built).is_empty() {
+        return Ok(None);
+    }
+    pay(parts.faces.len(), work, cx)?;
+    let at = edge.fins().next().map(|f| f.face);
+    let of = parts.faces.iter().find(|&&(_, f)| Some(f) == at);
+    let face = of.map(|&(entity, _)| entity);
+    Ok(Some(Note::ClosedNotSolid { body, face }))
 }
 
 /// Pays `n` units of `work` for a look through as many entities, before it is made.
@@ -348,8 +396,13 @@ struct Rim<'a> {
 }
 
 /// Two open edges of `built`, the surface model `body` as the file wrote it, that lie on each other
-/// within its allowance and are two in the file. They are asked of the first two found, on half of
-/// what is left of `work`: where that ends first there is no note, and the body is what it is.
+/// within its allowance and are two in the file, neither of them on a third. They are the first two
+/// found, on half of what is left of `work`: where that ends first there is no note, and the body is
+/// what it is.
+///
+/// # Errors
+///
+/// [`BuildError::Cancelled`] where the stop is set.
 // perf: a sheet of a surface model pays one search of its open edges' boxes, and a certified gap for
 // two whose ends meet
 pub(super) fn edges_meet(
@@ -357,20 +410,24 @@ pub(super) fn edges_meet(
     built: &Built,
     cx: &Cx<'_>,
     work: &mut Budget,
-) -> Option<Note> {
+) -> Result<Option<Note>> {
     if built.kind != SolidOrSheet::Sheet || !is_model(body) {
-        return None;
+        return Ok(None);
     }
     let mut half = Budget::new(work.remaining() / 2);
     let found = meeting(built, allowance_of(*cx.doc, body), &mut half, cx.stop);
     work.record(half.used().min(half.limit()));
-    found.map(|(edge, with)| Note::OpenEdgesMeet { edge, with })
+    // A search that was stopped has found nothing, and says nothing of the edges.
+    cx.stop.check().map_err(|_| BuildError::Cancelled)?;
+    Ok(found.map(|(edge, with)| Note::OpenEdgesMeet { edge, with }))
 }
 
 /// [`edges_meet`] within `tol`.
 fn meeting(built: &Built, tol: f64, budget: &mut Budget, stop: &Stop) -> Option<(u64, u64)> {
+    // The body's edges with the file's, and the open ones again.
+    budget.charge(1 + built.body.edges().len() as u64).ok()?;
     let open = open_edges(&built.body);
-    budget.charge(1 + 2 * open.len() as u64).ok()?;
+    budget.charge(open.len() as u64).ok()?;
     if open.len() < 2 {
         return None;
     }
@@ -398,25 +455,62 @@ fn meeting(built: &Built, tol: f64, budget: &mut Budget, stop: &Stop) -> Option<
         let mut go_on = go_on;
         move || go_on().ok_or(())
     });
+    // What each edge may lie on, by the ends.
+    let mut beside: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (i, j) in pairs.ok()? {
+        // (the join paid for each pair)
+        stop.check().ok()?;
         let (a, b) = (rims.get(i)?, rims.get(j)?);
-        if a.entity == b.entity || !ends_meet(&a.edge, &b.edge, tol) {
-            continue;
+        if a.entity != b.entity && ends_meet(&a.edge, &b.edge, tol) {
+            beside.entry(i).or_default().push(j);
+            beside.entry(j).or_default().push(i);
         }
-        let mut within = |x: &Rim<'_>, y: &Rim<'_>| {
-            let gap = curve_curve_gap(
-                x.curve,
-                &x.over,
-                y.curve,
-                &y.over,
-                Aim::Against(tol),
-                budget,
-                stop,
-            );
-            gap.is_ok_and(|g| g.exceeds(tol) == Some(false))
-        };
-        if within(a, b) && within(b, a) {
-            return Some((a.entity, b.entity));
+    }
+    // Whether two of them lie on each other, each asked once. What is not decided may be so.
+    let mut asked: BTreeMap<(usize, usize), Option<bool>> = BTreeMap::new();
+    let mut lie = |i: usize, j: usize, budget: &mut Budget| {
+        stop.check().ok()?;
+        let key = (i.min(j), i.max(j));
+        if let Some(&known) = asked.get(&key) {
+            budget.charge(1).ok()?;
+            return Some(known);
+        }
+        let (a, b) = (rims.get(key.0)?, rims.get(key.1)?);
+        let mut on = Some(true);
+        for (x, y) in [(a, b), (b, a)] {
+            let aim = Aim::Against(tol);
+            let gap = curve_curve_gap(x.curve, &x.over, y.curve, &y.over, aim, budget, stop);
+            match gap.ok().and_then(|g| g.exceeds(tol)) {
+                Some(false) => {}
+                Some(true) => {
+                    on = Some(false);
+                    break;
+                }
+                None => on = None,
+            }
+        }
+        asked.insert(key, on);
+        Some(on)
+    };
+    for (&i, with) in &beside {
+        for &j in with.iter().filter(|&&j| j > i) {
+            if lie(i, j, budget)? != Some(true) {
+                continue;
+            }
+            let mut alone = true;
+            for (at, other) in [(i, j), (j, i)] {
+                for &k in beside.get(&at)?.iter().filter(|&&k| k != other) {
+                    alone &= lie(at, k, budget)? == Some(false);
+                    if !alone {
+                        break;
+                    }
+                }
+            }
+            if alone {
+                return Some((rims.get(i)?.entity, rims.get(j)?.entity));
+            }
+            // one on several edges is no pair with any other of them
+            break;
         }
     }
     None
@@ -433,4 +527,36 @@ fn ends_meet(a: &Edge<'_>, b: &Edge<'_>, tol: f64) -> bool {
         |p: scx_brep::Vertex<'_>, q: scx_brep::Vertex<'_>| p.point().distance(q.point()) <= tol;
     (near(a.start(), b.start()) && near(a.end(), b.end()))
         || (near(a.start(), b.end()) && near(a.end(), b.start()))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+
+    use super::*;
+    use crate::{ClosedModels, ReadOptions, read};
+
+    /// A stop set while the edges are searched is the caller's stop, and no body without a note.
+    /// Work that runs out there is no error: the body is what it is.
+    #[test]
+    fn a_stop_in_the_search_for_edges_that_meet_is_told() {
+        let text = include_str!("../../tests/numbers_of_0_8/cube_in_open_shells.step");
+        let ex = scx_p21::parse(text).unwrap().exchange;
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let opts = ReadOptions::default().reading_closed_models(ClosedModels::Surfaces);
+        let read = read(&ex, &opts).unwrap();
+        let body = &read.bodies[0];
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let built = crate::build_body(&ex, body, &opts, &mut cx).unwrap();
+        assert_eq!(built.kind, SolidOrSheet::Sheet);
+        let none = edges_meet(body, &built, &cx, &mut Budget::new(1));
+        assert!(matches!(none, Ok(None)));
+        stop.set();
+        let why = edges_meet(body, &built, &cx, &mut Budget::unlimited());
+        assert!(matches!(why, Err(BuildError::Cancelled)));
+    }
 }

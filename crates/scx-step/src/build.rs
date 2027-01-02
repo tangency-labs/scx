@@ -159,8 +159,8 @@ fn as_written(
     by_0_8: Option<&mut Budget>,
 ) -> Result<Built> {
     let mut made = built(ex, body, cx, work, by_0_8)?;
-    made.notes
-        .extend(together::edges_meet(body, &made, cx, work));
+    let word = together::edges_meet(body, &made, cx, work)?;
+    made.notes.extend(word);
     Ok(made)
 }
 
@@ -198,9 +198,7 @@ fn built(
     }
     uses.within(body.entity)?;
     let together = together::joined(ex, body, work, cx.stop)?;
-    let (body, apart) = together
-        .as_ref()
-        .map_or((body, &[][..]), |t| (&t.body, t.notes.as_slice()));
+    let body = together.as_ref().map_or(body, |t| &t.body);
     // By the rules of 0.8.0 the shells stay apart.
     let since = repeated || together.is_some();
     let mut made = |proofs, cx: &mut Cx<'_>, work: &mut Budget| {
@@ -208,9 +206,13 @@ fn built(
         let under = (None, None, both_ways);
         let (made, spline) = run_under(ex, body, cx, under, proofs, work, by_0_8);
         let built = made.and_then(|(body_out, mut parts)| {
-            parts.notes.splice(0..0, idle.iter().chain(apart).copied());
+            parts.notes.splice(0..0, idle.iter().copied());
             parts.read_since_0_8 |= since;
-            finished(ex, body, body_out, parts, None, cx, work)
+            let mut b = finished(ex, body, body_out, parts, None, cx, work)?;
+            if let Some(t) = &together {
+                b.notes.extend(together::left_open(t, &b, work, cx)?);
+            }
+            Ok(b)
         });
         (built, spline)
     };

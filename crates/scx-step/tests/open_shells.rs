@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use scx_brep::Document;
-use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
+use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -31,10 +31,14 @@ use scx_stitch::{Left, open_edges};
 const ACCURACY: f64 = 0.005;
 
 fn imported(text: &str, opts: &ReadOptions) -> Import {
+    imported_under(text, opts, Proofs::default())
+}
+
+fn imported_under(text: &str, opts: &ReadOptions, proofs: Proofs) -> Import {
     let ex = parse(text).unwrap().exchange;
     let (doc, stop) = (Document::default(), Stop::new());
     let mut scratch = Scratch::default();
-    let settings = Settings::new();
+    let settings = Settings::new().with_proofs(proofs);
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let r = import(&ex, opts, &mut cx).unwrap();
     assert!(r.read.skipped.is_empty(), "{:?}", r.read.skipped);
@@ -115,6 +119,8 @@ struct File {
     edges: BTreeMap<(usize, String), usize>,
     /// Whether each face has edges and vertices of its own.
     own: bool,
+    /// Whether the flat faces are written as splines.
+    spline: bool,
     faces: usize,
 }
 
@@ -257,9 +263,17 @@ impl File {
             a[2] * b[0] - a[0] * b[2],
             a[0] * b[1] - a[1] * b[0],
         ];
-        let axes = self.axes(corners[0], normal, a);
-        let plane = self.add(format!("PLANE('',#{axes})"));
-        self.face(plane, true, &uses)
+        let surface = if self.spline && n == 4 {
+            let [a, b, c, d] = [0, 1, 2, 3].map(|k| self.triple("CARTESIAN_POINT", corners[k]));
+            self.add(format!(
+                "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#{a},#{d}),(#{b},#{c})),.UNSPECIFIED.,\
+                 .F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)"
+            ))
+        } else {
+            let axes = self.axes(corners[0], normal, a);
+            self.add(format!("PLANE('',#{axes})"))
+        };
+        self.face(surface, true, &uses)
     }
 
     /// The six faces of the box from `low` to `high`, looking out of it, or into it where `inward`.
@@ -753,7 +767,9 @@ fn two_models_stay_two_bodies() {
         };
         let c = f.cube(0.0, 10.0);
         let text = f.of(&[each(&c[..3]), each(&c[3..])]);
-        for b in bodies(&text, &closing()) {
+        let halves = bodies(&text, &closing());
+        assert_eq!(halves.len(), 2);
+        for b in halves {
             assert_eq!(b.kind, SolidOrSheet::Sheet);
             assert_eq!(b.body.faces().len(), 3);
             assert!(!open_edges(&b.body).is_empty());
@@ -1159,6 +1175,148 @@ fn a_face_twice_beside_a_cube_is_named() {
         "{:?}",
         b.notes
     );
+}
+
+/// The cube of 10 with the corner at (10, 10, 10) cut off `by` along each edge there, and no face in
+/// the cut.
+fn clipped(f: &mut File, by: f64) -> Vec<usize> {
+    let mut faces = Vec::new();
+    for axis in 0..3 {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let at = |h: f64, a: f64, b: f64| {
+            let mut p = [0.0; 3];
+            (p[axis], p[u], p[v]) = (h, a, b);
+            p
+        };
+        let (low, high) = (0.0, 10.0);
+        faces.push(f.flat(&[
+            at(low, low, low),
+            at(low, low, high),
+            at(low, high, high),
+            at(low, high, low),
+        ]));
+        faces.push(f.flat(&[
+            at(high, low, low),
+            at(high, high, low),
+            at(high, high, high - by),
+            at(high, high - by, high),
+            at(high, low, high),
+        ]));
+    }
+    faces
+}
+
+/// What is open is asked of the body made: edges shorter than the document's zone are a point in it,
+/// so three of them round a corner leave nothing open. Longer ones do.
+#[test]
+fn a_corner_cut_by_less_than_the_zone_is_closed() {
+    for by in [2e-6, 5e-6] {
+        let mut f = File::default();
+        let faces = clipped(&mut f, by);
+        let b = one(&f.of(&[each(&faces)]), &plain());
+        assert_solid(&b, 6, 1000.0, 1e-3, &format!("cut by {by}"));
+        assert!(told(&b).is_empty(), "cut by {by}: {:?}", b.notes);
+    }
+    let mut f = File::default();
+    let faces = clipped(&mut f, 0.5);
+    let b = one(&f.of(&[each(&faces)]), &plain());
+    assert_sheet(&b, 6, 3, "cut by 0.5");
+    assert!(
+        matches!(
+            told(&b)[..],
+            [Note::ShellsStayOpen {
+                shells: 6,
+                edges: 3,
+                ..
+            }]
+        ),
+        "{:?}",
+        b.notes
+    );
+}
+
+/// Two squares on each other have edges that meet. Of three, each edge lies on two others, and no
+/// pair of them is named.
+#[test]
+fn an_edge_on_several_is_no_pair() {
+    for n in [2, 3, 4] {
+        let mut f = File::of_own_edges();
+        let squares: Vec<usize> = (0..n).map(|_| beside(&mut f)).collect();
+        let b = one(&f.of(&[each(&squares)]), &plain());
+        assert_sheet(&b, n, 4 * n, "squares");
+        let meet = matches!(told(&b)[..], [Note::OpenEdgesMeet { .. }]);
+        assert_eq!(meet, n == 2, "{n} squares: {:?}", b.notes);
+        assert_eq!(told(&b).is_empty(), n > 2, "{n} squares");
+    }
+}
+
+/// Planes and the same faces as splines, far from the origin too, under each way to prove.
+#[test]
+fn a_cube_of_splines_or_far_away_is_the_same_solid() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for spline in [false, true] {
+            for at in [0.0, -3000.0] {
+                for (own, opts) in [(false, plain()), (true, closing())] {
+                    for k in 0..5 {
+                        let what =
+                            format!("{proofs:?}, spline {spline}, at {at}, own {own}, cut {k}");
+                        let mut f = File {
+                            own,
+                            spline,
+                            ..File::default()
+                        };
+                        let cube = f.cube(at, at + 10.0);
+                        let text = f.of(&[cuts(&cube)[k].clone()]);
+                        let mut r = imported_under(&text, &opts, proofs);
+                        assert_eq!((r.built.len(), r.unbuilt.len()), (1, 0), "{what}");
+                        let b = r.built.remove(0);
+                        assert_solid(&b, 6, 1000.0, 1e-5, &what);
+                        assert_eq!(b.body.edges().len(), 12, "{what}");
+                        assert!(told(&b).is_empty(), "{what}: {:?}", b.notes);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Faces that meet by three or more at an edge: two cells with one wall between them, and two cubes with
+/// one edge in common. Nothing closes on its own there, so nothing is solid, and the sheet says so. On
+/// shared edges the model is refused. A cube with the wall twice, each on edges of its own, is two solids.
+#[test]
+fn faces_that_meet_by_three_at_an_edge_are_told() {
+    for own in [false, true] {
+        for cells in [true, false] {
+            let what = format!("own edges {own}, two cells {cells}");
+            let mut f = File {
+                own,
+                ..File::default()
+            };
+            let mut faces = f.cube(0.0, 10.0);
+            let y = if cells { 0.0 } else { 10.0 };
+            let mut more = f.boxed([10.0, y, 0.0], [20.0, y + 10.0, 10.0], 0.0, false);
+            if cells {
+                more.remove(0);
+            }
+            faces.extend(more);
+            let of: Vec<u64> = faces.iter().map(|&x| x as u64).collect();
+            let text = f.of(&[each(&faces)]);
+            if own {
+                let b = one(&text, &closing());
+                assert_sheet(&b, faces.len(), 0, &what);
+                assert!(
+                    matches!(told(&b)[..], [Note::ClosedNotSolid { face: Some(f), .. }] if of.contains(&f)),
+                    "{what}: {:?}",
+                    b.notes
+                );
+            } else {
+                for opts in [plain(), closing()] {
+                    let r = imported(&text, &opts);
+                    assert_eq!((r.built.len(), r.unbuilt.len()), (0, 1), "{what}");
+                }
+            }
+        }
+    }
 }
 
 /// Sets `stop` when the faces, each built alone, are about to be sewn.

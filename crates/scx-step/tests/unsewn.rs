@@ -325,7 +325,11 @@ fn a_sheet_whose_sewing_is_refused_says_why_and_at_which_face() {
         let b = body_of(&text, &ReadOptions::default()).unwrap();
         assert!(b.unsewn.is_none());
         let meet = |n: &Note| matches!(n, Note::OpenEdgesMeet { .. });
-        assert!(b.notes.iter().all(meet), "{:?}", b.notes);
+        assert!(
+            !b.notes.is_empty() && b.notes.iter().all(meet),
+            "{:?}",
+            b.notes
+        );
     }
 }
 

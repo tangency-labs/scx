@@ -1161,8 +1161,8 @@ pub enum Note {
         with: u64,
     },
     /// Faces of a surface model close once their gaps are closed, and bound no solid: they enclose no
-    /// volume, cross each other or hold another sheet, or one set of them lies in another and touches
-    /// its wall or doesn't face as its hollow would. The body is the sheet of all its faces, joined.
+    /// volume, cross each other or hold another sheet, three or more of them meet at an edge, or one set
+    /// of them lies in another and touches its wall or doesn't face as its hollow would. The body is the sheet of all its faces, joined.
     /// Its area and its faces can be used, its volume can't: a caller who needs a solid has to take out
     /// or turn the faces round `face` in the program that wrote the file. Where faces close as the file
     /// writes them and are a solid, they stay one, and the body is what it is without its gaps closed.
