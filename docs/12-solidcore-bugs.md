@@ -11445,8 +11445,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a block 60 x 30 x 20 with a slot 8 wide (x from 26 to 34) and 1 deep across its edge, and two bores of radius 1.5 down through the block, their middles on the edge at x = 26 and x = 34. Both pieces of the edge get a chamfer or a round of 1.3, 2.5 or 4.
 - Truth: the whole edge blended first and the slot and the bores cut after. For the chamfers 2.5 and 4 by hand: 35460.299789 and 35190.402664.
 - solidcore (pin b30d8bc706, run in the case lab), too much by: chamfers 0.225452, 5.948562 and 39.759958; rounds 0.017449, 1.200871 and 6.459950. All valid.
-- scx (0.13.0): the same, but 27.647125 for the chamfer of 4. Issue #4789.
-- Row: PF14060. Evidence: the case lab, both bodies built in both kernels.
+- scx: right since #4789. The six come within 1e-6 of the whole edge blended first and the openings cut after, in both modes and both pick orders. 0.13.0 was off as solidcore is, but by 27.647125 for the chamfer of 4.
+- Row: PF14060. Evidence: scx-blend `tests/two_bores_one_slot.rs`, and the case lab, where both bodies were built in both kernels with 0.13.0.
 
 ### `chamfer-on-a-twisted-wall-off-its-distance`
 
