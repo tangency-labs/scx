@@ -835,7 +835,8 @@ struct Through {
     goes: Goes,
     /// The middle of its mouth's box on the support; `None` where the support is no plane.
     middle: Option<Point3>,
-    /// How far it runs from its mouth to the far end of the fill, at most ([`FillAhead`]).
+    /// The reach taken for it from its mouth to the far end of the fill ([`FillAhead::length`]): an estimate, no bound
+    /// for every run.
     far: f64,
     /// How far its prism goes behind the middle of its mouth, at most, where the cut is opened as it is there; `None`
     /// where the prism goes past the cut's end.
@@ -4426,11 +4427,13 @@ fn through(
 /// side of `normal`, so that it is the same cut whether the round or it is made first (scx issue 4036). `None`
 /// for any other, and for one whose line is the normal: it goes straight up from its mouth (row `PF7800`).
 ///
-/// They run along a line if none of them departs from its prism by more than the resolution between the mouth and the
-/// far end of the fill (`ahead`), as in a file with rounded coordinates. Every line that some of the walls give, and the
+/// They run along a line if none of them departs from its prism by more than the resolution over an estimated reach
+/// from the mouth to the far end of the fill (`ahead`), as in a file with rounded coordinates. For a support not read,
+/// and a chamfer by distance and angle whose section is not read, that is 1,000 body diagonals ([`NO_BOUND`]), so a
+/// small taper can send the cut straight up even where it would stay within the resolution over the fill itself. Every line that some of the walls give, and the
 /// normal, is tried, and the one with the smallest greatest departure is taken; of those alike the nearest to the
 /// normal. So neither the order of the faces nor the corner a cutter was drawn from counts. Also whether all walls run
-/// along it over the body's whole length.
+/// along it behind the mouth too, over the body's diagonal or the reach ahead if that is longer.
 ///
 /// perf: scx issue 4036: a certificate for each net at the mouth, and for `n` walls the lines of all pairs, each
 /// against the walls until one departs too far: up to `n³ / 2` comparisons for a straight hole.
@@ -4664,8 +4667,10 @@ fn diagonal(body: &Brep) -> f64 {
     own.max(body.resolution().zone().mm()).min(f64::MAX)
 }
 
-/// How many body's diagonals a run is taken for where nothing bounds it: so far only walls along one line to rounding
-/// stay by it, and all others count as a taper.
+/// How many body's diagonals a run is taken for where nothing bounds it. A choice, not a bound: over such a reach only
+/// walls along one line to rounding stay by it, and all others count as a taper, also those that would stay within the
+/// resolution over the fill itself. Square walls in a 10 mm cube, one off by 1e-8, depart by 1.7e-7 mm over the
+/// diagonal and by 1.7e-4 over this.
 const NO_BOUND: f64 = 1e3;
 
 /// What is ahead of a cut's mouth in the fills of the asked concave edges round its support, to tell how far it runs
@@ -4683,10 +4688,10 @@ struct FillAhead {
 
 /// One fill in its section, as a mouth sees it.
 struct FillSection {
-    /// How high its blend stands over the support, at most.
+    /// How high its blend stands over the support, at most; 0 where that is not told and `beside` counts alone.
     height: f64,
-    /// How far a run goes that ends on the edge's other face, at most, where that may stand higher than the blend;
-    /// else 0.
+    /// The reach taken for a run that ends on the edge's other face, where that may stand higher than the blend: the
+    /// body's diagonal, or [`NO_BOUND`] of them where the blend's height is not told. Else 0.
     beside: f64,
     /// For a straight edge between planes: the way from the edge along the support, how far from the edge the mouth
     /// begins, and the blend's feet, each along that way and up; with the ball's radius for a round.
@@ -4776,7 +4781,9 @@ impl FillAhead {
         })
     }
 
-    /// How far a cut runs along `run` from its mouth to the far end of the fills, at most.
+    /// The reach taken for a cut along `run` from its mouth to the far end of the fills. An estimate: by a fill's section
+    /// where it is read, else by its size and the body's diagonal, or [`NO_BOUND`] diagonals, which is no proof for a run
+    /// that leaves the stock.
     fn length(&self, run: Vec3) -> f64 {
         let far = |fill: &FillSection| fill.length(run, self.up);
         self.whole
@@ -4884,8 +4891,8 @@ impl FillSection {
         }
     }
 
-    /// How far a line along `run` goes from the mouth to the fill's far side, at most: from the end of the mouth nearest
-    /// to the edge, where it is longest. By the blend's section for a flat one, else by the fill's height.
+    /// The reach taken for a line along `run` from the mouth to the fill's far side: from the end of the mouth nearest
+    /// to the edge, where it is longest. By the blend's section for a flat one, else by the fill's height and `beside`.
     fn length(&self, run: Vec3, up: Vec3) -> f64 {
         let rise = run.dot(up).abs();
         let most = (self.height / rise).max(self.beside);
