@@ -219,21 +219,21 @@ fn a_parabolic_trough_thickens_to_its_closed_form() {
     );
 }
 
-/// A saddle between two skew lines: every rim is a line whose normals turn, so every wall is
-/// ruled between the line and a spline.
-#[test]
-fn a_saddle_thickens_between_ruled_walls() {
-    // S(u, v) = (10 u, 10 v, 4 (2u - 1)(2v - 1))
-    let sheet = sheet_of(
+/// The saddle `(10 a, 10 b, 4 (2a - 1)(2b - 1))` between two skew lines, with these weights.
+fn saddle(weights: Option<Vec<f64>>) -> Brep {
+    sheet_of(
         1,
         &[
             [[0.0, 0.0, 4.0], [0.0, 10.0, -4.0]],
             [[10.0, 0.0, -4.0], [10.0, 10.0, 4.0]],
         ],
-        None,
-    );
-    // a surface of mean curvature H and Gauss curvature K: the odd term in h is of H, whose
-    // integral is zero by symmetry; V = h A + h^3 / 3 (integral of K dA) over both sides.
+        weights,
+    )
+}
+
+/// The [`saddle`]'s area and the integral of its Gauss curvature `K`. The mean curvature's integral is
+/// zero by symmetry, so the layer of `h` to one side holds `h A + h^3 / 3 (integral of K dA)`.
+fn saddle_integrals() -> (f64, f64) {
     let (mut area, mut gauss) = (0.0, 0.0);
     let n = 400;
     for i in 0..n {
@@ -246,6 +246,15 @@ fn a_saddle_thickens_between_ruled_walls() {
             gauss -= 0.16 * 0.16 / (w * w.sqrt()) * cell;
         }
     }
+    (area, gauss)
+}
+
+/// A saddle between two skew lines: every rim is a line whose normals turn, so every wall is
+/// ruled between the line and a spline.
+#[test]
+fn a_saddle_thickens_between_ruled_walls() {
+    let sheet = saddle(None);
+    let (area, gauss) = saddle_integrals();
     for how in [Thicken::Out(mm(2.0)), Thicken::In(mm(2.0))] {
         let made = thick(&sheet, how).unwrap();
         sound(&made);
@@ -442,24 +451,29 @@ fn a_loop_whose_crossing_is_trimmed_away_thickens() {
     assert!(found.is_clean(), "{found:?}");
 }
 
-/// A twisted rational rim whose end weights differ has no wall ruled at even speed along its
-/// up edges: refused by name, before an offset is fitted.
+/// The saddle with the weights `p_i q_j` at its corners is the same surface at another speed, its rims
+/// lines as rational curves of unlike end weights: the same solid (row `PF13442`).
 #[test]
-fn a_twisted_rim_of_unequal_end_weights_is_refused() {
-    let sheet = sheet_of(
-        1,
-        &[
-            [[0.0, 0.0, 4.0], [0.0, 10.0, -4.0]],
-            [[10.0, 0.0, -4.0], [10.0, 10.0, 4.0]],
-        ],
-        Some(vec![1.0, 2.0, 1.0, 2.0]),
-    );
-    assert!(matches!(
-        thick(&sheet, Thicken::Out(mm(1.0))),
-        Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(
-            SheetWhy::Wall { .. }
-        )))
-    ));
+fn a_saddle_of_unlike_weights_thickens_as_one_of_none() {
+    let (area, gauss) = saddle_integrals();
+    for weights in [
+        [1.0, 2.0, 1.0, 2.0],
+        [1.0, 1.0, 0.25, 0.25],
+        [1.0, 2.0, 3.0, 6.0],
+    ] {
+        let sheet = saddle(Some(weights.to_vec()));
+        for (how, h) in [(Thicken::Out(mm(1.0)), 1.0), (Thicken::In(mm(2.0)), 2.0)] {
+            let name = format!("{weights:?} {how:?}");
+            let made = thick(&sheet, how).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let doc = Document::default();
+            let found = scx_check::check(&made, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert_eq!(found.class, Class::Solid, "{name}");
+            assert!(found.list.is_empty(), "{name}: {found:?}");
+            assert_eq!(faces(&made), [0, 6], "{name}");
+            let truth = h * area + h * h * h / 3.0 * gauss;
+            close(&name, vol(&made), truth, 5e-4);
+        }
+    }
 }
 
 /// The sections of #23139's dome at y = 0, 66, 160 and 240: the 16 control points of a closed

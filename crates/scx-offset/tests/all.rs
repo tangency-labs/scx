@@ -444,6 +444,7 @@ mod thicken_spline;
 mod thicken_spot_mark;
 mod thicken_tilted_rim;
 mod thicken_turned_walls;
+mod thicken_unlike_weights;
 mod thicken_walls_on_a_line;
 mod thin_wedge_thicken;
 mod thread_bands;

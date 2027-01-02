@@ -25,7 +25,7 @@ use scx_num::fmath::sin_cos;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_offset::{Join, Thicken, thicken};
 use scx_surface::Surface;
@@ -93,8 +93,17 @@ fn blossom(k: usize, i: usize) -> f64 {
     symmetric[k] / [1.0, 5.0, 10.0, 10.0, 5.0, 1.0][k]
 }
 
+/// What an arc of the rim is drawn as.
+#[derive(Debug, Clone, Copy)]
+enum Drawn {
+    /// The circle or the ellipse.
+    Conic,
+    /// Its exact rational spline, the last weight this much of the first.
+    Spline(f64),
+}
+
 /// The patch over the disc in the frame `at`, its rim in `arcs` edges from the angle `from`.
-fn patch(dome: &Dome, at: &Frame, arcs: u32, from: f64) -> Brep {
+fn patch(dome: &Dome, at: &Frame, arcs: u32, from: f64, drawn: Drawn) -> Brep {
     let (ex, ez) = (at.x().as_vec(), at.z().as_vec());
     let ey = ez.cross(ex);
     let mut net = Vec::new();
@@ -121,14 +130,32 @@ fn patch(dome: &Dome, at: &Frame, arcs: u32, from: f64) -> Brep {
     };
     let angle = |i: u32| from + core::f64::consts::TAU * f64::from(i) / f64::from(arcs);
     let n = arcs as usize;
+    let arc = |i: u32| match drawn {
+        Drawn::Conic => (rim.clone(), Extent1d::new(angle(i), angle(i + 1)).unwrap()),
+        Drawn::Spline(k) => {
+            let (a, b) = (angle(i), angle(i + 1));
+            let w = sin_cos(0.5 * (b - a)).1;
+            // where the tangents at the two ends meet
+            let (s, c) = sin_cos(0.5 * (a + b));
+            let mid = at.origin() + ex * (R * c / w) + ey * (dome.across * s / w);
+            let points = [rim.point(a), mid, rim.point(b)].map(Point3::to_array);
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let weights = vec![1.0, w * k.sqrt(), k];
+            let c = NurbsCurve::new(knots, points.to_vec(), Some(weights)).unwrap();
+            (Curve::Nurbs(Arc::new(c)), Extent1d::new(0.0, 1.0).unwrap())
+        }
+    };
     let body = SplineBody {
         points: (0..arcs).map(|i| rim.point(angle(i))).collect(),
         edges: (0..arcs)
-            .map(|i| SplineEdge {
-                curve: rim.clone(),
-                interval: Extent1d::new(angle(i), angle(i + 1)).unwrap(),
-                ends: [i as usize, (i as usize + 1) % n],
-                accuracy: None,
+            .map(|i| {
+                let (curve, interval) = arc(i);
+                SplineEdge {
+                    curve,
+                    interval,
+                    ends: [i as usize, (i as usize + 1) % n],
+                    accuracy: None,
+                }
             })
             .collect(),
         collapsed: Vec::new(),
@@ -192,8 +219,20 @@ fn volume_of(dome: &Dome, [down, up]: [f64; 2]) -> f64 {
 
 /// The patch thickened under both proofs: a solid with no finding `asked` for, of the truth's volume,
 /// a wall on every edge.
-fn holds(z: &Dome, at: &Frame, (arcs, from): (u32, f64), [down, up]: [f64; 2], asked: Scope) {
-    let sheet = patch(z, at, arcs, from);
+fn holds(z: &Dome, at: &Frame, rim: (u32, f64), by: [f64; 2], asked: Scope) {
+    holds_drawn(z, at, rim, by, asked, Drawn::Conic);
+}
+
+/// [`holds`] with the rim `drawn` so.
+fn holds_drawn(
+    z: &Dome,
+    at: &Frame,
+    (arcs, from): (u32, f64),
+    [down, up]: [f64; 2],
+    asked: Scope,
+    drawn: Drawn,
+) {
+    let sheet = patch(z, at, arcs, from, drawn);
     let mm = Length::from_mm;
     let how = if down == 0.0 {
         Thicken::Out(mm(up))
@@ -276,5 +315,16 @@ fn a_crowned_oval_thickens() {
     let z = over(8.0, 2, 0.0, 25.0);
     for h in [[0.0, 2.0], [2.0, 0.0]] {
         holds(&z, &Frame::WORLD, (4, 0.0), h, Scope::Import);
+    }
+}
+
+/// The rim as exact splines, whose weights are alike at the ends of an arc or not (row `PF13442`): the
+/// image on the offset net is a fit with no weights, and the wall stands between the two.
+#[test]
+fn a_crowned_disc_with_a_spline_rim_of_any_weights_thickens() {
+    let z = dome(12.0, 2, 0.0);
+    for (k, by) in [(0.25, [0.0, 2.0]), (4.0, [2.0, 0.0]), (1.001, [1.0, 1.0])] {
+        let (rim, drawn) = ((4, 0.0), Drawn::Spline(k));
+        holds_drawn(&z, &Frame::WORLD, rim, by, Scope::Full, drawn);
     }
 }

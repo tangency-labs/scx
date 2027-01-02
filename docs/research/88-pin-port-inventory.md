@@ -183223,3 +183223,31 @@ band's rounded ones. The closure never read the band's top again, so its loops c
   corner that hangs over costs a Boolean each, 6 ms, where a wrong body came before. Shells that drop the
   rounds: 8.4 to 8.9 ms before and after. sampled: none. pin-shape: none.
 - Tests: scx-local `delete_over_band.rs`, scx-offset `step_over_band.rs`.
+
+## PF13442 as built (2027-01-01): a thickened sheet whose rim has unlike weights at its ends (#4157)
+
+**Seen.** A flat sheet with an edge that is a rational spline, weighted 1, 1, 2 for a quarter circle, say: `Unsupported(Sheet(Wall))`. With the weights 1, `sqrt(1/2)`, 1, which draw the same circle, it built. A bent sheet and a crowned spline patch were refused the same way. The pieces `imprint_curves` makes of a longer curve have such weights.
+
+**Cause.** The wall on such a rim is ruled between the rim and its image. `spline_rim::even_ends` took a rational side only if its two end weights were equal, so that the wall runs at even speed along its two upright edges.
+
+**Cure.** That needs no equal weights along a side, only that the two sides weigh the same at each end.
+- A rim and its image under an affine map (on a plane, cylinder or sphere) have the same weights: they are ruled as they stand.
+- Where the two differ (a rational rim beside a fitted image), `spline_rim::level` multiplies the weights and weighted points of the side of lower degree by a linear function. That moves no point and no parameter, so the rim keeps its pcurve; the degree goes up by one.
+- A circle's or ellipse's exact form with unlike end weights is ruled as it stands too, where it was fitted before.
+
+**Limits.** Refused by the same name as before (`Sheet(Wall)`), since digits are lost there:
+- a weight, a weighted coordinate or the quotient of two end weights that is no normal number once a side's first weight is 1: weights that part by more than about 1e308. Two rows weighted 1e160, 1, 1e-160 had their end off by 0.0002 before this was asked;
+- the same numbers in the curve as given, and again once it is cut to the rim and before it is scaled: weights 1e-320, 2e-320, 3e-320 are 1, 2, 3 as parts of the first, but the curve given had already lost its digits, and the wall was 0.0014 off it. Like ends (`s, 2s, s`) are refused there too, where they were ruled before, 0.003 off;
+- a product that would pass degree 31;
+- two rows that don't weigh the same at their ends, to 8 roundings, as they are stored in the wall.
+
+**The rows are compared with what was given.** The cut, the product, a raised degree and inserted knots each round, and a heavy control point can make much of that. A line weighted 1, 2^52, 1 with a knot 2^-52 past the rim's end lost the heavy point's share when cut, and the wall was 2.86 mm off with nothing said.
+- The cut of a rim takes both factors from the knots (`trimmed_direct`).
+- Each row of the finished wall is compared with the curve it was made from, a spline rim as given and before its cut, at every parameter (`scx_nurbs::deviation::distance_by_weight`, a bound with its roundings). More than the body's resolution (1e-6 mm) apart, or no bound: refused as `Sheet(Wall)`. There is no bound where a factor of the comparison is no normal number: on knots 0, 0, 1, 1e308, 1e308 with a last weight of 1e24, a cut 2^-52 past 1 lost its factor before the weight multiplied it, and ended 0.69 mm off. A conic's row is compared with its form or fit.
+- The bound itself is not recorded: the record of a fitted image is that of its fit.
+
+**Pin.** Its ruled wall (`create_edge_edge_blend`, `create_ruled_surface`) has no test of the weights, and it builds such sheets: at ad0b97bd24 a saddle with corners 4 up and down, by 1, has 118.38355 to 118.38358 for the weights none, 1:2, 4:1 and 1:2:3:6 (118.38358 by hand), and a flat quarter ring between a circle of 8 and a chord, by 2, has 91.530963 to 91.530967 for three sets of weights (91.530965).
+
+- sampled: none. retries: none. splits: none. slow-downs: none known; the product is charged by the square of its side's points, on sheets that were refused before.
+- A test held the old refusal (`a_twisted_rim_of_unequal_end_weights_is_refused`). Its sheet is the saddle of the test beside it, drawn at another speed, and is held to that one's volume now.
+- Tests: `scx-offset/tests/thicken_unlike_weights.rs`, `thicken_round_patch.rs` (a spline rim), `thicken_spline.rs` (the saddle), and those of `level` and `ruled` in `spline_rim.rs`.
