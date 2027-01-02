@@ -102,7 +102,7 @@ impl InsertError {
                     see(Name::Edge(across));
                 }
             }
-            Self::FlatTouch { edges, .. } => edges.iter_mut().for_each(|e| see(Name::Edge(e))),
+            Self::FlatTouch { edges, .. } | Self::FlatPast { edges, .. } => edges.iter_mut().for_each(|e| see(Name::Edge(e))),
             Self::BandsCross {
                 edges,
                 past_ends,

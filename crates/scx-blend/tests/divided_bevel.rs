@@ -561,7 +561,7 @@ fn two_unlike_rounds_higher_than_the_block_roll_past_as_the_larger() {
                     ..BlendOptions::default()
                 };
                 let e = blended(&b, &wide, &roll, proofs).unwrap_err();
-                refused_on(&b, &wide, &e, &format!("{line:?} {nets} {proofs:?}"));
+                refused_past(&b, &wide, &e, &format!("{line:?} {nets} {proofs:?}"));
             }
             let kept = blended(
                 &b,
@@ -574,6 +574,79 @@ fn two_unlike_rounds_higher_than_the_block_roll_past_as_the_larger() {
                 "{line:?} {nets}"
             );
         }
+    }
+}
+
+/// `e` says that the one round of the picks is not built, and names `b`'s own flat and both picks.
+fn refused_past(b: &Brep, asks: &[BlendAsk], e: &InsertError, what: &str) {
+    let InsertError::FlatPast { face, edges } = e else {
+        panic!("{what}: {e:?}");
+    };
+    assert!(b.face(*face).is_some(), "{what}: {e:?}");
+    for a in asks {
+        assert!(a.edges.iter().any(|x| edges.contains(x)), "{what}: {e:?}");
+    }
+}
+
+/// A side as wide as the bevel is no narrower one, whatever rounding says: three frames of one block whose
+/// bevel and lower side are both 125/16 wide, every coordinate an exact binary fraction. The lower round is
+/// wider than the side by itself, so the pair is refused in each. A side shown narrower keeps the two rounds
+/// built before, one shown wider is refused.
+#[test]
+fn a_side_as_wide_as_the_bevel_is_not_called_narrower() {
+    let roll = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    let try_all =
+        |b: &Brep, [top, side]: [[f64; 2]; 2], [r, s]: [f64; 2], kept: bool, what: &str| {
+            let mut asks = vec![
+                ask(pieces(b, top), Size::Radius(mm(r))),
+                ask(pieces(b, side), Size::Radius(mm(s))),
+            ];
+            assert!(asks.iter().all(|a| a.edges.len() == 1), "{what}");
+            for _ in 0..2 {
+                for proofs in MODES {
+                    let what = format!("{what} {proofs:?}");
+                    match blended(b, &asks, &roll, proofs) {
+                        Ok(got) if kept => {
+                            // the two rounds cut one after the other left 25452.4122 at the tie itself
+                            let is = vol(&got.done.body);
+                            assert!((is - 25_452.412).abs() < 1.0, "{what}: {is}");
+                            assert!(clean(&got.done.body), "{what}");
+                            assert_eq!(smaller(&got), 0, "{what}");
+                        }
+                        Err(e) if !kept => refused_past(b, &asks, &e, &what),
+                        Ok(got) => panic!("{what}: built {}", vol(&got.done.body)),
+                        Err(e) => panic!("{what}: {e}"),
+                    }
+                }
+                asks.reverse();
+            }
+        };
+    for (a, b) in [(25.0, 0.0), (15.0, 20.0), (7.0, 24.0)] {
+        for by in [-1e-4, 0.0, 1e-4] {
+            let map = |[x, y]: [f64; 2]| [(a * x - b * y) / 16.0, (b * x + a * y) / 16.0];
+            let (top, side) = ([3.0, 9.0 + by], [0.0, 5.0 + by]);
+            let at = [[0.0, 0.0], [40.0, 0.0], [40.0, 9.0 + by], top, side].map(map);
+            let what = format!("frame {a} {b} by {by}");
+            let sizes = [225.0 / 16.0, 475.0 / 16.0];
+            try_all(&pulled(&at), [map(top), map(side)], sizes, by < 0.0, &what);
+        }
+    }
+    let low = 72.0_f64.sqrt();
+    for off in [0.0, 1000.0] {
+        let map = |[x, y]: [f64; 2]| [x + off, y + off];
+        let (top, side) = ([6.0, 6.0 + low], [0.0, low]);
+        let at = [[0.0, 0.0], [40.0, 0.0], [40.0, 6.0 + low], top, side].map(map);
+        let what = format!("moved by {off}");
+        try_all(
+            &pulled(&at),
+            [map(top), map(side)],
+            [9.0, 22.0],
+            false,
+            &what,
+        );
     }
 }
 
