@@ -125,7 +125,11 @@ use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 use std::sync::Arc;
 
+mod beside;
 pub(super) mod rings;
+
+use beside::on_their_knots;
+pub(super) use beside::{BesideKnots, knots_beside};
 
 use super::across::{
     AcrossFace, BREAK_GAP, Fields, MAX_SPANS, Mesh, Place, SAMPLES, creased_corner, held_edges,
@@ -158,11 +162,6 @@ const REFIT_FIRST: usize = 8;
 const MAX_LEAVES: usize = 4096;
 /// The relative agreement of the weights' ratios on the exact path.
 const WEIGHT_AGREEMENT: f64 = 1e-10;
-/// An operator's own knot this close beside a curve's is put on it ([`knots_beside`]). In a span
-/// thinner than about 1e-10 the rounding of the control points shows as a wrong curvature (#4463);
-/// the rest is room for larger coordinates. The surface goes through the curves either way.
-const KNOT_BESIDE: f64 = 1e-7;
-
 /// Knots of two parts this close are one ([`knots_met`]): 16 roundings of a parameter near 1. A
 /// knot is a curve's own or a mean of common parameters, themselves means of the curves'
 /// crossings, so two ways to one knot differ by a few roundings. No distance is bounded by it.
@@ -449,82 +448,84 @@ fn lone(
         .collect::<Result<Vec<bool>, PatchError>>()?
         .into_iter()
         .all(|x| x);
-    let mut per_span = REFIT_FIRST;
-    let mut reached = SpanBound::Unbounded;
     let maps = strands
         .iter()
         .map(|c| Monotone::new(&at, &ends_at(c.own.first().copied().unwrap_or(u0))))
         .collect::<Result<Vec<_>, _>>();
-    let (surface, bounds, fit) = loop {
-        let (rows, sites) = if exact {
-            let rows: Vec<NurbsCurve<4>> = strands.iter().map(|c| c.work.clone()).collect();
-            (rows, None)
-        } else {
-            if !refit_room(per_span, at.len()) {
+    let (surface, (bounds, fit)) = on_their_knots(budget, stop, |beside, budget| {
+        let mut per_span = REFIT_FIRST;
+        let mut reached = SpanBound::Unbounded;
+        loop {
+            let (rows, sites) = if exact {
+                let rows: Vec<NurbsCurve<4>> = strands.iter().map(|c| c.work.clone()).collect();
+                (rows, None)
+            } else {
+                if !refit_room(per_span, at.len()) {
+                    return Err(PatchError::Refused(PatchRefusal::PastTolerance {
+                        bound: reached,
+                    }));
+                }
+                let maps = maps.as_ref().map_err(Clone::clone)?;
+                let sites = samples(&at, per_span);
+                let mut rows = Vec::with_capacity(m);
+                for ((c, map), &v) in strands.iter().zip(maps).zip(&v_at) {
+                    let [start, end] = super::ends(&c.rail)?;
+                    let crossing = c.point(c.own.first().copied().unwrap_or(u0))?;
+                    let middle = crossing.lerp(across.point(v)?, 0.5);
+                    let points = if at.len() == 3 {
+                        vec![start, middle, end]
+                    } else {
+                        vec![start, end]
+                    };
+                    let placed = Placed::new(c, map, &at, |i: usize| points.get(i).copied())?;
+                    rows.push(refitted(&placed, [None, None], &sites, ParamAxis::U)?);
+                }
+                (rows, Some(sites))
+            };
+            // A side the curve across leaves uncrossed, where every section ends at one point, is
+            // that point, as in a loft (#27655, solidcraft#17053: two sections that meet at one
+            // end and the curve across their other ends). Left so, `V - T` carries the curve's sag
+            // along the patch to it, and sections met only to rounding leave a side that long.
+            let surface = met_ends(
+                across_one(&rows, &across.work, &v_at, u0, beside, budget, stop)?,
+                &strands,
+                [u0 != 0.0, u0 != 1.0],
+                zone,
+            )?;
+            let mut bounds = Vec::with_capacity(m + 1);
+            reached = SpanBound::Bounded(Length::from_mm(0.0));
+            for (k, (c, &v)) in strands.iter().zip(&v_at).enumerate() {
+                let nodes = match (&sites, &maps) {
+                    (Some(sites), Ok(maps)) => {
+                        let map = maps.get(k).ok_or(defect("a section's map"))?;
+                        mapped(map, sites, &surface, ParamAxis::U, c, budget, stop)?
+                    }
+                    _ => alongside(c, &at, surface.knots(ParamAxis::U), budget, stop)?,
+                };
+                let b = bound(&surface, c, &nodes, |x| [x, v], accuracy, budget, stop)?;
+                reached = worse(reached, b);
+                bounds.push(b);
+            }
+            let on = alongside(&across, &v_at, surface.knots(ParamAxis::V), budget, stop)?;
+            let b = bound(&surface, &across, &on, |x| [u0, x], accuracy, budget, stop)?;
+            reached = worse(reached, b);
+            bounds.push(b);
+            if within(&bounds, accuracy.length().mm()) {
+                let fit = if exact {
+                    GordonFit::Exact
+                } else {
+                    GordonFit::Refitted { points: per_span }
+                };
+                return Ok((surface, (bounds, fit)));
+            }
+            if exact {
                 return Err(PatchError::Refused(PatchRefusal::PastTolerance {
                     bound: reached,
                 }));
             }
-            let maps = maps.as_ref().map_err(Clone::clone)?;
-            let sites = samples(&at, per_span);
-            let mut rows = Vec::with_capacity(m);
-            for ((c, map), &v) in strands.iter().zip(maps).zip(&v_at) {
-                let [start, end] = super::ends(&c.rail)?;
-                let crossing = c.point(c.own.first().copied().unwrap_or(u0))?;
-                let middle = crossing.lerp(across.point(v)?, 0.5);
-                let points = if at.len() == 3 {
-                    vec![start, middle, end]
-                } else {
-                    vec![start, end]
-                };
-                let placed = Placed::new(c, map, &at, |i: usize| points.get(i).copied())?;
-                rows.push(refitted(&placed, [None, None], &sites, ParamAxis::U)?);
-            }
-            (rows, Some(sites))
-        };
-        // A side the curve across leaves uncrossed, where every section ends at one point, is
-        // that point, as in a loft (#27655, solidcraft#17053: two sections that meet at one
-        // end and the curve across their other ends). Left so, `V - T` carries the curve's sag
-        // along the patch to it, and sections met only to rounding leave a side that long.
-        let surface = met_ends(
-            across_one(&rows, &across.work, &v_at, u0, budget, stop)?,
-            &strands,
-            [u0 != 0.0, u0 != 1.0],
-            zone,
-        )?;
-        let mut bounds = Vec::with_capacity(m + 1);
-        reached = SpanBound::Bounded(Length::from_mm(0.0));
-        for (k, (c, &v)) in strands.iter().zip(&v_at).enumerate() {
-            let nodes = match (&sites, &maps) {
-                (Some(sites), Ok(maps)) => {
-                    let map = maps.get(k).ok_or(defect("a section's map"))?;
-                    mapped(map, sites, &surface, ParamAxis::U, c, budget, stop)?
-                }
-                _ => alongside(c, &at, surface.knots(ParamAxis::U), budget, stop)?,
-            };
-            let b = bound(&surface, c, &nodes, |x| [x, v], accuracy, budget, stop)?;
-            reached = worse(reached, b);
-            bounds.push(b);
+            per_span *= 2;
         }
-        let on = alongside(&across, &v_at, surface.knots(ParamAxis::V), budget, stop)?;
-        let b = bound(&surface, &across, &on, |x| [u0, x], accuracy, budget, stop)?;
-        reached = worse(reached, b);
-        bounds.push(b);
-        if within(&bounds, accuracy.length().mm()) {
-            let fit = if exact {
-                GordonFit::Exact
-            } else {
-                GordonFit::Refitted { points: per_span }
-            };
-            break (surface, bounds, fit);
-        }
-        if exact {
-            return Err(PatchError::Refused(PatchRefusal::PastTolerance {
-                bound: reached,
-            }));
-        }
-        per_span *= 2;
-    };
+    })?;
     let one_bound = bounds
         .last()
         .copied()
@@ -559,6 +560,7 @@ fn across_one(
     across: &NurbsCurve<4>,
     v_at: &[f64],
     u0: f64,
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<NurbsSurface<3>, PatchError> {
@@ -573,7 +575,7 @@ fn across_one(
     }
     let q = CROSS_DEGREE.min(rows.len() - 1);
     let compatible = CompatibleCurves::from_curves(&scaled_rows).map_err(PatchError::Compatible)?;
-    let kv = knots_beside(v_at, q, [0, 0], [across], budget, stop)?;
+    let kv = knots_beside(v_at, q, [0, 0], [across], beside, budget, stop)?;
     let l1 = interpolate_rows_on(&compatible, &kv, v_at, &Edge::Point, &Edge::Point)
         .map_err(PatchError::Fit)?;
     let t = l1.iso(ParamAxis::U, u0).map_err(PatchError::Surface)?;
@@ -1187,12 +1189,30 @@ fn runs_on(
 
 /// The network's surface, exact where the crossings allow and no strength is other than 1
 /// (a strength moves the cross curves off their own parameters), refitted otherwise: the
-/// surface, each curve's bound, the fit and the tolerances the held fields were fitted to.
+/// surface, each curve's bound, the fit and the tolerances the held fields were fitted to. On the
+/// curves' knots where that is nearly the same surface ([`on_their_knots`]).
 #[allow(clippy::type_complexity)]
 fn build(
     net: &Network,
     accuracy: Accuracy,
     holds: Option<&Holds<'_>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit, Tols), PatchError> {
+    let (surface, (bounds, fit, tols)) = on_their_knots(budget, stop, |beside, budget| {
+        let (surface, bounds, fit, tols) = build_on(net, accuracy, holds, beside, budget, stop)?;
+        Ok((surface, (bounds, fit, tols)))
+    })?;
+    Ok((surface, bounds, fit, tols))
+}
+
+/// [`build`] with the operators' knots where `beside` says.
+#[allow(clippy::type_complexity)]
+fn build_on(
+    net: &Network,
+    accuracy: Accuracy,
+    holds: Option<&Holds<'_>>,
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit, Tols), PatchError> {
@@ -1210,6 +1230,7 @@ fn build(
                 &net.v_at,
                 net.round.is_some(),
                 holds,
+                beside,
                 budget,
                 stop,
             )?),
@@ -1222,10 +1243,10 @@ fn build(
             if within(&bounds, zone) {
                 Ok((surface, bounds, GordonFit::Exact, tols))
             } else {
-                refit(net, accuracy, holds, budget, stop)
+                refit(net, accuracy, holds, beside, budget, stop)
             }
         }
-        None => refit(net, accuracy, holds, budget, stop),
+        None => refit(net, accuracy, holds, beside, budget, stop),
     }
 }
 
@@ -2571,28 +2592,32 @@ fn blend(
     v_at: &[f64],
     round: bool,
     holds: Option<&Holds<'_>>,
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, Tols), PatchError> {
     let (m, n) = (us.len(), vs.len());
     let mut tols = [[None; 2]; 2];
     if round {
-        return Ok((blend_round(us, vs, grid, u_at, v_at, budget, stop)?, tols));
+        return Ok((
+            blend_round(us, vs, grid, u_at, v_at, beside, budget, stop)?,
+            tols,
+        ));
     }
     let (l1, l2, t, e) = if let Some(h) = holds {
-        let (parts, held) = held_parts(us, vs, grid, u_at, v_at, h, budget, stop)?;
+        let (parts, held) = held_parts(us, vs, grid, u_at, v_at, h, beside, budget, stop)?;
         tols = held;
         parts
     } else {
         let p = CROSS_DEGREE.min(n - 1);
         let cols = CompatibleCurves::from_curves(vs).map_err(PatchError::Compatible)?;
-        let ku = knots_beside(u_at, p, [0, 0], us, budget, stop)?;
+        let ku = knots_beside(u_at, p, [0, 0], us, beside, budget, stop)?;
         let l2 = interpolate_rows_on(&cols, &ku, u_at, &Edge::Point, &Edge::Point)
             .map_err(PatchError::Fit)?
             .swapped();
         let q = CROSS_DEGREE.min(m - 1);
         let rows = CompatibleCurves::from_curves(us).map_err(PatchError::Compatible)?;
-        let kv = knots_beside(v_at, q, [0, 0], vs, budget, stop)?;
+        let kv = knots_beside(v_at, q, [0, 0], vs, beside, budget, stop)?;
         let l1 = interpolate_rows_on(&rows, &kv, v_at, &Edge::Point, &Edge::Point)
             .map_err(PatchError::Fit)?;
         // The tensor grid: row l along u, column k along v.
@@ -2625,13 +2650,14 @@ fn blend_round(
     grid: &[H],
     u_at: &[f64],
     v_at: &[f64],
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<NurbsSurface<3>, PatchError> {
     let (m, n) = (us.len(), vs.len());
     let q = CROSS_DEGREE.min(m - 1);
     let rows = CompatibleCurves::from_curves(us).map_err(PatchError::Compatible)?;
-    let kv = knots_beside(v_at, q, [0, 0], vs, budget, stop)?;
+    let kv = knots_beside(v_at, q, [0, 0], vs, beside, budget, stop)?;
     let l1 = interpolate_rows_on(&rows, &kv, v_at, &Edge::Point, &Edge::Point)
         .map_err(PatchError::Fit)?;
     let mut parts = vec![l1];
@@ -2869,58 +2895,6 @@ fn across_knots(at: &[f64], degree: usize, ends: [usize; 2]) -> Result<KnotVecto
     })
 }
 
-/// [`across_knots`], an inner knot within [`KNOT_BESIDE`] of an inner knot of the curves `along`
-/// moved onto the nearest of those: the curves cross the surface in the same direction, and
-/// beside one of theirs the operator's knot is free. Left where it is if two would become one.
-/// The knots of `along` are paid for before they are read.
-pub(super) fn knots_beside<'c>(
-    at: &[f64],
-    degree: usize,
-    ends: [usize; 2],
-    along: impl IntoIterator<Item = &'c NurbsCurve<4>>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<KnotVector, PatchError> {
-    let own = across_knots(at, degree, ends)?;
-    if own.interior_breakpoints().next().is_none() {
-        return Ok(own);
-    }
-    let along: Vec<_> = along.into_iter().collect();
-    let count = along.iter().map(|c| c.knot_vector().knots().len()).sum();
-    pace::pay(budget, stop, count)?;
-    let mut theirs: Vec<f64> = along
-        .into_iter()
-        .flat_map(|c| c.knot_vector().interior_breakpoints().map(|(k, _)| k))
-        .collect();
-    theirs.sort_by(f64::total_cmp);
-    let (lo, hi) = (own.domain().min(), own.domain().max());
-    let moved: Vec<f64> = own
-        .knots()
-        .iter()
-        .map(|&k| {
-            if k <= lo || k >= hi {
-                return k;
-            }
-            let i = theirs.partition_point(|t| *t < k);
-            let near = [i.checked_sub(1), Some(i)]
-                .into_iter()
-                .flatten()
-                .filter_map(|i| theirs.get(i).copied())
-                .min_by(|a, b| (a - k).abs().total_cmp(&(b - k).abs()));
-            near.filter(|t| (t - k).abs() <= KNOT_BESIDE).unwrap_or(k)
-        })
-        .collect();
-    let apart = own
-        .knots()
-        .windows(2)
-        .zip(moved.windows(2))
-        .all(|(a, b)| matches!((a, b), ([a, c], [b, d]) if a == c || b < d));
-    if !apart || moved == own.knots() {
-        return Ok(own);
-    }
-    KnotVector::new(degree, moved).map_err(PatchError::Compatible)
-}
-
 /// `curves` skinned across `at` on the operator's knots `kv`, the derivative curves `fields[e]`
 /// held at end `e` (all made compatible with the curves first).
 fn skin(
@@ -3061,6 +3035,7 @@ fn held_parts(
     u_at: &[f64],
     v_at: &[f64],
     h: &Holds<'_>,
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<
@@ -3108,6 +3083,7 @@ fn held_parts(
         [0, m],
         h.size,
         h.zone,
+        beside,
         budget,
         stop,
     )?;
@@ -3121,6 +3097,7 @@ fn held_parts(
         [m, 0],
         h.size,
         h.zone,
+        beside,
         budget,
         stop,
     )?;
@@ -3137,8 +3114,24 @@ fn held_parts(
         let held = f.iter().flatten();
         held.flat_map(|(f, _)| f.iter().cloned()).collect()
     };
-    let ku = knots_beside(u_at, p, ov, us.iter().chain(&fields(&fu)), budget, stop)?;
-    let kv = knots_beside(v_at, q, ou, vs.iter().chain(&fields(&fv)), budget, stop)?;
+    let ku = knots_beside(
+        u_at,
+        p,
+        ov,
+        us.iter().chain(&fields(&fu)),
+        beside,
+        budget,
+        stop,
+    )?;
+    let kv = knots_beside(
+        v_at,
+        q,
+        ou,
+        vs.iter().chain(&fields(&fv)),
+        beside,
+        budget,
+        stop,
+    )?;
     // The twist at each corner both ways: the mean of the two fields' derivatives there.
     let mut twist = [[None::<H>; 2]; 2];
     if both {
@@ -3520,6 +3513,7 @@ fn refit(
     net: &Network,
     accuracy: Accuracy,
     holds: Option<&Holds<'_>>,
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit, Tols), PatchError> {
@@ -3615,6 +3609,7 @@ fn refit(
             &net.v_at,
             net.round.is_some(),
             holds,
+            beside,
             budget,
             stop,
         )?;
@@ -4034,8 +4029,7 @@ mod tests {
     use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
     use super::{
-        BREAK_GAP, KNOT_BESIDE, KNOT_ROUNDING, PatchError, Strand, across_knots, crossings,
-        joints_met, knots_beside, samples, summed,
+        BREAK_GAP, KNOT_ROUNDING, PatchError, Strand, crossings, joints_met, samples, summed,
     };
 
     /// The Bezier curve of `points`.
@@ -4044,35 +4038,6 @@ mod tests {
         let mut knots = vec![0.0; p + 1];
         knots.extend(vec![1.0; p + 1]);
         NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points.to_vec(), None).unwrap()
-    }
-
-    /// An operator's knot goes onto a curve's within the limit and stays, to the last bit, past it
-    /// and where two would become one.
-    #[test]
-    fn a_knot_beside_a_curves_own_is_put_on_it() {
-        let with_knot = |k: f64| {
-            let kv = KnotVector::new(1, vec![0.0, 0.0, k, 1.0, 1.0]).unwrap();
-            NurbsCurve::new(kv, vec![[0.0, 0.0, 0.0, 1.0]; 3], None).unwrap()
-        };
-        let beside = |at: &[f64], along: &[NurbsCurve<4>]| {
-            knots_beside(at, 3, [0, 0], along, &mut Budget::unlimited(), &Stop::new()).unwrap()
-        };
-        let even = [0.0, 0.25, 0.5, 0.75, 1.0];
-        let own = across_knots(&even, 3, [0, 0]).unwrap();
-        for (off, moves) in [(0.99 * KNOT_BESIDE, true), (1.01 * KNOT_BESIDE, false)] {
-            for k in [0.5 - off, 0.5 + off] {
-                let got = beside(&even, &[with_knot(0.25), with_knot(k)]);
-                let mut want = own.knots().to_vec();
-                if moves {
-                    want[4] = k;
-                }
-                assert_eq!(got.knots(), want);
-            }
-        }
-        let close = [0.0, 0.5, 0.5 + 1e-7, 0.5 + 2e-7, 0.5 + 2.4e-7, 1.0];
-        let own = across_knots(&close, 3, [0, 0]).unwrap();
-        let got = beside(&close, &[with_knot(0.5 + 1.4e-7)]);
-        assert_eq!(got.knots(), own.knots());
     }
 
     /// A cubic on `[0, 1]` with the inner `knots`, each held as often as it says.

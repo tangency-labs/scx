@@ -89,8 +89,8 @@ use scx_surface::{KeptSide, NoSide, Surface};
 
 use super::folds::{Doubled, FOLD_EXTRA_CELLS, FoldCheck, check_folds, doubled, regular, turns};
 use super::gordon::{
-    CROSS_DEGREE, LOFT_NODES, Strand, knots_beside, loft_curves_within, loft_face_of, loft_strands,
-    met_ends, skin_surface,
+    BesideKnots, CROSS_DEGREE, LOFT_NODES, Strand, knots_beside, loft_curves_within, loft_face_of,
+    loft_strands, met_ends, skin_surface,
 };
 use super::{PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect};
 use crate::Made;
@@ -2323,6 +2323,7 @@ pub(super) fn network_holds(
     first: [usize; 2],
     size: f64,
     zone: f64,
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fields, PatchError> {
@@ -2383,7 +2384,7 @@ pub(super) fn network_holds(
             (&[row], [_]) => (vec![row, row], &[0.0, 1.0][..]),
             _ => (rows, u_at),
         };
-        let kv = knots_beside(fix_at, p, [0, 0], us, budget, stop)?;
+        let kv = knots_beside(fix_at, p, [0, 0], us, beside, budget, stop)?;
         let fix = interpolate_on(&kv, &rows, fix_at, &End::Point, &End::Point)
             .map_err(|cause| {
                 PatchError::Fit(SurfaceFitError::Fit {

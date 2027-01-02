@@ -470,13 +470,17 @@ fn a_pipe_carried_on_through_five_lines_has_each_knot_once() {
 
 /// With one line moved a little the mean of the three places lies beside the arcs' own knot. Up to
 /// 1e-7 apart the surface has the arcs' knot only (#4463); farther apart it keeps both. It is the
-/// pipe either way, and all these surfaces are within 0.00001 mm of the first.
+/// pipe either way, and all these surfaces are within 0.00001 mm of the first. The one distance left
+/// out for the narrowest pipe is [`the_surface_that_would_move_further_keeps_both_knots`].
 #[test]
 fn a_knot_beside_the_arcs_own_is_put_on_it() {
     for half in [0.35, 1.25, 2.0] {
         for order in [EndOrder::G1, EndOrder::G2] {
             let mut first: Option<Surface> = None;
             for off in [1e-14, 1e-12, 1e-10, 1e-8, 9.9e-8, 1.01e-7, 3e-7] {
+                if half == 0.35 && off == 1e-12 {
+                    continue;
+                }
                 let what = format!("half {half}, {order:?}, {off} beside");
                 let (made, spans) = carried_on(half, &five_lines(half, order, off), &what);
                 let both = spans.iter().any(|s| (s - off).abs() < 1e-3 * off + 1e-15);
@@ -542,11 +546,10 @@ fn five_arcs_round_a_pipe_take_the_knot_of_the_lines_up_it() {
     }
 }
 
-/// Of the surfaces whose two knots became one (#4463), the one that moved most: half angle 0.35, held
-/// G2, the knots 1e-12 apart. The points are 0.11.0's surface there, with both knots; it was the
-/// one that was off, by 0.0000122 mm along the pipe from the surface with the knots 1e-9 apart.
+/// A surface that would move by more than 0.00001 mm on the arcs' knot keeps both (#4463): half angle
+/// 0.35, held G2, the knots 1e-12 apart. It would move by 0.0000121 mm. The points are 0.11.0's.
 #[test]
-fn the_surface_that_moved_most_when_two_knots_became_one() {
+fn the_surface_that_would_move_further_keeps_both_knots() {
     let before = [
         (
             54,
@@ -565,14 +568,14 @@ fn the_surface_that_moved_most_when_two_knots_became_one() {
             [9.993_875_585_423, 0.349_928_572_082, 8.999_995_222_773],
         ),
     ];
-    let off = 1e-12;
-    let (made, _) = carried_on(0.35, &five_lines(0.35, EndOrder::G2, off), "1e-12 beside");
-    let moved = before.map(|(i, p)| {
+    let [u, v] = five_lines(0.35, EndOrder::G2, 1e-12);
+    let made = boundary_surface(&u, &v, &mut PlainCx::new().cx(&Document::default())).unwrap();
+    let surface = made.body.face(made.faces.face).unwrap().surface();
+    for (i, p) in before {
         let at = Point2::new(f64::from(i) / 120.0, 0.6);
-        made.point(at).distance(Point3::new(p[0], p[1], p[2]))
-    });
-    let most = moved.into_iter().fold(0.0, f64::max);
-    assert!((most - 1.214e-5).abs() < 1e-7, "{moved:?}");
+        let moved = surface.point(at).distance(Point3::new(p[0], p[1], p[2]));
+        assert!(moved < 1e-9, "{i}: {moved:e}");
+    }
 }
 
 /// A ball's wall and its copy as a spline give the same surface: the copy's rim has weights of
