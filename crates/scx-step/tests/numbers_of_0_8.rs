@@ -29,7 +29,7 @@ struct Known {
     faces: usize,
 }
 
-const FILES: [Known; 13] = [
+const FILES: [Known; 16] = [
     // A half rod with a wall of no width (#121) between two edges on one arc of a closed spline.
     // 0.8.0 refused the solid and gave the sheet of all five faces.
     Known {
@@ -195,6 +195,41 @@ const FILES: [Known; 13] = [
         kind: SolidOrSheet::Solid,
         faces: 6,
     },
+    // The cube with edges on lines and a step of exactly the resolution (#124). 0.8.0 had the same faces,
+    // two edges fewer.
+    Known {
+        name: "edge_of_the_resolution",
+        text: include_str!("numbers_of_0_8/edge_of_the_resolution.step"),
+        shells: &[&[52, 76, 100, 124, 148, 168, 182, 196]],
+        had: &[52, 76, 100, 124, 148, 168, 182, 196],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 8,
+    },
+    // A block with a round boss 5e-6 high. 0.8.0 kept the boss's wall (#135).
+    Known {
+        name: "thin_round_wall",
+        text: include_str!("numbers_of_0_8/thin_round_wall.step"),
+        shells: &[&[124, 128, 135, 145, 157, 169, 181, 193]],
+        had: &[124, 128, 135, 145, 157, 169, 181, 193],
+        had_closed: None,
+        gone: &[135],
+        kind: SolidOrSheet::Solid,
+        faces: 7,
+    },
+    // A ring in four faces on one spline whose ends are 2e-8 apart both ways. 0.8.0 refused the faces
+    // over its start, and gave the sheet of the one that is not.
+    Known {
+        name: "spline_ring_ends_apart",
+        text: include_str!("numbers_of_0_8/spline_ring_ends_apart.step"),
+        shells: &[&[145, 152, 159, 166]],
+        had: &[145],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 4,
+    },
 ];
 
 fn opened(text: &str, opts: &ReadOptions, proofs: Proofs) -> Built {
@@ -283,5 +318,20 @@ fn named(b: &Built, had: &[u64], gone: &[u64], what: &str) {
         );
     } else {
         assert_eq!(past, Some(OldFace::None), "{what}");
+    }
+}
+
+/// A plate of 10 by 10 by 5e-6, of which 0.8.0 made a solid of two faces back to back (#44 and #72), is
+/// refused now. Where it is kept as surfaces the two numbers name these faces.
+#[test]
+fn the_two_numbers_of_a_thin_plate_name_its_faces() {
+    let text = include_str!("numbers_of_0_8/thin_plate.step");
+    let opts = ReadOptions::default().keeping_refused_as_surfaces();
+    for opts in [opts, opts.healing().closing_gaps()] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let b = opened(text, &opts.numbering_by(Numbering::V0_8), proofs);
+            assert_eq!(b.kind, SolidOrSheet::Sheet);
+            named(&b, &[44, 72], &[], "thin plate");
+        }
     }
 }

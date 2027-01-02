@@ -114,6 +114,9 @@ struct Reading<'a> {
     asm: Assembler<'a>,
     /// The vertices made one and the edges collapsed ([`Reading::joins`]).
     joins: Joins,
+    /// The edges left where slivers went, whose two faces may lie on each other
+    /// ([`slivers::on_one_side`]).
+    left: BTreeSet<u64>,
     /// The key of each `POLY_LOOP` side, by its two `CARTESIAN_POINT`s (lower id first):
     /// sides no entity names, so each is keyed past the file's last entity
     /// ([`Reading::poly_loop`]).
@@ -1684,6 +1687,7 @@ fn run_under(
                 }
             },
             joins: Joins::default(),
+            left: BTreeSet::new(),
             poly_sides: BTreeMap::new(),
             next_side: past_last_entity(ex),
             short_side: f64::INFINITY,
@@ -1706,6 +1710,12 @@ fn run_under(
             within
         } else {
             zone
+        };
+        // A spline that meets itself both ways is closed both ways (#4953); 0.8.0 left it open.
+        let ends = if body.source.is_as_in_0_8() {
+            geom::Ends::OneWay
+        } else {
+            geom::Ends::EACH
         };
         let mut hull = b.hull(body, work, cx.stop)?;
         // A sewn body never had the faces left out: the stitch takes out a face that its own
@@ -1756,6 +1766,7 @@ fn run_under(
                     accuracy,
                     kind,
                     rims: Vec::new(),
+                    ends,
                     hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
@@ -1782,6 +1793,7 @@ fn run_under(
                     accuracy,
                     kind,
                     rims: Vec::new(),
+                    ends,
                     hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
@@ -1793,6 +1805,7 @@ fn run_under(
                     accuracy,
                     kind,
                     rims: Vec::new(),
+                    ends,
                     hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
@@ -1821,6 +1834,9 @@ fn run_under(
             return Err(BuildError::Cancelled);
         }
         let (made, mut parts) = finished?;
+        if let Some([face, beside]) = slivers::on_one_side(&made, &mut parts, &b.left, cx, work)? {
+            return Err(BuildError::Folded { face, beside });
+        }
         parts.met_nesting_limit = b.reader.met_nesting_limit();
         for (k, o) in parts.origins.iter_mut().enumerate() {
             geom::poll(k, cx.stop).map_err(|_| BuildError::Cancelled)?;
@@ -2575,13 +2591,13 @@ impl Reading<'_> {
     ///   whole curve, as when the file writes that vertex once ([`Note::EndsJoined`]). On a
     ///   `LINE` such an edge, or one on one vertex, has no length: no loop uses it
     ///   ([`Reading::no_length`], [`Note::EdgeCollapsed`]).
-    /// - An `EDGE_CURVE` whose certified length is no more than the document's `zone` is no
-    ///   edge at its resolution (the body check refuses an edge no longer than its accuracy):
-    ///   its two vertices are made one and no loop uses it ([`Note::EdgeCollapsed`], PF1121,
-    ///   12-05 ruling). The pin keeps such an edge at the file's tolerance and its healer
-    ///   takes it out. An edge longer than the zone stays, however far under the file's
-    ///   stated uncertainty (a round thinner than it is still that round). A loop of nothing
-    ///   else is refused ([`Reading::face`]).
+    /// - An `EDGE_CURVE` whose certified length is below the body's shortest edge (the document's
+    ///   `zone`, less the rounding of its ends' coordinates) is no edge at its resolution, and the
+    ///   body check refuses it; it takes one of exactly the zone (#4951). Its two vertices are made
+    ///   one and no loop uses it ([`Note::EdgeCollapsed`], PF1121, 12-05 ruling). The pin keeps such
+    ///   an edge at the file's tolerance and its healer takes it out. An edge from there up stays,
+    ///   however far under the file's stated uncertainty (a round thinner than it is still that
+    ///   round). A loop of nothing else is refused ([`Reading::face`]).
     ///
     /// - Two `VERTEX_POINT`s written at one point where one use of a loop ends and the next
     ///   starts, at a side of the face's B-spline surface that is one point by its control
@@ -2629,7 +2645,7 @@ impl Reading<'_> {
                     });
                 }
             } else if (pa - pz).length() <= zone
-                && self.short(edge, [pa, pz], same, zone, budget, stop) == Some(true)
+                && self.is_no_edge(edge, [pa, pz], same, zone, budget, stop)
             {
                 self.joins.join(a, z);
                 self.joins.collapsed.insert(edge);
@@ -2661,6 +2677,10 @@ impl Reading<'_> {
                 stop.check().map_err(|_| BuildError::Cancelled)?;
                 budget.charge(work).map_err(BuildError::Exhausted)
             })?;
+            // Faces read one by one, as surfaces, need not bound anything.
+            if !self.asm.joins_near() {
+                self.left = self.joins.left_by_slivers(budget, stop)?;
+            }
         }
         for n in self.joins.notes.clone() {
             self.asm.note(n);
@@ -2809,6 +2829,36 @@ impl Reading<'_> {
             .as_ref_id()?;
         let q = self.reader.point(at).ok()?;
         Some(Point3::new(q[0], q[1], q[2]))
+    }
+
+    /// Whether the open `EDGE_CURVE` `edge` between `ends`, no farther apart than `zone`, is
+    /// certified shorter than the body check takes an edge to be there ([`Self::shortest`]). 0.8.0 took
+    /// one of exactly the zone for none too.
+    fn is_no_edge(
+        &mut self,
+        edge: u64,
+        ends: [Point3; 2],
+        same: bool,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> bool {
+        let source = &self.body.source;
+        let (as_in_0_8, asked) = (source.is_as_in_0_8(), source.numbering() == Numbering::V0_8);
+        let apart = (ends[1] - ends[0]).length();
+        // A length is asked against a limit that it may reach.
+        let least = self.shortest(ends).next_down();
+        let mut within = |most: f64| {
+            apart <= most && self.short(edge, ends, same, most, budget, stop) == Some(true)
+        };
+        if as_in_0_8 {
+            return within(zone);
+        }
+        let gone = within(least);
+        if !gone && asked && within(zone) {
+            self.asm.read_since_0_8();
+        }
+        gone
     }
 
     /// Whether the open `EDGE_CURVE` `edge` from `ends[0]` to `ends[1]` (its vertices' points)
@@ -4255,7 +4305,7 @@ type Found = std::result::Result<(Surface, Option<Length>), NotMade>;
 
 /// Whether the limits of 0.8.0 make another surface than `found`, which `under` gave for `rec`. 0.8.0
 /// read a surface as another kind within the file's whole accuracy, and made a side within it of a
-/// point a pole whatever ran round it: then a face may be gone, or its body refused, and the numbers
+/// point a pole whatever ran round it, and closed no spline both ways: then a face may be gone, or its body refused, and the numbers
 /// of the others with it. `true` as well where `work`, which pays for this alone, runs out.
 ///
 /// # Errors
@@ -4268,7 +4318,8 @@ fn other_by_0_8(
     work: &mut Budget,
 ) -> Result<bool> {
     let whole = rec.accuracy.length().mm();
-    if rec.kind >= whole && rec.rims.is_empty() {
+    let ring = rec.ends == geom::Ends::Each { since_0_8: true };
+    if rec.kind >= whole && rec.rims.is_empty() && !ring {
         return Ok(false);
     }
     rec.stop.check().map_err(|_| BuildError::Cancelled)?;
@@ -4276,6 +4327,7 @@ fn other_by_0_8(
         accuracy: rec.accuracy,
         kind: whole,
         rims: Vec::new(),
+        ends: geom::Ends::OneWay,
         hull: rec.hull.as_deref_mut(),
         budget: &mut *work,
         stop: rec.stop,
@@ -4359,6 +4411,7 @@ mod other_by_0_8_tests {
                 accuracy: Accuracy::new(Length::from_mm(0.01)).unwrap(),
                 kind,
                 rims: vec![rim; rims],
+                ends: geom::Ends::EACH,
                 hull: None,
                 budget: &mut first,
                 stop: &stop,

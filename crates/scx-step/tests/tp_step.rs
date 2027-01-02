@@ -6803,7 +6803,13 @@ fn a_spline_side_whose_ends_meet_within_the_accuracy_is_closed() {
             _ => None,
         })
         .collect();
-    assert_eq!(moved, [5e-5]);
+    let [moved] = moved[..] else {
+        panic!("{moved:?}")
+    };
+    assert!(
+        (5e-5..5e-5 * (1.0 + 1e-14)).contains(&moved),
+        "rounded up: {moved}"
+    );
     assert_eq!(near.findings.list, exact.findings.list);
     // The side's area times the move bounds the volume's change.
     assert!((vol(&near) - vol(&exact)).abs() <= 200.0 * 5e-5);

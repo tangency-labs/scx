@@ -67,9 +67,14 @@ impl Reading<'_> {
     /// Whether the side from `a` to `b` is thinner than the document's resolution by more than the
     /// rounding of their coordinates.
     pub(super) fn is_thin(&self, a: Point3, b: Point3) -> bool {
+        (b - a).length() < self.shortest([a, b])
+    }
+
+    /// The least length of an edge between `a` and `b`: the document's resolution, less the rounding
+    /// of their coordinates.
+    pub(super) fn shortest(&self, [a, b]: [Point3; 2]) -> f64 {
         let res = self.asm.resolution();
-        let (chord, at) = (b - a, farthest([a, b]));
-        chord.length() < shortest_edge(res, res.zone().mm(), chord, at, 0.0)
+        shortest_edge(res, res.zone().mm(), b - a, farthest([a, b]), 0.0)
     }
 
     /// Makes the two points of each thin side of `body` one corner, and leaves out the faces that

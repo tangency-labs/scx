@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! What the search for thin sides of polygons charges, and how it ends on a short budget and on a stop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::fmt::Write as _;
 
@@ -103,6 +103,7 @@ fn search(ex: &Exchange, limit: u64, stop_at: Option<u64>) -> Run {
             None,
         ),
         joins: Joins::default(),
+        left: BTreeSet::new(),
         poly_sides: BTreeMap::new(),
         next_side: 0,
         short_side: f64::INFINITY,

@@ -860,6 +860,7 @@ fn half_space(side: &Side, cx: &Cx<'_>, budget: &mut Budget) -> Result<Space, Bu
         accuracy: Accuracy::ZERO,
         kind: crate::geom::KIND,
         rims: Vec::new(),
+        ends: crate::geom::Ends::EACH,
         hull: None,
         budget,
         stop: cx.stop,

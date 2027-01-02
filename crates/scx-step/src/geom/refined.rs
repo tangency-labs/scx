@@ -135,6 +135,7 @@ pub(crate) fn remaining<'a>(rec: &'a mut Recognize<'_>, moved: f64) -> Recognize
         accuracy,
         kind,
         rims: rec.rims.clone(),
+        ends: rec.ends,
         hull: rec.hull.as_deref_mut(),
         budget: rec.budget,
         stop: rec.stop,

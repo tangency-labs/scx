@@ -112,6 +112,7 @@ impl Locals {
             accuracy: Accuracy::ZERO,
             kind: crate::geom::KIND,
             rims: Vec::new(),
+            ends: crate::geom::Ends::EACH,
             hull: None,
             budget,
             stop,

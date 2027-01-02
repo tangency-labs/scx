@@ -273,6 +273,7 @@ mod tests {
                     .collect(),
                 ..Joins::default()
             },
+            left: BTreeSet::new(),
             poly_sides: BTreeMap::new(),
             next_side: 0,
             short_side: f64::INFINITY,

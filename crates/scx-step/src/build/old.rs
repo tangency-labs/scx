@@ -3,7 +3,8 @@
 //! [`Numbering::V0_8`]. 0.8.0 refused some bodies that are read now: an edge with a wide gap, a
 //! cone written from past its apex, a `FACE` of polygons, a polygon's side no longer than the stated
 //! accuracy, a face of no area beside a chain, an edge
-//! over the gap of an open rim, a short edge at the joint of one, a wall of no width along a closed spline, closed shells of one model
+//! over the gap of an open rim, a short edge at the joint of one, a wall of no width along a closed spline, a
+//! spline ring whose ends do not quite meet both ways, closed shells of one model
 //! that touch, open shells of one model that share edges. Read as surfaces, such a body was the sheet of
 //! those of its faces that build alone, and they had the numbers 0, 1, 2 and so on. Which ones these are only a
 //! build says. Other surfaces it read as another kind, and a small rim as a point, as far as the
@@ -736,6 +737,7 @@ mod tests {
             | Note::HollowOnWall { .. }
             | Note::NotSewn { .. }
             | Note::OpenEdgesMeet { .. }
+            | Note::MayLieTogether { .. }
             | Note::ClosedNotSolid { .. } => Since::Told,
             Note::LocalRefinementLost { .. }
             | Note::CurveRefinementLost { .. }
