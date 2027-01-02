@@ -151,6 +151,7 @@ mod notch_mouth;
 mod notch_wall_on_cap;
 mod notched_bevel;
 mod nurbs_revolution_route;
+mod off_centre_reducer;
 mod off_tangent_round;
 mod offset_apex;
 mod offset_ball_corners;

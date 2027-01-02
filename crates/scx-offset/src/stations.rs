@@ -18,13 +18,14 @@
 //! nets approximate.
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::{Curve, INNER_POLE_ZONE, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -46,6 +47,12 @@ pub(crate) enum Far {
     /// the source crease's end by this length, along its end tangent, over which both
     /// offsets are extended, or as far as the meet goes on along that tangent ([`Walk`]).
     Past(f64),
+    /// The source crease is a closed ring and the meet goes round it once (row `PF11901`): its
+    /// first station and its last stand in one plane across the crease, and are one point.
+    Round,
+    /// Both ways from a start inside the crease (row `PF11901`): to the image of its start and of its
+    /// end, each where that end has one, else on past it by this length.
+    Inside([Option<Point3>; 2], f64),
 }
 
 /// A crease's meet solved at stations: the cubic, over the source crease's parameters (run on
@@ -80,6 +87,16 @@ pub(crate) enum Pass<'a> {
 pub(crate) struct Met {
     pub(crate) stations: Stations,
     pub(crate) touch: Option<VertexId>,
+}
+
+impl Met {
+    /// A meet with no touch end.
+    const fn whole(stations: Stations) -> Self {
+        Self {
+            stations,
+            touch: None,
+        }
+    }
 }
 
 /// One station of a tangent-ended crease's meet: the point on both offsets `[sa, sb]` in the
@@ -487,7 +504,7 @@ pub(crate) fn parting(
     };
     let mut most = 0.0;
     // Breadth first, so a crease is met at the coarsest pieces before any is refined deep.
-    let mut queue: std::collections::VecDeque<(f64, f64, u32)> = cuts
+    let mut queue: VecDeque<(f64, f64, u32)> = cuts
         .windows(2)
         .filter_map(|w| match *w {
             [a, b] if a < b => Some((a, b, 0)),
@@ -501,14 +518,14 @@ pub(crate) fn parting(
         let limit = if out.smooth { tol } else { sector_limit };
         let m = a + 0.5 * (b - a);
         // A point whose normal is not enclosed (a pole) leaves the edge unread, as before.
-        let Some(mid) = moves_apart(faces, reach, (m, m)) else {
+        let Some(mid) = moves_apart(faces, [reach; 2], (m, m)) else {
             return Ok(None);
         };
         let halved = depth < PARTING_SPLITS && a < m && m < b;
         // A piece whose normals are not enclosed over it (`|N|`'s enclosure reaching zero
         // over a wide piece) is undecided: halved while it may be, else a crease not proved
         // within the sector.
-        let Some(over) = moves_apart(faces, reach, (a, b)) else {
+        let Some(over) = moves_apart(faces, [reach; 2], (a, b)) else {
             if halved {
                 queue.push_back((a, m, depth + 1));
                 queue.push_back((m, b, depth + 1));
@@ -551,25 +568,26 @@ pub(crate) fn parting(
     Ok(Some(out))
 }
 
-/// The difference of an edge's faces' moves `h (n_a - n_b)` (`faces` as [`parting`]'s),
+/// The difference of an edge's faces' moves `h_a n_a - h_b n_b` (`faces` as [`parting`]'s),
 /// enclosed over the edge's parameters `[a, b]` (`a == b`: at that point): each face's unit
 /// normal over its pcurve's box there ([`normal_along`]), and where `a < b` also the centred
 /// form `g(m) + g'([a, b]) ([a, b] - m)` about the middle `m`, the two met.
 fn moves_apart(
     faces: [(&Surface, &scx_curve::Curve2); 2],
-    h: f64,
+    by: [f64; 2],
     (a, b): (f64, f64),
 ) -> Option<Vec3<Ivl>> {
     let [(sa, pa), (sb, pb)] = faces;
-    let h = Ivl::from(h);
+    let [ha, hb] = by.map(Ivl::from);
     let ((na, da), (nb, db)) = (normal_along(sa, pa, (a, b))?, normal_along(sb, pb, (a, b))?);
-    let natural = (na - nb) * h;
+    let natural = na * ha - nb * hb;
     if a >= b {
         return Some(natural);
     }
     let m = a + 0.5 * (b - a);
     let ((ma, _), (mb, _)) = (normal_along(sa, pa, (m, m))?, normal_along(sb, pb, (m, m))?);
-    let centred = (ma - mb) * h + (da - db) * (h * Ivl::new(a - m, b - m));
+    let run = Ivl::new(a - m, b - m);
+    let centred = (ma * ha - mb * hb) + (da * ha - db * hb) * run;
     let meet = |x: Ivl, y: Ivl| Ivl::new(x.lo.max(y.lo), x.hi.min(y.hi));
     Some(Vec3::new(
         meet(natural.x, centred.x),
@@ -798,6 +816,12 @@ fn station_meet_from(
     let (mut last_t, to_point) = match to {
         Far::At(p) => (hi, Some(p)),
         Far::Past(len) => (hi + len / hi_speed, None),
+        Far::Round => (hi, None),
+        Far::Inside([_, end], past) => (end.map_or(hi + past / hi_speed, |_| hi), end),
+    };
+    let back_point = match to {
+        Far::Inside([start, _], _) => start,
+        Far::At(_) | Far::Past(_) | Far::Round => None,
     };
     let mut first_t = lo - back / lo_speed;
     let path = |t: f64| -> Option<(Point3, Vec3)> {
@@ -915,7 +939,7 @@ fn station_meet_from(
         let mut sides: [Vec<Laid>; 2] = [Vec::new(), Vec::new()];
         for (way, (slot, (ts, end))) in sides
             .iter_mut()
-            .zip([(&behind, None), (&ahead, to_point)])
+            .zip([(&behind, back_point), (&ahead, to_point)])
             .enumerate()
         {
             let mut side = Vec::with_capacity(ts.len());
@@ -982,7 +1006,16 @@ fn station_meet_from(
             .chain(std::iter::once((start_t, from, Some(start))))
             .chain(ahead)
             .collect();
-        let points: Vec<(f64, Point3)> = stations.iter().map(|&(t, p, _)| (t, p)).collect();
+        let mut points: Vec<(f64, Point3)> = stations.iter().map(|&(t, p, _)| (t, p)).collect();
+        if matches!(to, Far::Round)
+            && let [(_, first), .., (_, last)] = &mut points[..]
+        {
+            // each solved from its own side round the ring, apart by their solves' rounding
+            if first.distance(*last) > within {
+                return Ok(None);
+            }
+            *last = *first;
+        }
         // one cubic between joints, joined C0 at each (row `PF3961`: the meet's curvature
         // jumps where the faces' surfaces change polynomial and where it runs on past the
         // crease's ends); every cut lies on a station, `2 n` stations apart
@@ -1169,7 +1202,6 @@ const NEAR_CUT_SAMPLES: usize = 8;
 /// Whether `(u, v)` lies in the domain of `s` (a periodic or open direction holds every
 /// parameter) ([`off_offsets`]).
 fn on_domain(s: &Surface, u: f64, v: f64) -> bool {
-    use scx_num::domain::ParamDomain;
     let holds = |d: ParamDomain, x: f64| match d {
         ParamDomain::Bounded(e) => e.min() <= x && x <= e.max(),
         ParamDomain::AtLeast { from, .. } => from <= x,
@@ -1183,7 +1215,6 @@ fn on_domain(s: &Surface, u: f64, v: f64) -> bool {
 /// How far the parameter of `l`, a line in the parameters of `s`, runs from `t` the way `sign`
 /// says before it leaves the domain of `s`.
 fn line_room(l: &Line2, t: f64, sign: f64, s: &Surface) -> f64 {
-    use scx_num::domain::ParamDomain;
     let room = |d: ParamDomain, x: f64, w: f64| {
         let left = match d {
             ParamDomain::Bounded(e) if w > 0.0 => e.max() - x,
@@ -1254,7 +1285,7 @@ fn meets_flats(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, OffsetError> {
-    let scx_num::domain::ParamDomain::Bounded(run) = c.domain() else {
+    let ParamDomain::Bounded(run) = c.domain() else {
         return Ok(false);
     };
     for flat in ends.iter().flatten() {
@@ -1433,7 +1464,22 @@ pub(crate) fn creases(
         images,
         round: BTreeMap::new(),
     };
-    for edge in body.edges() {
+    // The edges left to the replacement, by their faces, and the pairs of faces a crease of which
+    // is tangent inside it: the section of such a pair's offsets passes through the touch whichever
+    // of its creases is asked for, so the pair's other creases are met here too, after the rest.
+    let mut left: BTreeMap<[FaceId; 2], Vec<EdgeId>> = BTreeMap::new();
+    let mut touched: BTreeSet<[FaceId; 2]> = BTreeSet::new();
+    let mut queue: VecDeque<(EdgeId, bool)> = body.edges().map(|e| (e.id(), false)).collect();
+    loop {
+        if queue.is_empty() {
+            creases_beside(&touched, &mut left, &mut queue, budget, stop)?;
+        }
+        let Some((id, beside)) = queue.pop_front() else {
+            break;
+        };
+        let Some(edge) = body.edge(id) else {
+            continue;
+        };
         if given.contains_key(&edge.id()) {
             continue;
         }
@@ -1519,6 +1565,71 @@ pub(crate) fn creases(
         {
             continue;
         }
+        let pair = if fa < fb { [fa, fb] } else { [fb, fa] };
+        let [va, vb] = edge.ends();
+        // the two faces' moves at the crease's touches, carried ([`carried_station`]): moves that
+        // agree to the zone have no half-difference to record
+        let carry = |t: f64| {
+            let (a, b) = agreed(moves(t, Approach::Above))?;
+            carried_station(curve.point(t), (a, b), by, tol).map(|(p, _)| p)
+        };
+        // whether the crease is tangent inside it, or turns tangent at an end without passing
+        // through (row `PF11901`): the offsets' section is not traced there
+        let through = |budget: &mut Budget| -> Result<bool, OffsetError> {
+            if beside {
+                return Ok(true);
+            }
+            let faces = [(oa, pa), (ob, pb)];
+            let apart = |t: f64| {
+                let side = if t < hi {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                };
+                moves(t, side).map(|(a, b)| (a - b).length())
+            };
+            let agree = [agree_lo.is_some(), agree_hi.is_some()];
+            tangent_inside(
+                (curve, *interval),
+                faces,
+                by,
+                (agree, &apart),
+                tol,
+                budget,
+                stop,
+            )
+        };
+        // the meet of such a crease: from its middle both ways, its tangent stations carried, to
+        // the image of an end that has one, round to itself on a ring, else on past the end
+        let meet_through = |past: f64, budget: &mut Budget| {
+            let image = |v: VertexId, agree: Option<(Vec3, Vec3)>| {
+                agree.and_then(|_| images.get(&v).copied())
+            };
+            let places = [image(va, agree_lo), image(vb, agree_hi)];
+            let far = match places {
+                [None, None] if va == vb => Far::Round,
+                places => Far::Inside(places, past),
+            };
+            let faces = [(oa, pa), (ob, pb)];
+            let crease = (curve, *interval);
+            meet_inside(
+                crease,
+                [xa, xb],
+                faces,
+                far,
+                &carry,
+                bound,
+                res,
+                budget,
+                stop,
+            )?
+            .ok_or_else(|| {
+                OffsetError::Unsupported(crate::error::OffsetUnsupported::Join {
+                    edge: Some(edge.id()),
+                    why: crate::error::JoinWhy::Crease,
+                })
+            })
+        };
         if carried {
             // An end whose vertex does not go to its image is where the faces round it cut
             // the image, which may be past the source edge's end: a wall's moved edge reaches
@@ -1573,7 +1684,6 @@ pub(crate) fn creases(
                 };
                 Ok(mv(bb, db, budget)?.map(|b| (p, (a, b))))
             };
-            let [va, vb] = edge.ends();
             // where the two exact offsets cross at the parameter `t` past an end: in the plane
             // across the two uses' lines run on, at the point both faces have there
             let met = |t: f64| -> Option<Point3> {
@@ -1702,15 +1812,17 @@ pub(crate) fn creases(
                 stop,
             )?;
             match image {
-                Smooth::Parts => {}
+                Smooth::Parts => {
+                    if through(budget)? {
+                        let stations = meet_through(past, budget)?;
+                        out.insert(edge.id(), Met::whole(stations));
+                        touched.insert(pair);
+                    } else {
+                        left.entry(pair).or_default().push(edge.id());
+                    }
+                }
                 Smooth::Image(made) => {
-                    out.insert(
-                        edge.id(),
-                        Met {
-                            stations: made,
-                            touch: None,
-                        },
-                    );
+                    out.insert(edge.id(), Met::whole(made));
                 }
                 Smooth::Refused => {
                     return Err(OffsetError::Unsupported(
@@ -1754,12 +1866,29 @@ pub(crate) fn creases(
         // tangent stations are carried (the solve across the crease is singular there).
         if agree_lo.is_none() && agree_hi.is_none() {
             let faces = [(oa, pa), (ob, pb)];
-            let touch = interior_touch((curve, *interval), faces, budget)?;
-            let carry = |t: f64| {
-                let (a, b) = agreed(moves(t, Approach::Above))?;
-                // moves that agree to the zone: the carried station's half-difference is 0
-                carried_station(curve.point(t), (a, b), by, tol).map(|(p, _)| p)
+            let ring = va == vb;
+            let touch = if beside || ring {
+                None
+            } else {
+                interior_touch((curve, *interval), faces, budget)?
             };
+            let breaks = moved_breaks(curve, faces, *interval, budget, stop)?;
+            let stretch = if touch.is_some() || beside || ring {
+                None
+            } else {
+                tangent_start(*interval, &breaks, &|t| carry(t).is_some())
+            };
+            // no one touch proved and none at a break or midway between two (row `PF11901`)
+            if touch.is_none() && stretch.is_none() {
+                if through(budget)? {
+                    let stations = meet_through(past(), budget)?;
+                    out.insert(edge.id(), Met::whole(stations));
+                    touched.insert(pair);
+                } else {
+                    left.entry(pair).or_default().push(edge.id());
+                }
+                continue;
+            }
             // the meet's start: the touch moved by the first face, or the stretch's carried
             // station (on both offsets, as the moves agree to the zone there)
             // where both offsets are exact offsets of the faces' own (continued) surfaces, the
@@ -1784,9 +1913,8 @@ pub(crate) fn creases(
                 };
                 (t0, curve.point(t0) + a, None)
             } else {
-                let breaks = moved_breaks(curve, faces, *interval, budget, stop)?;
                 joints.extend(breaks.iter().copied().chain([lo, hi]));
-                let Some(t0) = tangent_start(*interval, &breaks, &|t| carry(t).is_some()) else {
+                let Some(t0) = stretch else {
                     continue;
                 };
                 let Some(start) = carry(t0) else {
@@ -1809,18 +1937,12 @@ pub(crate) fn creases(
                 stop,
             )?
             .ok_or_else(refused)?;
-            out.insert(
-                edge.id(),
-                Met {
-                    stations: made,
-                    touch: None,
-                },
-            );
+            out.insert(edge.id(), Met::whole(made));
+            touched.insert(pair);
             continue;
         }
         // exactly one end where the moves agree: there the offsets touch, and the meet runs
         // on through that point to the faces round the vertex
-        let [va, vb] = edge.ends();
         // A touch end whose vertex goes to its image ([`crate::smooth::vertex_images`], row
         // `PF6`: every face there moves alike, so every offset passes through the image) is
         // the end of the meet, met there by the replacement's march as a proved touch end (row
@@ -1828,12 +1950,19 @@ pub(crate) fn creases(
         // point (16806: 0.15 past it), where the meet runs on through the node, which the march
         // does not (#21215 edge 10, the tube's round beside the flare's, touches at an image).
         let touch = if agree_lo.is_some() { va } else { vb };
-        if images.contains_key(&touch) {
-            continue;
-        }
         if let Pass::Early { later_ends, .. } = pass
             && later_ends.contains(&touch)
         {
+            continue;
+        }
+        if through(budget)? {
+            let stations = meet_through(past(), budget)?;
+            out.insert(edge.id(), Met::whole(stations));
+            touched.insert(pair);
+            continue;
+        }
+        if images.contains_key(&touch) {
+            left.entry(pair).or_default().push(edge.id());
             continue;
         }
         let point = |v| body.vertex(v).map(scx_brep::Vertex::point);
@@ -2025,9 +2154,7 @@ fn interior_touch(
             // the pcurve lies on the face, inside its surface's domain: the rounding outward of
             // its enclosure is cut back there
             let on = |axis: scx_nurbs_surface::ParamAxis, x: Ivl| match net.param_domain(axis) {
-                scx_num::domain::ParamDomain::Bounded(d) => {
-                    Ivl::new(x.lo.max(d.min()), x.hi.min(d.max()))
-                }
+                ParamDomain::Bounded(d) => Ivl::new(x.lo.max(d.min()), x.hi.min(d.max())),
                 _ => x,
             };
             let uv = [
@@ -2095,6 +2222,215 @@ fn tangent_start(interval: Extent1d, breaks: &[f64], tangent: &dyn Fn(f64) -> bo
         })
         .flatten()
         .find(|&t| tangent(t))
+}
+
+/// Moves the creases `left` of the pairs of faces `touched` to the `queue`, to be met at stations.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] (one unit a crease) and [`OffsetError::Stopped`].
+fn creases_beside(
+    touched: &BTreeSet<[FaceId; 2]>,
+    left: &mut BTreeMap<[FaceId; 2], Vec<EdgeId>>,
+    queue: &mut VecDeque<(EdgeId, bool)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    for pair in touched {
+        for e in left.remove(pair).into_iter().flatten() {
+            pay(budget, stop)?;
+            queue.push_back((e, true));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the crease `(curve, interval)` is tangent inside it ([`touch_inside`]) or turns tangent
+/// without passing through at an end where its faces' moves agree ([`turns_slowly`]; `agree` at its
+/// start and its end, `apart` how far the moves part).
+///
+/// # Errors
+///
+/// As those two.
+fn tangent_inside(
+    (curve, interval): (&Curve, Extent1d),
+    faces: [(&Surface, &scx_curve::Curve2); 2],
+    by: [f64; 2],
+    (agree, apart): ([bool; 2], &dyn Fn(f64) -> Option<f64>),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let over = (interval.min(), interval.max());
+    for (at, agree) in [over.0, over.1].into_iter().zip(agree) {
+        if agree && turns_slowly(over, at, apart, tol, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    let breaks = moved_breaks(curve, faces, interval, budget, stop)?;
+    touch_inside(over, &breaks, faces, by, tol, budget, stop)
+}
+
+/// The meet of a crease that is tangent inside it ([`tangent_inside`], row `PF11901`): from its middle
+/// both ways to `far`, its tangent stations carried (`carry`). `None` where it does not settle.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+#[allow(clippy::too_many_arguments)]
+fn meet_inside(
+    (curve, interval): (&Curve, Extent1d),
+    offsets: [&Surface; 2],
+    faces: [(&Surface, &scx_curve::Curve2); 2],
+    far: Far,
+    carry: &Carry<'_>,
+    bound: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Stations>, OffsetError> {
+    let back = match far {
+        Far::Inside([None, _], past) => past,
+        Far::Inside(..) | Far::At(_) | Far::Past(_) | Far::Round => 0.0,
+    };
+    let middle = interval.mid();
+    let at = curve.point(middle);
+    let from = if let Some(p) = carry(middle) {
+        p
+    } else {
+        pay(budget, stop)?;
+        let Some(along) = edge_tangent((curve, interval), middle) else {
+            return Ok(None);
+        };
+        let mut foot = |s: &Surface| {
+            inverted(s.invert(at, None, None, budget, stop)).map(|i| i.map(|i| i.foot().at))
+        };
+        let [sa, sb] = offsets;
+        let (Some(u), Some(v)) = (foot(sa)?, foot(sb)?) else {
+            return Ok(None);
+        };
+        let near = [u.x, u.y, v.x, v.y];
+        let Some((_, p)) = station(offsets, at, along, near, res.approx().mm()) else {
+            return Ok(None);
+        };
+        p
+    };
+    let mut joints = moved_breaks(curve, faces, interval, budget, stop)?;
+    joints.extend([interval.min(), interval.max()]);
+    station_meet_from(
+        offsets,
+        bound,
+        (curve, interval),
+        (from, middle, back),
+        far,
+        &joints,
+        (None, Some(carry)),
+        None,
+        res,
+        budget,
+        stop,
+    )
+}
+
+/// Whether a crease over `(lo, hi)` is tangent inside it, at points or along stretches anywhere
+/// between its `breaks` ([`moved_breaks`]) or at them, however many and whether or not the crease
+/// turns from concave to convex there (row `PF11901`): whether the faces' moves (`by` along their
+/// natural normals) are proved within the zone `tol` of each other over a piece of it that is
+/// not joined to an end by such pieces. A pipe set on a reducer that leans past it on one side
+/// only is creased round a whole turn, concave there and convex elsewhere, and tangent at the two
+/// points between; where one side of the reducer runs straight on with the pipe it is tangent at
+/// one.
+///
+/// The difference of the moves is enclosed ([`moves_apart`]) on the pieces between the breaks,
+/// each halved while it is neither proved past the zone nor within it: a crease with no such
+/// point is told by pieces proved apart, most often at once. A piece still undecided after
+/// [`PARTING_SPLITS`] halvings (one that holds a point where the moves part by the zone itself)
+/// counts as apart.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] (one unit a piece) and [`OffsetError::Stopped`].
+fn touch_inside(
+    (lo, hi): (f64, f64),
+    breaks: &[f64],
+    faces: [(&Surface, &scx_curve::Curve2); 2],
+    by: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let inner = breaks.iter().copied().filter(|&t| lo < t && t < hi);
+    let cuts: Vec<f64> = core::iter::once(lo).chain(inner).chain([hi]).collect();
+    // the next piece along the crease on top
+    let mut pieces: Vec<(f64, f64, u32)> = cuts
+        .windows(2)
+        .rev()
+        .filter_map(|w| match *w {
+            [a, b] if a < b => Some((a, b, 0)),
+            _ => None,
+        })
+        .collect();
+    // whether the pieces read last, joined, are within the zone, and whether from `lo` on
+    let (mut within, mut from_lo) = (false, true);
+    while let Some((a, b, depth)) = pieces.pop() {
+        pay(budget, stop)?;
+        let m = a + 0.5 * (b - a);
+        let apart = moves_apart(faces, by, (a, b)).map(Vec3::norm);
+        if apart.is_some_and(|d| d.hi <= tol) {
+            within = true;
+            continue;
+        }
+        let split = depth < PARTING_SPLITS && a < m && m < b;
+        if split && apart.is_none_or(|d| d.lo <= tol) {
+            pieces.push((m, b, depth + 1));
+            pieces.push((a, m, depth + 1));
+            continue;
+        }
+        if within && !from_lo {
+            return Ok(true);
+        }
+        (within, from_lo) = (false, false);
+    }
+    Ok(false)
+}
+
+/// Whether a crease over `(lo, hi)` whose faces' moves agree at its end `at` turns tangent
+/// there without passing through (row `PF11901`): from half way to where the moves part by the
+/// zone `tol`, going in from that end, to there, they part by more than `8 / 3` of what they did.
+/// Moves that grow from the end in proportion part by twice, and those that grow with the square
+/// by four times. The faces' offsets then touch along more than the point to the zone (a reducer
+/// that runs straight on with its pipe along one line, the crease cut on that line), and no
+/// march tells their branches apart there; a crease that passes through meets its offsets at an
+/// angle that grows from the end.
+///
+/// The place is found by doubling from `2^-26` ([`PARTING_SPLITS`]) of the crease, read at
+/// points: a choice of route and no proof.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] (one unit a place) and [`OffsetError::Stopped`].
+fn turns_slowly(
+    (lo, hi): (f64, f64),
+    at: f64,
+    apart: &dyn Fn(f64) -> Option<f64>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let way = if at > lo { lo - hi } else { hi - lo };
+    let mut half = None;
+    for k in (0..=PARTING_SPLITS).rev() {
+        pay(budget, stop)?;
+        let Some(d) = apart((at + way * scx_num::fmath::powi(0.5, k.cast_signed())).clamp(lo, hi))
+        else {
+            return Ok(false);
+        };
+        if d > tol {
+            return Ok(half.is_some_and(|half: f64| 8.0 * half < 3.0 * d));
+        }
+        half = Some(d);
+    }
+    Ok(false)
 }
 
 /// How far, as a share of what the corner past it needs by its end tangent, a run-on where its
@@ -2993,6 +3329,86 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(got.smooth && got.sector && got.widest <= 1.0e-5, "{got:?}");
+    }
+
+    /// Whether the crease of [`bent_pair`] over `run` is tangent inside it, the faces moved 1 and
+    /// the zone `1e-5`.
+    fn touches(
+        c: f64,
+        run: (f64, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let (_, [sa, sb], [pa, pb]) = bent_pair(c);
+        touch_inside(
+            run,
+            &[],
+            [(&sa, &pa), (&sb, &pb)],
+            [1.0; 2],
+            1.0e-5,
+            budget,
+            stop,
+        )
+    }
+
+    /// The bent pair is tangent at 0, 1/2 and 1 and nowhere else (`s = c x (x - 1/2) (x - 1)`):
+    /// over the whole edge the touch in the middle is found, whichever way the patch bends, over a
+    /// half of it the touches are its ends' and are not inside, and between them there is none. Where
+    /// the faces are one plane the touch is joined to both ends.
+    #[test]
+    fn a_touch_is_inside_where_no_touch_joins_it_to_an_end() {
+        let stop = Stop::new();
+        let any = |c: f64, run| touches(c, run, &mut Budget::unlimited(), &stop).unwrap();
+        for c in [1.0, -1.0] {
+            assert!(any(c, (0.0, 1.0)) && any(c, (0.3, 0.9)));
+            assert!(!any(c, (0.0, 0.5)) && !any(c, (0.5, 1.0)) && !any(c, (0.1, 0.4)));
+        }
+        assert!(!any(0.0, (0.0, 1.0)));
+    }
+
+    /// The search pays a unit a piece before it reads it: the grant it uses is enough, one less is
+    /// not, and a stop set before it is handed on.
+    #[test]
+    fn a_search_for_a_touch_pays_and_stops() {
+        let go = Stop::new();
+        let mut all = Budget::unlimited();
+        let found = touches(1.0, (0.0, 1.0), &mut all, &go).unwrap();
+        assert!(found && all.used() > 2);
+        assert!(touches(1.0, (0.0, 1.0), &mut Budget::new(all.used()), &go).is_ok());
+        for grant in [0, all.used() / 2, all.used() - 1] {
+            let spent = touches(1.0, (0.0, 1.0), &mut Budget::new(grant), &go);
+            assert!(matches!(spent, Err(OffsetError::Exhausted)), "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let stopped = touches(1.0, (0.0, 1.0), &mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)));
+    }
+
+    /// Moves that part in proportion from an end pass through there, and those that part by the
+    /// square do not, read from either end; moves that never part, and a piece with no moves, say
+    /// nothing.
+    #[test]
+    fn a_touch_that_grows_by_the_square_is_slow() {
+        let stop = Stop::new();
+        let slow = |at: f64, apart: &dyn Fn(f64) -> Option<f64>, budget: &mut Budget| {
+            turns_slowly((0.0, 1.0), at, apart, 1.0e-5, budget, &stop)
+        };
+        let free = Budget::unlimited;
+        for at in [0.0, 1.0] {
+            for by in [1e-3, 0.1, 30.0] {
+                let line = |t: f64| Some(by * (t - at).abs());
+                let square = |t: f64| Some(by * (t - at) * (t - at));
+                assert!(!slow(at, &line, &mut free()).unwrap());
+                assert!(slow(at, &square, &mut free()).unwrap());
+            }
+            assert!(!slow(at, &|_| Some(0.0), &mut free()).unwrap());
+            assert!(!slow(at, &|_| None, &mut free()).unwrap());
+        }
+        let mut all = free();
+        slow(0.0, &|t| Some(t * t), &mut all).unwrap();
+        let short = slow(0.0, &|t| Some(t * t), &mut Budget::new(all.used() - 1));
+        assert!(matches!(short, Err(OffsetError::Exhausted)));
     }
 
     /// A parting over an edge whose faces' normals turn so far along it that no enclosure
