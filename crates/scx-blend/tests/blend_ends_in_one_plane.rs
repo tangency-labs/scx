@@ -189,34 +189,50 @@ fn a_mitres_chamfer_is_refused() {
     }
 }
 
-/// One tube cut off at a slant, the high half of its rim chamfered: one side is the slant itself, a plane.
-#[test]
-fn a_slanted_rims_chamfer_is_refused() {
-    let (y, slant) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 1.0));
-    let half = block([0.0, 0.0, 80.0], slant, [500.0, 500.0, 300.0]);
-    let mut tube = op(&upright(40.0, 200.0, y), &half, BooleanOp::Subtract);
-    // 80 long on its axis
-    let whole = PI * 40.0 * 40.0 * 80.0;
-    let v = volume(&tube);
-    assert!((v - whole).abs() < 1e-12 * whole, "{v} against {whole}");
-    let on_rim = |p: Point3| (p.x + p.z - 80.0).abs() < 1e-6;
-    // the seam ends the rim at y = 40: cut at y = -40, halfway round
-    let rim = edges(&tube, on_rim);
-    assert_eq!(rim.len(), 1);
-    let EdgeShape::Curve { interval, .. } = tube.edge(rim[0]).unwrap().shape() else {
-        panic!("the rim")
+/// `b` with the edge that passes `p` inside cut there.
+fn cut_at(b: &Brep, p: Point3) -> Brep {
+    let at = b.edges().find_map(|e| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        let inv = curve.invert(p, None).ok()?;
+        let (near, turn) = (inv.foot(), curve.domain().period()?);
+        let t = near.at + ((interval.min() - near.at) / turn).ceil() * turn;
+        let inside = interval.min() + 1e-6 < t && t < interval.max() - 1e-6;
+        (near.distance < 1e-6 && inside).then_some((e.id(), t))
+    });
+    let Some((e, t)) = at else {
+        return b.clone();
     };
-    let at = interval.mid();
     let doc = Document::default();
-    tube = scx_local::split_edge(&tube, rim[0], at, &mut PlainCx::new().cx(&doc))
+    scx_local::split_edge(b, e, t, &mut PlainCx::new().cx(&doc))
         .unwrap()
         .done
-        .body;
-    let high = edges(&tube, |p| on_rim(p) && p.x < -1e-6);
-    assert_eq!(high.len(), 1);
-    for d in [2.5, 6.0] {
-        let (cut, chamfer, _) = chamfered(&tube, high.clone(), d);
-        refused(&cut, &chamfer, &format!("{d}"));
+        .body
+}
+
+/// One tube cut off at a slant, the high half of its rim chamfered: one side is the slant itself, a plane.
+/// Its seam ends on the low half, under the chamfer's middle and off it.
+#[test]
+fn a_slanted_rims_chamfer_is_refused() {
+    let slant = Vec3::new(1.0, 0.0, 1.0);
+    let half = block([0.0, 0.0, 80.0], slant, [500.0, 500.0, 300.0]);
+    // 80 long on its axis
+    let whole = PI * 40.0 * 40.0 * 80.0;
+    for seam in [[1.0, 0.0], [-1.0, 0.0], [-0.6, 0.8]] {
+        let tube = upright(40.0, 200.0, Vec3::new(seam[0], seam[1], 0.0));
+        let tube = op(&tube, &half, BooleanOp::Subtract);
+        let v = volume(&tube);
+        assert!((v - whole).abs() < 1e-12 * whole, "{v} against {whole}");
+        // the rim cut where the chamfer is to end
+        let tube = [40.0, -40.0]
+            .iter()
+            .fold(tube, |b, &y| cut_at(&b, Point3::new(0.0, y, 80.0)));
+        let high = edges(&tube, |p| (p.x + p.z - 80.0).abs() < 1e-6 && p.x < -1e-6);
+        for d in [2.5, 6.0] {
+            let (cut, chamfer, _) = chamfered(&tube, high.clone(), d);
+            refused(&cut, &chamfer, &format!("{d}, seam at {seam:?}"));
+        }
     }
 }
 
