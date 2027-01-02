@@ -613,7 +613,7 @@ impl<'a> Work<'a, '_> {
     fn shape(&mut self, face: FaceId) -> Result<StripShape, BodyqError> {
         let strip = self.joined(face)?;
         let sides = self.beside(&strip)?;
-        let mut fits: Vec<(usize, usize, Fit, bool)> = Vec::new();
+        let mut fits: Vec<(usize, usize, Fit, [Point3; 2])> = Vec::new();
         for (i, a) in sides.iter().enumerate() {
             self.pay(sides.len() - i)?;
             for (j, b) in sides.iter().enumerate().skip(i + 1) {
@@ -621,18 +621,27 @@ impl<'a> Work<'a, '_> {
                     continue;
                 }
                 if let Some(fit) = self.corner(a, b)?
-                    && let Some(proved) = self.straight(&strip, a, b, &fit)?
+                    && let Some(ends) = self.straight(&strip, a, b, &fit)?
                 {
-                    fits.push((i, j, fit, proved));
+                    fits.push((i, j, fit, ends));
                 }
             }
         }
         let mut read = Vec::new();
-        for (i, j, fit, proved) in fits {
+        for (i, j, fit, ends) in fits {
             let (Some(a), Some(b)) = (sides.get(i), sides.get(j)) else {
                 continue;
             };
             let spans = self.spans(a, b, &fit, &strip)?;
+            // what lies between the places is asked of a strip alone: on a large face it would cost the most and say the least
+            let mut proved = false;
+            if spans.iter().all(Span::may_be_narrow) {
+                let within = self.bow(fit.width) - fit.spread;
+                match self.straight_all_along(&strip, ends, fit.way, within)? {
+                    Some(false) => continue,
+                    told => proved = told.is_some(),
+                }
+            }
             read.push((a, b, fit, proved, spans));
         }
         if read.len() > 1 {
@@ -1593,20 +1602,24 @@ impl<'a> Work<'a, '_> {
         }))
     }
 
-    /// Whether the strip's section is a straight line: the line between its two edges is on it. It isn't where that fails
-    /// at one of the places [`ACROSS`], and then there is no strip (`None`). Otherwise it is, and this tells whether a bound
-    /// says so for every section ([`Work::straight_all_along`]). On a plane one place says it.
+    /// How far the section of a strip that is `width` wide may leave the straight line.
+    fn bow(&self, width: f64) -> f64 {
+        (BOW * width).max(2.0 * self.approx)
+    }
+
+    /// Whether the strip's section is a straight line, by what is read: the line between its two edges is on it at the
+    /// places [`ACROSS`], and on a plane one place says it. Then the two ends of one such line, else `None`.
     fn straight(
         &mut self,
         faces: &[FaceId],
         a: &Side<'a>,
         b: &Side<'a>,
         fit: &Fit,
-    ) -> Result<Option<bool>, BodyqError> {
+    ) -> Result<Option<[Point3; 2]>, BodyqError> {
         let Some(&face) = faces.first() else {
             return Ok(None);
         };
-        let within = (BOW * fit.width).max(2.0 * self.approx);
+        let within = self.bow(fit.width);
         let mut ends = None;
         let strip = self.surface(face)?.surface;
         let across: &[f64] = if matches!(strip, Surface::Plane(_)) {
@@ -1632,16 +1645,7 @@ impl<'a> Work<'a, '_> {
                 }
             }
         }
-        let Some(ends) = ends else {
-            return Ok(Some(false));
-        };
-        Ok(
-            match self.straight_all_along(faces, ends, fit.way, within - fit.spread)? {
-                Some(true) => Some(true),
-                Some(false) => None,
-                None => Some(false),
-            },
-        )
+        Ok(ends)
     }
 
     /// The full widths of a pair's faces beside `strip`, and the room its setbacks have there.

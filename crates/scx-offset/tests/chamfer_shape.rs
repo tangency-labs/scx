@@ -453,7 +453,7 @@ fn a_strip_beside_two_tops_is_unclear() {
 
 /// All round the foot of a box with rounded uprights, its walls upright or leaning: each piece of the
 /// chamfer is known, the ones round the uprights too, and nothing else of the box is. Round a leaning upright, a cylinder
-/// aslant to the bottom, it is read and not proved.
+/// aslant to the bottom, it is read and not proved, and so are the straight pieces: the bottom's width ends at those.
 #[test]
 fn every_piece_of_a_chain_is_known() {
     for lean in [0.0, 4.0, -4.0] {
@@ -474,7 +474,7 @@ fn every_piece_of_a_chain_is_known() {
                     assert_eq!(got, "other", "{lean}, {:?}", f.id());
                 }
             }
-            assert_eq!(by_places, if lean == 0.0 { 0 } else { 4 }, "{lean}");
+            assert_eq!(by_places, if lean == 0.0 { 0 } else { 8 }, "{lean}");
         }
     }
 }
@@ -1781,7 +1781,7 @@ fn a_read_answer_says_so_and_a_proved_one_misses_no_bulge() {
             assert_eq!(sampled(&got), Some(read_only), "{d}");
             let along = clamped(2, &[]);
             for (from, missed) in [(0.27, true), (0.40, false)] {
-                let inner = [0.0, 0.035, 0.07, 0.105, 0.14].map(|k| from + k);
+                let inner = [0.0, 0.025, 0.05, 0.075, 0.1].map(|k| from + k);
                 let bulge = |i: usize, j: usize| if (i, j) == (1, 4) { 0.3 * d } else { 0.0 };
                 let b = strip_on_net(b, strip, d, [&along, &clamped(3, &inner)], bulge);
                 let got = read(&b, strip);
