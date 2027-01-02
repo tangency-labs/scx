@@ -75,7 +75,8 @@ impl From<FieldError> for LocalError {
 ///
 /// As [`face_net`](super::face_net) for the face; [`NetRefusal::Field`] for a move past the
 /// net ([`FieldError::OutsideNet`]), not finite ([`FieldError::NotFinite`]) or held by a lock
-/// ([`FieldError::Held`]).
+/// ([`FieldError::Held`]), or on a net whose knots the field can't hold closely enough for a move
+/// that long ([`FieldError::Merge`]).
 pub fn field_of_moves(
     body: &Brep,
     face: FaceId,

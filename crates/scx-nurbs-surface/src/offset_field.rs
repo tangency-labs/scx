@@ -45,6 +45,7 @@ use core::fmt;
 use std::collections::BTreeSet;
 
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion;
 use scx_nurbs::{Approach, KnotVector};
 
 use crate::net_edit::Index;
@@ -101,8 +102,8 @@ pub enum FieldError {
     /// A rational surface given a field made on another net (its counts, degrees or knots
     /// differ).
     OtherNet,
-    /// The field's knots and the surface's could not be put on one vector: after the
-    /// refinement they differ past the knot tolerance, or the nets differ in size.
+    /// The field's knots and the surface's could not be put on one vector: the field's can't be
+    /// placed on the surface's range closely enough, or can't be told apart there.
     Merge,
     /// The two surfaces of [`moved_sides`] are not on one parameter box.
     Boxes,
@@ -475,7 +476,9 @@ impl OffsetField {
     ///
     /// [`FieldError::NotFinite`] for a move not finite, [`FieldError::OutsideNet`] for a point
     /// past the net, [`FieldError::Held`] for a point `locks` holds (checked in the order
-    /// given); [`FieldError::Shape`] for knots that span nothing.
+    /// given); [`FieldError::Shape`] for knots that span nothing; [`FieldError::Merge`] where the
+    /// knots in fractions of the range don't say closely enough where `base`'s lie for vectors this
+    /// long ([`Self::on_net`]): the field could not be added to `base` again.
     pub fn from_moves(
         base: &NurbsSurface<3>,
         moves: &[(Index, [f64; 3])],
@@ -506,11 +509,15 @@ impl OffsetField {
                 .ok_or(FieldError::Shape)
         });
         let [ku, kv] = knots;
-        Ok(Self {
+        let field = Self {
             knots: [ku?, kv?],
             vectors,
             range: range_of(base),
-        })
+        };
+        if !field.on_net(base) {
+            return Err(FieldError::Merge);
+        }
+        Ok(field)
     }
 
     /// The field with the points `weights` names (net index, weight) moved by `by` more, each by
@@ -593,7 +600,7 @@ impl OffsetField {
     }
 
     /// Whether the field is on `base`'s own net: the same degrees, the same counts and the same
-    /// knots, read in fractions of `base`'s box, as [`Self::apply`] takes knots for the same.
+    /// knots, each at its fraction of `base`'s box, as [`Self::apply`] takes knots for the same.
     #[must_use]
     pub fn on_net(&self, base: &NurbsSurface<3>) -> bool {
         let net = base.points();
@@ -608,11 +615,15 @@ impl OffsetField {
                 .all(|&a| self.knots_on(base, a).is_some_and(|k| k == base.knots(a)))
     }
 
-    /// The field's knots along `axis` on `base`'s range, in its parameter. One that reads as a knot of
-    /// `base`'s does, in fractions of the range, is that knot; so is one within [`KNOT_TOL`] of it,
-    /// where the displacement stays within [`FOLLOWS`] of what it was. Any other goes to its own
-    /// place. `None` where a place can't be held that closely: far from 0 the numbers themselves lie
-    /// too far apart.
+    /// The field's knots along `axis` on `base`'s range, in its parameter. A knot's place is its
+    /// fraction of the range, taken exactly; a number stands for it where it lies so close to that
+    /// place that the displacement stays within [`FOLLOWS`] of what it was. A knot of `base`'s that
+    /// does, and is within [`KNOT_TOL`], is the field's knot; else the field's goes to its own place.
+    /// `None` where no number lies that close: far from 0 they are too far apart.
+    ///
+    /// That a knot of `base`'s reads as the same fraction is not enough: on `[-1, 1]` both 0 and 1e-16
+    /// read 0.5. Nor is it that the field was made with that knot: one place counts for a saved knot on
+    /// every net, so that no two of them read it differently.
     fn knots_on(&self, base: &NurbsSurface<3>, axis: ParamAxis) -> Option<Vec<f64>> {
         let mine = match axis {
             ParamAxis::U => &self.knots[0],
@@ -621,35 +632,39 @@ impl OffsetField {
         let (p, mine) = (mine.degree(), mine.knots());
         let theirs = base.knots(axis);
         let (a, b) = (*theirs.first()?, *theirs.last()?);
-        let read = normalised(theirs)?;
-        if read == mine {
-            return Some(theirs.to_vec());
+        if !((b - a).is_finite() && a < b) {
+            return None;
         }
-        let off = |f: f64, m: f64| match (f - m).abs() {
-            0.0 => 0.0,
-            // and the rounding both fractions were made with
-            d => d + 4.0 * f64::EPSILON * m,
-        };
+        let width = Expansion::difference(b, a);
         let out: Option<Vec<f64>> = mine
             .iter()
             .zip(leeway(mine, p, self.longest(base)))
-            .map(|(&m, most)| {
+            .enumerate()
+            .map(|(i, (&m, most))| {
                 if m <= 0.0 {
                     return Some(a);
                 }
                 if m >= 1.0 {
                     return Some(b);
                 }
-                let at = read.partition_point(|&f| f < m);
-                let near = [Some(at), at.checked_sub(1)];
-                let near = near.into_iter().flatten();
-                let near = near.filter_map(|i| Some((off(*read.get(i)?, m), *theirs.get(i)?)));
-                let near = near.min_by(|x, y| x.0.total_cmp(&y.0));
-                if let Some((_, k)) = near.filter(|&(d, _)| d <= most.min(KNOT_TOL)) {
+                let place = width.mul(&Expansion::of(m)).add(&Expansion::of(a));
+                let off = |k: f64| place.sub(&Expansion::of(k)).quotient(&width).abs();
+                let is = |k: f64| off(k) <= most.min(KNOT_TOL);
+                // On a net of as many knots the one at the same index comes first, so that knots
+                // closer together than the displacement can tell stay as they are.
+                let same = theirs.get(i).filter(|_| theirs.len() == mine.len());
+                if let Some(&k) = same.filter(|&&k| is(k)) {
                     return Some(k);
                 }
-                let k = a + m * (b - a);
-                (off((k - a) / (b - a), m) <= most).then_some(k)
+                let own = place.quotient(&Expansion::of(1.0));
+                let at = theirs.partition_point(|&k| k < own);
+                let near = [Some(at), at.checked_sub(1)].into_iter().flatten();
+                let near = near.filter_map(|i| theirs.get(i).copied());
+                let near = near.min_by(|&x, &y| off(x).total_cmp(&off(y)));
+                if let Some(k) = near.filter(|&k| is(k)) {
+                    return Some(k);
+                }
+                (off(own) <= most).then_some(own)
             })
             .collect();
         out.filter(|k| k.is_sorted())

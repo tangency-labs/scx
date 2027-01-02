@@ -688,3 +688,174 @@ fn a_rational_net_with_another_knot_in_a_long_range_is_another_net() {
     let field = OffsetField::from_moves(&on(0.7, 3.0), &moves, Locks::default()).unwrap();
     assert!(field.apply(&on(0.7 * 1.23, 3.0 * 1.23)).is_ok());
 }
+
+/// A sheet of degree 1 both ways on the knots `u` over its range (the ends once), its points on the
+/// plane from 0 to 20 in x whatever the knots are.
+fn even_plane(u: &[f64]) -> NurbsSurface<3> {
+    let (a, b) = (u[0], u[u.len() - 1]);
+    let sheet = flat(u, &[0.0, 1.0]);
+    let x = |k: f64| 20.0 * ((k - a) / (b - a));
+    let points = u
+        .iter()
+        .flat_map(|&k| [0.0, 1.0].map(|y| [x(k), y, 0.0]))
+        .collect();
+    sheet
+        .with_points(Net::new(u.len(), 2, points).unwrap())
+        .unwrap()
+}
+
+/// Two knots that read as the same fraction of the range are two still. A tent 1 high at 0 on
+/// `[-1, 1]`, 2^-40 to either side, stands 1 high at 0 on a sheet with its knot at 1e-16, with and
+/// without another knot; made on that sheet, its fractions say 0, and it is refused.
+#[test]
+fn two_knots_that_read_as_one_fraction_stay_apart() {
+    let s = 1.0 / (1_u64 << 40) as f64;
+    for more in [None, Some(-0.5)] {
+        let on = |k: f64| {
+            let knots = [Some(-1.0), more, Some(-s), Some(k), Some(s), Some(1.0)];
+            even_plane(&knots.into_iter().flatten().collect::<Vec<_>>())
+        };
+        let (zero, other) = (on(0.0), on(1e-16));
+        assert_eq!(
+            normalised(zero.knots(ParamAxis::U)),
+            normalised(other.knots(ParamAxis::U))
+        );
+        let row = 2 + usize::from(more.is_some());
+        let tent = [0, 1].map(|j| ((row, j), [0.0, 0.0, 1.0]));
+        let field = OffsetField::from_moves(&zero, &tent, Locks::default()).unwrap();
+        assert!(field.on_net(&zero) && !field.on_net(&other));
+        // and from its plain parts, which hold no range
+        let count = [field.vectors().nrows(), field.vectors().ncols()];
+        let knots = AXES.map(|a| field.knots(a).to_vec());
+        let parts =
+            OffsetField::new(field.degrees(), knots, count, field.vectors().points()).unwrap();
+        for field in [&field, &parts] {
+            for (base, rows) in [(&zero, 0), (&other, 1)] {
+                let sum = field.apply(base).unwrap();
+                let dims = [sum.points().nrows(), sum.points().ncols()];
+                assert_eq!(dims, [base.points().nrows() + rows, 2]);
+                assert_eq!(field.joint_dims(base), Some(dims));
+                for (u, z) in [
+                    (0.0, 1.0),
+                    (1e-16, 1.0 - 1e-16 / s),
+                    (-0.5 * s, 0.5),
+                    (0.5 * s, 0.5),
+                    (s, 0.0),
+                ] {
+                    let got = at(&sum, u, 0.5);
+                    let want = [at(base, u, 0.5)[0], 0.5, z];
+                    assert!(dist(got, want) < 1e-9, "{u}: {got:?}");
+                }
+            }
+        }
+        let made = OffsetField::from_moves(&other, &tent, Locks::default());
+        assert_eq!(made.unwrap_err(), FieldError::Merge);
+    }
+}
+
+/// On `[0, 1.8e12]` two numbers next to each other at 1e12 read as the same fraction, and neither lies
+/// at it. A tent there 1 to either side is refused as it is made, and from its plain parts on either
+/// sheet; one 1e6 to either side, which that place is close enough for, is added to both.
+#[test]
+fn a_fraction_that_names_no_number_is_refused_where_it_matters() {
+    let (b, k) = (1.8e12, 1e12_f64);
+    for more in [None, Some(2.5e11)] {
+        for (s, fits) in [(1.0, false), (1e6, true)] {
+            let on = |at: f64| {
+                let knots = [Some(0.0), more, Some(k - s), Some(at), Some(k + s), Some(b)];
+                even_plane(&knots.into_iter().flatten().collect::<Vec<_>>())
+            };
+            let (saved, other) = (on(k), on(k.next_up()));
+            let read = normalised(saved.knots(ParamAxis::U)).unwrap();
+            assert_eq!(Some(&read), normalised(other.knots(ParamAxis::U)).as_ref());
+            let row = 2 + usize::from(more.is_some());
+            let n = saved.points().nrows();
+            let tent = [0, 1].map(|j| ((row, j), [0.0, 0.0, 1.0]));
+            let made = OffsetField::from_moves(&saved, &tent, Locks::default());
+            let mut vectors = vec![[0.0; 3]; 2 * n];
+            vectors[2 * row][2] = 1.0;
+            vectors[2 * row + 1][2] = 1.0;
+            let v = vec![0.0, 0.0, 1.0, 1.0];
+            let parts = OffsetField::new([1, 1], [read, v], [n, 2], &vectors).unwrap();
+            if !fits {
+                assert_eq!(made.unwrap_err(), FieldError::Merge);
+                for base in [&saved, &other] {
+                    assert_eq!(parts.apply(base).unwrap_err(), FieldError::Merge);
+                    assert_eq!(parts.joint_dims(base), None);
+                }
+                continue;
+            }
+            for field in [&made.unwrap(), &parts] {
+                for base in [&saved, &other] {
+                    let sum = field.apply(base).unwrap();
+                    assert_eq!(sum.points().nrows(), n);
+                    for (u, z) in [(k, 1.0), (k - 0.5 * s, 0.5), (k + 0.5 * s, 0.5)] {
+                        assert!((at(&sum, u, 0.5)[2] - z).abs() < 1e-6, "{u}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An edit on short spans is made where the fractions of the range say closely enough where its knots
+/// are, and is added to its own sheet again: on `[1e12, 1e12 + 1]` these are exact. On `[0, 10]` they
+/// are rounded, which spans of 0.001 take and spans of 1e-9 don't.
+#[test]
+fn an_edit_on_short_spans_is_made_where_its_fractions_hold_it() {
+    for (a, b, k, s, made) in [
+        (1e12, 1e12 + 1.0, 1e12 + 0.5, 1.0 / 4096.0, true),
+        (0.0, 10.0, 9.0, 1e-3, true),
+        (0.0, 10.0, 9.0, 1e-9, false),
+    ] {
+        let base = even_plane(&[a, k - s, k, k + s, b]);
+        let tent = [0, 1].map(|j| ((2, j), [0.0, 0.0, 10.0]));
+        let field = OffsetField::from_moves(&base, &tent, Locks::default());
+        if !made {
+            assert_eq!(field.unwrap_err(), FieldError::Merge);
+            continue;
+        }
+        let sum = field.unwrap().apply(&base).unwrap();
+        assert_eq!(sum.knots(ParamAxis::U), base.knots(ParamAxis::U));
+        assert!((at(&sum, k, 0.5)[2] - 10.0).abs() < 1e-12, "{a}");
+    }
+}
+
+/// A saved knot has one place, whichever net is read. Here the fraction's place is a number below the
+/// knot it was read from, and the other sheet has its knot there. A tent about 5,000 numbers to either
+/// side can't be held: it is refused as it is made, and on both sheets from its plain parts, with
+/// their range and without. One 0.1 to either side is the same on both.
+#[test]
+fn a_saved_knot_has_one_place_on_every_net() {
+    let (a, b) = (-4.573_505_711_489_387, 15.549_611_411_902_852);
+    let k = 4.964_100_361_721_147_f64;
+    let near = k.next_down();
+    let (l, r) = (4.964_100_361_716_706_5, 4.964_100_361_725_588);
+    let tent = [0, 1].map(|j| ((2, j), [0.0, 0.0, 1.0]));
+    let on = |l: f64, k: f64, r: f64| even_plane(&[a, l, k, r, b]);
+
+    let (orig, other) = (on(l, k, r), on(l, near, r));
+    let made = OffsetField::from_moves(&orig, &tent, Locks::default());
+    assert_eq!(made.unwrap_err(), FieldError::Merge);
+    let mut vectors = vec![[0.0; 3]; 10];
+    vectors[4][2] = 1.0;
+    vectors[5][2] = 1.0;
+    let read = normalised(orig.knots(ParamAxis::U)).unwrap();
+    let v = vec![0.0, 0.0, 1.0, 1.0];
+    let parts = OffsetField::new([1, 1], [read, v], [5, 2], &vectors).unwrap();
+    let ranged = parts.clone().with_range([[a, b], [0.0, 1.0]]).unwrap();
+    for field in [&parts, &ranged] {
+        for sheet in [&orig, &other] {
+            assert_eq!(field.apply(sheet).unwrap_err(), FieldError::Merge);
+        }
+    }
+
+    let (orig, other) = (on(k - 0.1, k, k + 0.1), on(k - 0.1, near, k + 0.1));
+    let field = OffsetField::from_moves(&orig, &tent, Locks::default()).unwrap();
+    for sheet in [&orig, &other] {
+        let sum = field.apply(sheet).unwrap();
+        for (u, z) in [(k, 1.0), (near, 1.0), (k - 0.05, 0.5), (k + 0.05, 0.5)] {
+            assert!((at(&sum, u, 0.5)[2] - z).abs() < 1e-9, "{u}");
+        }
+    }
+}
