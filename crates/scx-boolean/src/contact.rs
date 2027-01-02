@@ -5697,11 +5697,12 @@ fn on_face(
     }
     // PF13623: a straight edge that would touch a round wall past the wall's end meets it where its own
     // flat wall's section with it runs ([`crate::touch_past_end`]).
+    let mut at_own_section = Vec::new();
     if let (Curve::Line(l), Surface::Cylinder(k), []) = (curve, &*surface, &hits[..])
         && given.edge(side, e, f).is_none()
     {
         let (reach, edge) = (reach + gap, (l, *interval));
-        let at = crate::touch_past_end::met_at(
+        at_own_section = crate::touch_past_end::met_at(
             ops,
             (side, ed),
             edge,
@@ -5711,8 +5712,8 @@ fn on_face(
             budget,
             stop,
         )?;
-        hits =
-            crossings_on(curve, &at, &surface, &over, reach, budget, stop).map_err(on_surface)?;
+        hits = crossings_on(curve, &at_own_section, &surface, &over, reach, budget, stop)
+            .map_err(on_surface)?;
     }
     // PF2882: an end of the edge at a sphere's pole apart from the face (its sphere crosses
     // the face beyond the reach, `pole_apart`) stands for no crossing: the run's root is the
@@ -6544,7 +6545,9 @@ fn on_face(
                 // of the edge is at that end where the end is proved within the reach (PF10049). A hit at an end of
                 // the edge (the vertex, on the read face within its gap, places it) and a
                 // tangent hit (no crossing to prove) keep their point; their uv is the net's
-                // foot. The route is the hit's kind, decided before any solve; an unproved
+                // foot. So does one placed by the edge's own flat wall (`at_own_section`, PF14189): the
+                // edge passes the net within the reach there, and need not cross it. The route is the
+                // hit's kind and where it came from, decided before any solve; an unproved
                 // crossing is refused by name. A hit whose net foot (certified, over the whole
                 // net) is farther than the reach and the reading's bound is no point of the
                 // face: the surface read runs on past the net's image (a half-turn net is read
@@ -6562,6 +6565,7 @@ fn on_face(
                         if contact == HitContact::Crossing
                             && t != interval.min()
                             && t != interval.max()
+                            && !at_own_section.contains(&t)
                         {
                             budget.charge(1)?;
                             let x = scx_surface::net_crossing(curve, *interval, net, t, foot, reach)

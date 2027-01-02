@@ -145,6 +145,7 @@ mod net_cubes_near_miss;
 mod net_lenses;
 mod net_on_its_ball;
 mod nodal_mass;
+mod notch_beside_its_touch;
 mod nurbs;
 mod one_sphere;
 mod operand_edges;
