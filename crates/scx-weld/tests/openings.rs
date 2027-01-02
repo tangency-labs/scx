@@ -1238,8 +1238,9 @@ fn with_spline_rims(body: &Brep) -> Brep {
 /// A slot of 1.6 resolutions across one side of a rod's foot, the rod's seam over its middle,
 /// beside it, at one of its sides and a hair past them: each side is nearer the seam than the
 /// resolution, and the slot is cut out all the same. The bead asked round the whole foot is
-/// refused, as it is wherever else the slot lies. The same for a rod whose rims are splines:
-/// such a rim's parameter does not run on past the seam: there a joint over the seam is two that meet.
+/// refused, as it is wherever else the slot lies. The same for a rod whose rims are splines.
+/// Such a rim's parameter does not run on past the seam, so a joint over it is two that meet,
+/// one of them left out where it is no longer than 8 resolutions.
 #[test]
 fn a_slot_narrower_than_two_resolutions_over_the_seam_is_found() {
     let width = 1.6 * ZONE;
@@ -1275,8 +1276,10 @@ fn a_slot_narrower_than_two_resolutions_over_the_seam_is_found() {
                     .collect();
                 let long: f64 = cuts.iter().map(|c| c.length).sum();
                 let want = 10.0 * TAU - width;
+                // of the two that meet at a spline's seam one of up to 8 resolutions is none
+                let short = if is_twin { 8.0 * ZONE } else { 0.0 };
                 assert!(
-                    (long - want).abs() <= 1e-6,
+                    (-1e-6 - short..=1e-6).contains(&(long - want)),
                     "{name}: {long}, {want}, {cuts:?}"
                 );
                 if !is_twin {

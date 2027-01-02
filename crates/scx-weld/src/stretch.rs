@@ -16,6 +16,10 @@
 //! point: the trim's offset from the edge is then followed through the whole stretch they
 //! stay near each other over ([`Pass`]), and each crossing in it is a cut.
 //!
+//! The seam of a closed edge, where its parameter starts anew, is a cut only where something
+//! crosses or touches the edge there. Anywhere else the edge goes on over it, and the piece
+//! between the cuts on either side is one ([`Cuts::pieces`]).
+//!
 //! A strip of the face, or of an opening, between the edge and a trim counts by its greatest
 //! width between two cuts: one that stays thinner than the zone is none, and the edge lies on
 //! the trim; one that is as wide as the zone anywhere there is a strip over all of the piece,
@@ -89,6 +93,14 @@ const PASS_STATIONS: u32 = 16;
 
 /// Halvings that place a crossing or a turn between two of those reads, at most.
 const PASS_HALVINGS: u32 = 60;
+
+/// The sine between an edge and a trim from which on their crossing is a plain one
+/// ([`Pass::plain`]): to cross again within a few zones either would have to turn round in a
+/// thousandth of a millimetre.
+const PLAIN: f64 = 0.1;
+
+/// Steps that place a plain crossing, at most.
+const PLAIN_STEPS: u32 = 8;
 
 /// How an edge lies to a face's surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -443,6 +455,8 @@ struct Near {
     slope: f64,
     /// How far the point lies from the trim's foot along the trim: not 0 past its end.
     past: f64,
+    /// How far ahead of the curve's point, the way it runs, the trim's foot lies.
+    ahead: f64,
 }
 
 impl Near {
@@ -487,6 +501,7 @@ fn beside_at(
         left,
         slope: along.dot(left),
         past: d.dot(along),
+        ahead: d.dot(tangent),
     }))
 }
 
@@ -555,6 +570,38 @@ impl Pass<'_> {
         Ok(near
             .filter(|n| n.past.abs() <= 1e-3 * self.zone)
             .map(|n| [n.off(), n.slope]))
+    }
+
+    /// The crossing at the meeting `t` where the trim passes at an angle ([`PLAIN`]), placed by
+    /// stepping to where the two tangents meet; `None` where they run closer together. The
+    /// meeting itself is only within the reach of it, and may be given at the edge's seam. Where
+    /// the trim ends before it reaches the edge the meeting stands.
+    fn plain(&self, t: f64, budget: &mut Budget, cx: &Cx<'_>) -> Result<Option<f64>, BeadError> {
+        let (lo, hi) = (self.interval.min(), self.interval.max());
+        let mut near = |x: f64| {
+            let curves = [self.curve, self.trim];
+            let near = beside_at(self.surface, curves, self.over, self.at(x), budget, cx)?;
+            Ok::<_, BeadError>(near.filter(|n| n.slope.abs() >= PLAIN))
+        };
+        let Some(mut at) = near(t)? else {
+            return Ok(None);
+        };
+        let mut x = t;
+        for _ in 0..PLAIN_STEPS {
+            let off = at.d.length();
+            if off <= 1e-6 * self.zone {
+                break;
+            }
+            let [speed] = self.curve.jet::<1>(self.at(x), Approach::Above).d;
+            let to = x + at.ahead / (at.slope * at.slope * speed.length());
+            let to = if self.ring { to } else { to.clamp(lo, hi) };
+            match near(to)? {
+                Some(next) if next.d.length() < off => (x, at) = (to, next),
+                _ => break,
+            }
+        }
+        let there = at.d.length() <= 1e-3 * self.zone;
+        Ok(Some(if there { self.at(x) } else { t }))
     }
 
     /// How far from `from` on, up or down, the two go before they part further than the reach:
@@ -1215,9 +1262,10 @@ pub(crate) fn cuts_on(
             let round = |c: &Curve| matches!(c, Curve::Line(_) | Curve::Circle(_));
             for m in met.meets {
                 let (passed, mut cuts, run) = match m {
-                    Meeting::Point { t: [t, _], .. } => {
-                        (pass.about(t, budget, cx)?, vec![t], false)
-                    }
+                    Meeting::Point { t: [t, _], .. } => match pass.plain(t, budget, cx)? {
+                        Some(t) => (None, vec![t], false),
+                        None => (pass.about(t, budget, cx)?, vec![t], false),
+                    },
                     Meeting::Overlap { over: [o, _], .. } => {
                         let o = [o.min(), o.max()];
                         near.push(along(o));
