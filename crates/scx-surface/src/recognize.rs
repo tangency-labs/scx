@@ -1434,8 +1434,7 @@ fn eigen(rows: impl Iterator<Item = Vec3>) -> Option<([f64; 3], [Vec3; 3])> {
 /// face: beside the square of the length the square of the width is a few roundings, so the plane turned
 /// about the length by the rounding times the square of their ratio (5e-8 on a face 3 by 100000). The way
 /// they spread most in is good to the rounding; the way across it is read from what is left of the points
-/// off it, made as large as the rest was ([`eigen`] turns nothing under a fixed size), and the normal is
-/// square to both.
+/// off it, made as large as the rest was, and the normal is square to both.
 fn plane_normal(rows: impl Iterator<Item = Vec3> + Clone) -> Option<Vec3> {
     let (_, [least, _, along]) = eigen(rows.clone())?;
     let along: Vec3 = along.normalized()?.into();
