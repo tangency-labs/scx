@@ -1797,7 +1797,7 @@ fn a_read_answer_says_so_and_a_proved_one_misses_no_bulge() {
                 } else {
                     assert_eq!(short(&got), "other", "{d}, {from}, {read_only}");
                 }
-                assert_eq!(sampled(&got).unwrap_or(true), true, "{d}, {from}");
+                assert_ne!(sampled(&got), Some(false), "{d}, {from}");
             }
         }
     }
