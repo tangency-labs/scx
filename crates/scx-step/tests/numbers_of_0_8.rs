@@ -29,7 +29,7 @@ struct Known {
     faces: usize,
 }
 
-const FILES: [Known; 12] = [
+const FILES: [Known; 13] = [
     // A half rod with a wall of no width (#121) between two edges on one arc of a closed spline.
     // 0.8.0 refused the solid and gave the sheet of all five faces.
     Known {
@@ -182,6 +182,18 @@ const FILES: [Known; 12] = [
         gone: &[],
         kind: SolidOrSheet::Solid,
         faces: 7,
+    },
+    // The cube with edges on lines and a step of exactly the resolution (#124). 0.8.0 had the same faces,
+    // two edges fewer.
+    Known {
+        name: "edge_of_the_resolution",
+        text: include_str!("numbers_of_0_8/edge_of_the_resolution.step"),
+        shells: &[&[52, 76, 100, 124, 148, 168, 182, 196]],
+        had: &[52, 76, 100, 124, 148, 168, 182, 196],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 8,
     },
 ];
 

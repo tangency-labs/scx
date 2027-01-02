@@ -2529,13 +2529,13 @@ impl Reading<'_> {
     ///   whole curve, as when the file writes that vertex once ([`Note::EndsJoined`]). On a
     ///   `LINE` such an edge, or one on one vertex, has no length: no loop uses it
     ///   ([`Reading::no_length`], [`Note::EdgeCollapsed`]).
-    /// - An `EDGE_CURVE` whose certified length is no more than the document's `zone` is no
-    ///   edge at its resolution (the body check refuses an edge no longer than its accuracy):
-    ///   its two vertices are made one and no loop uses it ([`Note::EdgeCollapsed`], PF1121,
-    ///   12-05 ruling). The pin keeps such an edge at the file's tolerance and its healer
-    ///   takes it out. An edge longer than the zone stays, however far under the file's
-    ///   stated uncertainty (a round thinner than it is still that round). A loop of nothing
-    ///   else is refused ([`Reading::face`]).
+    /// - An `EDGE_CURVE` whose certified length is below the body's shortest edge (the document's
+    ///   `zone`, less the rounding of its ends' coordinates) is no edge at its resolution, and the
+    ///   body check refuses it; it takes one of exactly the zone (#4951). Its two vertices are made
+    ///   one and no loop uses it ([`Note::EdgeCollapsed`], PF1121, 12-05 ruling). The pin keeps such
+    ///   an edge at the file's tolerance and its healer takes it out. An edge from there up stays,
+    ///   however far under the file's stated uncertainty (a round thinner than it is still that
+    ///   round). A loop of nothing else is refused ([`Reading::face`]).
     ///
     /// - Two `VERTEX_POINT`s written at one point where one use of a loop ends and the next
     ///   starts, at a side of the face's B-spline surface that is one point by its control
@@ -2583,7 +2583,7 @@ impl Reading<'_> {
                     });
                 }
             } else if (pa - pz).length() <= zone
-                && self.short(edge, [pa, pz], same, zone, budget, stop) == Some(true)
+                && self.is_no_edge(edge, [pa, pz], same, zone, budget, stop)
             {
                 self.joins.join(a, z);
                 self.joins.collapsed.insert(edge);
@@ -2763,6 +2763,36 @@ impl Reading<'_> {
             .as_ref_id()?;
         let q = self.reader.point(at).ok()?;
         Some(Point3::new(q[0], q[1], q[2]))
+    }
+
+    /// Whether the open `EDGE_CURVE` `edge` between `ends`, no farther apart than `zone`, is
+    /// certified shorter than the body check takes an edge to be there ([`Self::shortest`]). 0.8.0 took
+    /// one of exactly the zone for none too.
+    fn is_no_edge(
+        &mut self,
+        edge: u64,
+        ends: [Point3; 2],
+        same: bool,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> bool {
+        let source = &self.body.source;
+        let (as_in_0_8, asked) = (source.is_as_in_0_8(), source.numbering() == Numbering::V0_8);
+        let apart = (ends[1] - ends[0]).length();
+        // A length is asked against a limit that it may reach.
+        let least = self.shortest(ends).next_down();
+        let mut within = |most: f64| {
+            apart <= most && self.short(edge, ends, same, most, budget, stop) == Some(true)
+        };
+        if as_in_0_8 {
+            return within(zone);
+        }
+        let gone = within(least);
+        if !gone && asked && within(zone) {
+            self.asm.read_since_0_8();
+        }
+        gone
     }
 
     /// Whether the open `EDGE_CURVE` `edge` from `ends[0]` to `ends[1]` (its vertices' points)

@@ -96,6 +96,7 @@ them.
 - The accuracy a file states may close gaps. It takes no side out of a polygon: a `POLY_LOOP` side
   from the resolution (1e-5 mm) up is an edge, and the two ends of a thinner one are one corner in
   every face, with `Note::EdgeCollapsed`. A face with no area left goes with `Note::SliverDropped`.
+  For an `EDGE_CURVE` it is the same.
 - Optional steps on import: closing gaps, healing, and building a refused solid as surfaces. A
   face that cannot be read then costs itself alone: the others come in as a sheet, and
   `Built::surfaces` lists each one left out with its cause.

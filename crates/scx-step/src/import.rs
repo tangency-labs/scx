@@ -1339,7 +1339,8 @@ pub enum Note {
         /// The two `VERTEX_POINT`s: the end of one use, the start of the next.
         vertices: [u64; 2],
     },
-    /// The edge's certified length is no more than the document's zone: it is no edge at the
+    /// The edge's certified length is below the body's shortest edge, the document's zone less the
+    /// rounding of its ends' coordinates (one of exactly the zone stays): it is no edge at the
     /// document's resolution, its two `VERTEX_POINT`s are one vertex, under the lower entity number, and
     /// no loop uses it. A document whose resolution is as fine as the file's keeps it. Or the
     /// edge is on a `LINE` and both its ends are at one point (one `VERTEX_POINT`, or two with

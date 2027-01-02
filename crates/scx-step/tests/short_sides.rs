@@ -2,7 +2,8 @@
 //! What a file states as its accuracy takes no side out of a `POLY_LOOP` (#4849): a cube of 10
 //! whose top steps up along its middle reads as the closed solid it is, however coarse the file
 //! says its points are, from a step of exactly the resolution (1e-5) up. A thinner step is no face:
-//! its corners are made one in every face, and the cube closes without it. Volumes by hand. Each
+//! its corners are made one in every face, and the cube closes without it. With `EDGE_CURVE`s it is
+//! the same (#4951). Volumes by hand. Each
 //! file is written here entity by entity, in millimetres or inches.
 
 #![allow(
@@ -736,5 +737,66 @@ fn work_that_runs_out_or_is_stopped_says_so() {
         assert!(made.built.is_empty());
         let stopped = |u: &scx_step::Unbuilt| matches!(u.why, BuildError::Cancelled);
         assert!(made.unbuilt.iter().all(stopped), "{:?}", made.unbuilt);
+    }
+}
+
+/// With `EDGE_CURVE`s too a step of exactly the resolution is a step (#4951), written and read again as
+/// well, and a thinner one closes up, its two short edges and its face noted.
+#[test]
+fn an_edge_of_exactly_the_resolution_stays_and_a_shorter_one_goes() {
+    for (stated, unit) in [(1e-7, 1.0), (1e-5, 1.0), (0.1, 1.0), (0.1, 25.4)] {
+        for turned in [false, true] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let file = |step: f64| {
+                    let (points, mut faces) = stepped(step);
+                    if turned {
+                        faces.reverse();
+                    }
+                    let mut w = W::new(unit);
+                    let item = w.solid(&points, &faces, Kind::Edges);
+                    w.file(item, stated)
+                };
+                let what = format!("unit {unit} stated {stated} turned {turned}");
+                let b = solid(&file(1e-5), proofs, &what);
+                holds(&b, [8, 18, 12], 1000.0005, 1e-8, &what);
+                let text = written(&b.body);
+                let again = solid(&parse(&text).unwrap().exchange, proofs, &what);
+                holds(&again, [8, 18, 12], 1000.0005, 1e-8, &what);
+                let b = solid(&file(9e-6), proofs, &what);
+                holds(&b, [7, 15, 10], 1000.0, 1e-3, &what);
+                let noted = |f: fn(&Note) -> bool| b.notes.iter().filter(|n| f(n)).count();
+                let short = noted(|n| matches!(n, Note::EdgeCollapsed { .. }));
+                let gone = noted(|n| matches!(n, Note::SliverDropped { .. }));
+                assert_eq!((short, gone), (2, 1), "{what}: {:?}", b.notes);
+            }
+        }
+    }
+}
+
+/// `body` as scx writes it.
+fn written(body: &Brep) -> String {
+    let (doc, cx) = (Document::default(), &mut PlainCx::new());
+    let bodies = [Body::new("part", body)];
+    write_bodies("part", &bodies, &WriteOptions::default(), &mut cx.cx(&doc))
+        .unwrap()
+        .into_parts()
+        .0
+        .text
+}
+
+/// Far from the origin the rounding of the coordinates counts: a step a little below the resolution
+/// goes at height 0 and stays 9e6 above and below it, as the body check takes it there.
+#[test]
+fn an_edge_below_the_resolution_by_less_than_its_rounding_stays() {
+    for (up, want) in [(0.0, [7, 15, 10]), (9e6, [8, 18, 12]), (-9e6, [8, 18, 12])] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (points, faces) = stepped(9.997e-6);
+            let points: Vec<V> = points.iter().map(|&[x, y, z]| [x, y, z + up]).collect();
+            let mut w = W::new(1.0);
+            let item = w.solid(&points, &faces, Kind::Edges);
+            let what = format!("{up}");
+            let b = solid(&w.file(item, 1e-3), proofs, &what);
+            holds(&b, want, 1000.0005, 1e-2, &what);
+        }
     }
 }
