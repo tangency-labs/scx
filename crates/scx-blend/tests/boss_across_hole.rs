@@ -877,6 +877,62 @@ fn a_leaning_boss_under_the_fill_is_refused_by_name_whatever_its_top() {
     }
 }
 
+/// A low top under a tall part of the same boss, sloping or flat. Beside a boss that leans anywhere, how the fill goes on
+/// over it is not told, so a round whose fill covers its upper end is refused by name and never opens the hole over the
+/// slope. A slope that starts at the foot, or whose upper end is out of the fill, is a wall, and the hole goes up beside it.
+#[test]
+fn a_low_sloping_top_beside_a_tall_part_of_the_boss_is_refused_by_name() {
+    let at = frame(
+        p3(30.2, -2.5, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let edge = [p3(2.0, 0.0, 0.0)];
+    let low = |from: f64, to: f64, lean: f64| {
+        let side = [
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0 + lean, 8.0],
+            [0.4 + lean, 8.0],
+            [0.4, to],
+        ];
+        let mut side = side.to_vec();
+        if from > 0.0 {
+            side.push([0.0, from]);
+        }
+        extrude_on(&at, polygon(&side), vec![], 0.0, 1.1)
+    };
+    for deep in [30.0, 6.0] {
+        let hole = |b: &Brep| cut(b, &post([30.0, -3.0], 1.0, [-deep, 20.0], 0.0));
+        for (from, to, lean, top) in [
+            (0.2, 0.3, 0.0, true),
+            (0.3, 0.2, 0.0, true),
+            (0.25, 0.2501, 0.0, true),
+            (0.2, 0.3, 0.3, true),
+            (0.25, 0.25, 0.3, true),
+            (0.0, 0.3, 0.0, false),
+            (3.2, 3.3, 0.0, false),
+        ] {
+            let boss = low(from, to, lean);
+            for r in [2.5, 4.0, 6.0, 9.0] {
+                let what = format!("from {from} to {to}, lean {lean}, {deep} deep, round {r}");
+                let made = fillet(&union(&hole(&step()), &boss), &edge, r);
+                // the fill's height at the boss's near side, 2.5 from the wall
+                let fill = r - f64::sqrt(r * r - (r - 2.5) * (r - 2.5));
+                if top && from.max(to) < fill {
+                    let e = made.map(|b| vol(&b)).expect_err(&what);
+                    assert!(sealed(&e), "{what}: {e}");
+                    continue;
+                }
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                full_clean(&made, &what);
+                let first = union(&hole(&fillet(&step(), &edge, r).unwrap()), &boss);
+                close(vol(&made), vol(&first), 2e-9, &what);
+            }
+        }
+    }
+}
+
 /// [`full_clean`] of a body with a pointed cone. The full check leaves the cone's face undecided against the two faces
 /// it meets in the round, and does so too where the round is made first. Nothing else may be open.
 fn clean_but_at_a_cone(b: &Brep, what: &str) {
@@ -1867,6 +1923,13 @@ fn a_round_goes_round_a_cone_on_its_side_across_a_hole() {
         ),
         ("across, wide", p3(30.8, -4.5, 0.2), across, [1.5, 0.5]),
         ("along, wide", p3(29.3, -3.4, 0.2), along, [1.5, 0.5]),
+        // its round end stands clear of the plate, 0.38 to 0.96 up, with no corner at its upper end
+        (
+            "tilted far up",
+            p3(30.8, -4.5, 0.2),
+            Vec3::new(0.0, 1.0, 0.2),
+            [0.5, 0.3],
+        ),
     ];
     for lift in [0.2, 0.01, -0.01, -0.2] {
         cones.push(("across", p3(30.8, -4.5, lift), across, [0.5, 0.3]));
@@ -1883,8 +1946,8 @@ fn a_round_goes_round_a_cone_on_its_side_across_a_hole() {
                 let made = fillet(&part, &edge, r);
                 let made = match made {
                     Ok(made) => made,
-                    // the fill reaches the mouth or the cone there
-                    Err(e) if r > 2.0 => {
+                    // the fill of 9 is higher than the cone
+                    Err(e) if r > 4.0 => {
                         assert!(sealed(&e), "{what}: {e}");
                         continue;
                     }

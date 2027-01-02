@@ -8106,9 +8106,72 @@ fn ends_beside(
     Ok(Some(ends))
 }
 
+/// The frame of a plane's face.
+fn plane(g: &scx_brep::Face<'_>) -> Option<Frame> {
+    match g.surface() {
+        Surface::Plane(p) => Some(*p.frame()),
+        _ => None,
+    }
+}
+
+/// Whether face `g` of `body` lies in the plane of a boss's foot, through `o` square to `up`: its `support`, or the
+/// boss's own underside over the mouth.
+fn at_foot(body: &Brep, (support, o, up): (FaceId, Point3, Vec3), zone: f64, g: FaceId) -> bool {
+    g == support
+        || body.face(g).as_ref().and_then(plane).is_some_and(|at| {
+            Vec3::from(at.z()).cross(up).length() <= SQUARE
+                && (at.origin() - o).dot(up).abs() <= zone
+        })
+}
+
+/// Whether face `g` of a boss on `foot` ([`at_foot`]) slopes, looks `up` and does not start at the foot: a roof over a part
+/// of it.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn is_roof(
+    body: &Brep,
+    foot: (FaceId, Point3, Vec3),
+    zone: f64,
+    g: FaceId,
+    walk: &mut Walk<'_>,
+) -> Result<bool, InsertError> {
+    let (_, _, up) = foot;
+    let Some(face) = body.face(g) else {
+        return Ok(false);
+    };
+    let level = |at: Frame| Vec3::from(at.z()).cross(up).length() <= SQUARE;
+    // whether it looks up somewhere
+    let slopes = match face.surface() {
+        Surface::Plane(_) => {
+            !plane(&face).is_some_and(level)
+                && crate::runout::outward(body, g).is_some_and(|n| n.dot(up) > SQUARE)
+        }
+        Surface::Cone(c) => {
+            let z = Vec3::from(c.frame().z());
+            z.cross(up).length() - c.slope_along_z() * z.dot(up) > SQUARE
+        }
+        s => !runs_along(s, up, SQUARE),
+    };
+    if !slopes {
+        return Ok(false);
+    }
+    for u in face.uses() {
+        for fin in u.edge().fins() {
+            walk.step()?;
+            if fin.face != g && at_foot(body, foot, zone, fin.face) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Whether a boss of `body` ends in the `run` of a cut under the fill of the `round`: one lower than the fill there,
 /// with a flat, a slanting or a round top. The fill lies on it, and how its walls go on through that is not
-/// told. Each solid there is asked by itself. One of walls from the foot alone leans out of the run's side or has a
+/// told. Each solid there is asked by itself, and of one that stands out of the fill in part each roof
+/// ([`is_roof`]). One of walls from the foot alone leans out of the run's side or has a
 /// slope for its top: it ends under the fill where an upper end of those walls lies in the `round`, over the
 /// mouth or beside it, and one that leans out of the fill has them all above it. The foot lies on `support`, or
 /// on the boss's own underside in its plane, which goes through `o` square to `up`. A wall with no corner above the
@@ -8126,17 +8189,7 @@ fn buried(
     let zone = body.resolution().zone().mm();
     let met = op(since, run, body, BooleanOp::Intersect, cx)?;
     let out = op(since, &met.body, round, BooleanOp::Subtract, cx)?;
-    let level = |g: FaceId| {
-        g == support
-            || body.face(g).is_some_and(|g| match g.surface() {
-                Surface::Plane(p) => {
-                    let at = p.frame();
-                    Vec3::from(at.z()).cross(up).length() <= SQUARE
-                        && (at.origin() - o).dot(up).abs() <= zone
-                }
-                _ => false,
-            })
-    };
+    let level = |g: FaceId| at_foot(body, (support, o, up), zone, g);
     // the upper ends of the walls there, or `None` where a face is there that does not start at the foot, or
     // comes down to it again with no corner above, as a round wall lying on the plate does
     let tops = reading(since, cx, |budget, cx| {
@@ -8159,9 +8212,35 @@ fn buried(
             own.extend(of_body.map(|g| (*made, g)));
         }
         let off_the_foot = |v: scx_brep::Vertex<'_>| (v.point() - o).dot(up).abs() > zone;
-        let mut tops = (BTreeSet::new(), BTreeSet::new());
+        let mut tops = (BTreeSet::new(), BTreeSet::new(), Vec::new());
         for faces in of.values() {
             if !solids_of(&out.body, faces, &out.changes, &mut walk)?.is_empty() {
+                // what stands out of the fill does not tell of a low roof beside it: that is asked by its upper end
+                for &g in faces.iter().filter_map(|g| own.get(g)) {
+                    walk.step()?;
+                    if !is_roof(body, (support, o, up), zone, g, &mut walk)? {
+                        continue;
+                    }
+                    let Some(top) = height_of(body, &[g], (o, up), &mut walk)? else {
+                        return Ok(None);
+                    };
+                    let mut at_a_corner = false;
+                    for u in body.face(g).into_iter().flat_map(scx_brep::Face::uses) {
+                        walk.step()?;
+                        let ends = [u.edge().start(), u.edge().end()];
+                        let upper = ends.map(|v| (v.point() - o).dot(up) >= top - zone);
+                        at_a_corner |= upper != [false, false];
+                        let there = ends.iter().zip(upper).filter(|(_, t)| *t);
+                        tops.0.extend(there.map(|(v, _)| v.id()));
+                        if upper == [true, true] {
+                            tops.1.insert(u.edge().id());
+                        }
+                    }
+                    // a round end's upper end is a point of its rim, and no corner
+                    if !at_a_corner {
+                        tops.2.push((g, top));
+                    }
+                }
                 continue;
             }
             for &g in faces.iter().filter_map(|g| own.get(g)) {
@@ -8186,23 +8265,37 @@ fn buried(
         }
         Ok(Some(tops))
     });
-    let (corners, ridges) = match tops {
+    let (corners, ridges, rims) = match tops {
         Ok(Some(tops)) => tops,
         Ok(None) => return Ok(Ok(true)),
         Err(e) => return Ok(Err(e)),
     };
-    if corners.is_empty() {
+    if corners.is_empty() && rims.is_empty() {
         return Ok(Ok(false));
     }
     let bare = op(since, body, round, BooleanOp::Subtract, cx)?;
     Ok(reading(since, cx, |budget, cx| {
-        Walk::new(budget, cx.stop).steps(corners.len() + ridges.len())?;
+        let mut walk = Walk::new(budget, cx.stop);
+        walk.steps(corners.len() + ridges.len())?;
         let whole = |e: scx_brep::EdgeId| {
             let ends = |b: &Brep| b.edge(e).map(scx_brep::Edge::ends);
             ends(&bare.body).is_some() && ends(&bare.body) == ends(body)
         };
-        Ok(corners.iter().any(|&v| bare.body.vertex(v).is_none())
-            || ridges.iter().any(|&e| !whole(e)))
+        if corners.iter().any(|&v| bare.body.vertex(v).is_none())
+            || ridges.iter().any(|&e| !whole(e))
+        {
+            return Ok(true);
+        }
+        for (g, top) in rims {
+            let left: Vec<FaceId> = faces_left(&[g], &bare.changes, &mut walk)?
+                .into_iter()
+                .collect();
+            let high = height_of(&bare.body, &left, (o, up), &mut walk)?;
+            if high.is_none_or(|high| high < top - zone) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }))
 }
 
@@ -8253,10 +8346,6 @@ fn open_beside(
     let out = PAST_MOUTH * zone;
     let void = op(since, without, body, BooleanOp::Subtract, cx)
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
-    let plane = |g: &scx_brep::Face<'_>| match g.surface() {
-        Surface::Plane(p) => Some(*p.frame()),
-        _ => None,
-    };
     // the other cuts' voids are not this one's to take
     let (own, others) = reading(since, cx, |budget, cx| {
         let mut walk = Walk::new(budget, cx.stop);
@@ -10321,6 +10410,24 @@ fn solids_of(
     c: &Changes,
     walk: &mut Walk<'_>,
 ) -> Result<BTreeSet<scx_brep::RegionId>, InsertError> {
+    let mut out = BTreeSet::new();
+    for f in faces_left(walls, c, walk)? {
+        walk.step()?;
+        out.extend(part.face(f).into_iter().flat_map(solids));
+    }
+    Ok(out)
+}
+
+/// What is left of the body's faces `walls` after the changes `c`, by one pass over the lists for all.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn faces_left(
+    walls: &[FaceId],
+    c: &Changes,
+    walk: &mut Walk<'_>,
+) -> Result<BTreeSet<FaceId>, InsertError> {
     walk.steps(walls.len())?;
     let walls: BTreeSet<FaceId> = walls.iter().copied().collect();
     let from = |o: &Origin| matches!(o, Origin::Face(f) if walls.contains(f));
@@ -10349,12 +10456,7 @@ fn solids_of(
         }
     }
     left.extend(walls.iter().filter(|f| !gone.contains(f)));
-    let mut out = BTreeSet::new();
-    for f in left {
-        walk.step()?;
-        out.extend(part.face(f).into_iter().flat_map(solids));
-    }
-    Ok(out)
+    Ok(left)
 }
 
 /// The body without the features, and its changes from the body.
