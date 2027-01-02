@@ -1159,6 +1159,51 @@ mod tests {
         assert!(split.more);
     }
 
+    /// The second curve runs against the first from its end at 0, a thousand times as fast in its
+    /// parameter. A tight point half a millionth from the start ties with the range's start in the first
+    /// parameter and is lower in the second, so the part from the point stands first in the sorted list. The two parts cover both
+    /// curves all the same, whichever of the two is added last: nothing is left to solve.
+    #[test]
+    fn a_range_split_near_its_start_still_covers_the_curves() {
+        let line = |from: f64, to: f64| {
+            let knots = vec![from, from, to, to];
+            let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+            let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let (a, b) = (line(0.0, 1.0), line(-1000.0, 0.0));
+        let whole = [e(0.0, 1.0), e(-1000.0, 0.0)];
+        let at = |t: f64, gap: f64| Pair {
+            t: [t, -1000.0 * t],
+            gap,
+        };
+        let part = |points: Vec<Pair>, ranges: Vec<[Pair; 2]>| Coincidence {
+            points,
+            ranges,
+            more: true,
+        };
+        for point_last in [true, false] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut search = Search {
+                c: whole.map(|x| Ranged::new(if x == whole[0] { &a } else { &b }, x, 1e-5)),
+                reach: 1e-5,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let mut parts = vec![
+                part(vec![], vec![[at(0.0, 5e-6), at(1.0, 5e-6)]]),
+                part(vec![at(5e-7, 1e-9)], vec![]),
+            ];
+            if !point_last {
+                parts.reverse();
+            }
+            let out = search.merged(parts, whole).unwrap();
+            assert!(!out.more, "{point_last}");
+            let ends: Vec<_> = out.ranges.iter().map(|r| r.map(|p| p.t[0])).collect();
+            assert_eq!(ends, [[0.0, 5e-7], [5e-7, 1.0]], "{point_last}");
+        }
+    }
+
     /// Many ranges in three parts: 4,096 apart, one of them 65 times more, and one new. The repeats
     /// cost their scans, and the new range no walk over all the pairs. A grant that is too small and
     /// a stop are errors.
