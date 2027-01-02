@@ -152,7 +152,13 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 61] = [
+const DIFFERS: [(&str, &str); 62] = [
+    // the chamfer ends on x = 10 alone, the squarer wall; since repin c48 the pin cuts its end by
+    // both walls of the upright: scx's figure is the case's own closed form
+    (
+        "report-chamfer-slanted-side-front-upright-corner#17",
+        "bug:blend-end-wall-by-order-round-the-vertex",
+    ),
     // the chamfer 0.739 on both faces all round the rim (row PF12090): its truth is in [`TRUTHS`]
     (
         "38749-chamfer-round-a-slanted-hole-rim#6",
@@ -643,7 +649,15 @@ const DIFFERS: [(&str, &str); 61] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 141] = [
+const TRUTHS: [(&str, usize, f64, f64); 142] = [
+    // the case's own closed form, `32611.2 - sqrt(33) sqrt(1 - 25 / 850) / 2`, which names no
+    // tolerance: to 1e-3 the pin's chamfer cut by both walls, 0.084 less, met it too
+    (
+        "report-chamfer-slanted-side-front-upright-corner",
+        17,
+        32_608.370_273_345_15,
+        1e-9,
+    ),
     // the hole's rim chamfered past the slanted face's edge, D59 at every station (row PF12090)
     (
         "38749-chamfer-round-a-slanted-hole-rim",

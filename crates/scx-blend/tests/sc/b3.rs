@@ -67,7 +67,7 @@ pub fn block(lo: [f64; 3], hi: [f64; 3]) -> Brep {
 }
 
 /// A direction square to `z`.
-fn square_to(z: Vec3) -> Vec3 {
+pub fn square_to(z: Vec3) -> Vec3 {
     let a = if z.x.abs() < 0.9 {
         Vec3::new(1.0, 0.0, 0.0)
     } else {

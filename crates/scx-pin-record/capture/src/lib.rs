@@ -54,7 +54,7 @@ pub mod boolean {
 mod booleans;
 mod output;
 
-const SOURCE: &str = "solidcore pin f449fcde2c tests";
+const SOURCE: &str = "solidcore pin 9cfd7e8b9f tests";
 
 /// The running test, as libtest names its thread (`<file>::<test>` in the one-binary layout).
 fn test_name() -> String {

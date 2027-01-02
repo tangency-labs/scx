@@ -355,7 +355,6 @@ fn two_holes_moved(d: f64, want: f64) {
 
 /// The merging case: the walls moved 3 into the material.
 #[test]
-#[ignore = "PF5774: scx offset_faces refuses Unsupported(TopologyChanges) where the pin cuts the merged holes (#34986)"]
 fn two_holes_grown_until_they_merge_are_cut_together() {
     let a = acos(5.0 / 6.0);
     let union = 72.0 * (PI - a) + 10.0 * 11.0_f64.sqrt();
