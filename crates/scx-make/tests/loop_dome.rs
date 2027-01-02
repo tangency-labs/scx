@@ -815,6 +815,50 @@ fn a_loop_with_an_inward_corner_has_one_dome() {
     }
 }
 
+/// Where an inward corner lies on a limit that chooses the power of `phi`, the loop has one dome
+/// both ways round: 1 degree past 180, where the corner begins to count, and 240 and 225 degrees,
+/// where contact 1 and contact 2 take one power more. The corner was read from points that are
+/// not the same to the last bit the other way round, and the dome stood 1.53 high or 2.24 over one
+/// place. Each loop is turned to three positions, as the last bits differ from one to the next.
+#[test]
+fn a_corner_at_a_limit_has_one_dome_both_ways_round() {
+    let dip = |opens: f64| -20.0 * sin(0.5 * (opens - PI)) / cos(0.5 * (opens - PI));
+    for (dip, contact) in [
+        (-0.174_547_356_576_658_76, 1),
+        (dip(PI * 4.0 / 3.0 + 1e-6), 1),
+        (dip(PI * 1.25 + 1e-6), 2),
+    ] {
+        for turn in [0.37, 1.0, 2.2] {
+            let turned =
+                |[x, y]: [f64; 2]| [x * cos(turn) - y * sin(turn), x * sin(turn) + y * cos(turn)];
+            let corners = [
+                [-20.0, -25.0],
+                [20.0, -25.0],
+                [20.0, 0.0],
+                [0.0, dip],
+                [-20.0, 0.0],
+            ]
+            .map(turned);
+            let there = polygon(&corners);
+            let back: Vec<Side> = polygon(&corners)
+                .into_iter()
+                .rev()
+                .map(|side| -> Side { Box::new(move |t| side(1.0 - t)) })
+                .collect();
+            let [there, back] =
+                [there, back].map(|sides| dome(&sides, 5e-5, 0.05, contact).unwrap());
+            assert_eq!(there.spans, back.spans, "{dip}, turned by {turn}");
+            for place in [[0.0, -8.0], [0.0, -16.0], [-12.0, -8.0], [9.0, -20.0]] {
+                let [a, b] = [&there, &back].map(|d| over(d, turned(place)).abs());
+                assert!(
+                    (a - b).abs() < 1e-6 * there.height.abs(),
+                    "{dip}, turned by {turn}, over {place:?}: {a} and {b}"
+                );
+            }
+        }
+    }
+}
+
 /// The corner (2, 2) leaves arms 2 wide and 40 long, under five cells of the finest grid across: no
 /// dome follows that loop, and the refusal names the corner, 360 degrees less the
 /// `atan2(1440, -152)` between its sides (38, -2) and (-2, 38).

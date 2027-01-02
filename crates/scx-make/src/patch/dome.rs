@@ -350,9 +350,13 @@ impl Fit {
 /// The widest angle the loop opens to inside at a corner between two of its sides, where that is
 /// past 180 degrees by [`INWARD`]; `None` for a loop with no such corner.
 ///
-/// The directions are chords of the sides, whose ends are three points of the loop in its order. On
-/// a convex loop such points never turn away from the inside, however long the chords, so it has
-/// none, whatever its sides.
+/// Each side's direction there is a chord of its own, from its own end to a point a [`CORNER_STEP`]
+/// in, and the angle between two of them is read in space. So the loop run the other way reads the
+/// same numbers, to the last bit: an angle at a limit counts the same both ways round. The plane,
+/// which is made from the points in their order, only says which way the loop turns.
+///
+/// On a convex loop such chords never turn away from the inside, however long, so it has no such
+/// corner, whatever its sides.
 fn inward_corner(
     plan: &Plan,
     sides: usize,
@@ -360,23 +364,21 @@ fn inward_corner(
 ) -> Result<Option<f64>, PatchError> {
     let at = |k: usize, t: f64| {
         let p = point(k, t).filter(|p| p.is_finite());
-        p.map(|p| plan.project(p).0)
-            .ok_or(PatchError::Refused(PatchRefusal::Neighbour(k)))
+        p.ok_or(PatchError::Refused(PatchRefusal::Neighbour(k)))
     };
     let mut widest = PI + INWARD + SAME_ANGLE;
     let mut found = None;
     for k in 0..sides {
-        let before = at((k + sides - 1) % sides, 1.0 - CORNER_STEP)?;
-        let corner = at(k, 0.0)?;
-        let after = at(k, CORNER_STEP)?;
-        let a = [corner[0] - before[0], corner[1] - before[1]];
-        let b = [after[0] - corner[0], after[1] - corner[1]];
-        // How far the loop turns towards its inside.
-        let left = fmath::atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]);
-        let turn = if plan.counter_clockwise { left } else { -left };
-        if PI - turn > widest {
-            widest = PI - turn;
-            found = Some(widest);
+        let last = (k + sides - 1) % sides;
+        let a = at(last, 1.0)? - at(last, 1.0 - CORNER_STEP)?;
+        let b = at(k, CORNER_STEP)? - at(k, 0.0)?;
+        let across = a.cross(b);
+        let turn = fmath::atan2(across.length(), a.dot(b));
+        let inwards = (across.dot(plan.normal) > 0.0) == plan.counter_clockwise;
+        let angle = if inwards { PI - turn } else { PI + turn };
+        if angle > widest {
+            widest = angle;
+            found = Some(angle);
         }
     }
     Ok(found)
@@ -1296,4 +1298,66 @@ fn touched(rim: &[[f64; 2]], y: f64) -> Vec<[f64; 2]> {
             [from.min(to) - SAME, from.max(to) + SAME]
         })
         .collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    /// A corner whose angle lies on one of the limits that choose the power, to the last bit, is
+    /// read as the same angle both ways round, in any of 200 positions: 1 degree past 180, where a
+    /// corner begins to count (rounding puts it on either side of that), and where the power goes
+    /// up by one for contact 1 (240 degrees) and for contact 2 (225).
+    #[test]
+    fn a_corner_at_a_limit_is_the_same_both_ways_round() {
+        for (limit, contact) in [(PI + INWARD, 1), (PI * 4.0 / 3.0, 1), (PI * 1.25, 2)] {
+            let half = 0.5 * (limit + SAME_ANGLE - PI);
+            let dip = -20.0 * fmath::sin(half) / fmath::cos(half);
+            let flat = [
+                [-20.0, -25.0],
+                [20.0, -25.0],
+                [20.0, 0.0],
+                [0.0, dip],
+                [-20.0, 0.0],
+            ];
+            let (mut counted, mut powers) = (0, Vec::new());
+            for turn in 0..200 {
+                let turned = 0.37 * f64::from(turn);
+                let (c, s) = (fmath::cos(turned), fmath::sin(turned));
+                let corners = flat.map(|[x, y]| {
+                    let across = x * s + y * c;
+                    Point3::new(x * c - y * s, 0.6 * across, 0.8 * across)
+                });
+                let on = |k: usize, t: f64| {
+                    let (a, b) = (corners[k], corners[(k + 1) % 5]);
+                    Some(a + (b - a) * t)
+                };
+                let back = |k: usize, t: f64| on(4 - k, 1.0 - t);
+                let read = |point: &LoopPointFn<'_>| {
+                    let plan = Plan::new(&sample(&[FRAME_POINTS; 5], point).unwrap()).unwrap();
+                    inward_corner(&plan, 5, point).unwrap()
+                };
+                let (there, other) = (read(&on), read(&back));
+                assert_eq!(
+                    there.map(f64::to_bits),
+                    other.map(f64::to_bits),
+                    "{limit}, turn {turn}"
+                );
+                if let Some(angle) = there {
+                    assert!((angle - limit - SAME_ANGLE).abs() < 1e-9, "{angle}");
+                    counted += 1;
+                    powers.push(corner_power(contact, angle));
+                }
+            }
+            powers.sort_unstable();
+            powers.dedup();
+            // The positions do fall on both sides of the limit.
+            if limit < PI + 2.0 * INWARD {
+                assert!((1..200).contains(&counted), "{counted} of 200");
+            } else {
+                assert_eq!((counted, powers.len()), (200, 2), "{powers:?}");
+            }
+        }
+    }
 }
