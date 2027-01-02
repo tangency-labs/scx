@@ -21,6 +21,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -678,6 +679,55 @@ fn a_hair_less_than_the_resolution_is_refused() {
     for gap in [9.98e-6, 9.991e-6, 9.995e-6, 9.999e-6, 9.999_99e-6] {
         let b = domed_less(&round_bore(20.0, 14.0 - gap));
         refused(&b, &balls_of(&b, 5.0), &format!("a bore {gap} under"));
+    }
+}
+
+/// `b` moved by `by`.
+fn moved(b: &Brep, by: &Affine) -> Brep {
+    let doc = Document::default();
+    let mut d = b.edit();
+    d.transform(by, &doc).unwrap();
+    d.finish(&doc).unwrap().0
+}
+
+/// A gap is what it is wherever the part stands: a place far out along the flat gives nothing off, and one
+/// far out along the gap no more than the coordinates are rounded there, which is 2e-9 at 9e6.
+#[test]
+fn a_part_far_out_keeps_the_same_resolution() {
+    let to = |x: f64, y: f64, z: f64| Affine::translation(Vec3::new(x, y, z));
+    let slant = Affine::rotation(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 2.0, -0.5), 0.7);
+    let places = [
+        to(1e5, 0.0, 0.0),
+        to(1e6, 0.0, 0.0),
+        to(9e6, 0.0, 0.0),
+        to(-9e6, 0.0, 0.0),
+        to(0.0, 9e6, 0.0),
+        to(0.0, 0.0, 1e5),
+        to(0.0, 0.0, 9e6),
+        slant.unwrap(),
+    ];
+    for gap in [8e-6, 9e-6, 9.9e-6, 9.99e-6, 9.999e-6, 1e-5] {
+        let home = domed_less(&round_bore(20.0, 14.0 - gap));
+        for (i, by) in places.iter().enumerate() {
+            // the last thinner gap is less than a unit in the last place of 9e6 off the resolution
+            if i == 6 && gap == 9.999e-6 {
+                continue;
+            }
+            let b = moved(&home, by);
+            let why = format!("a gap of {gap} at place {i}");
+            if gap < 1e-5 {
+                refused(&b, &balls_of(&b, 5.0), &why);
+                continue;
+            }
+            for mode in MODES {
+                let made = run(mode, |cx| delete(&b, &balls_of(&b, 5.0), cx))
+                    .unwrap_or_else(|e| panic!("{why}, {mode:?}: {e:?}"))
+                    .body;
+                assert_eq!(made.faces().len(), 10, "{why}");
+                let report = run(mode, |cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+                assert!(report.is_clean(), "{why}, {mode:?}: {report:?}");
+            }
+        }
     }
 }
 

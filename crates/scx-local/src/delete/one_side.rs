@@ -51,14 +51,15 @@ pub(super) struct OneSide<'a> {
 struct Rim {
     edges: BTreeSet<EdgeId>,
     corners: BTreeSet<VertexId>,
+    /// In the world's coordinates, where the edges are read.
     at: f64,
 }
 
 /// A face's surface in the frame of the flat.
 struct Turned {
     surface: Surface,
-    /// Where a parameter of the face lies on it.
-    map: UvMap,
+    /// What takes a parameter of the face to it, the first one first.
+    maps: [UvMap; 2],
     /// The way up in the frame.
     up: Vec3,
 }
@@ -185,21 +186,24 @@ impl OneSide<'_> {
         let Some(whole) = f.uv_whole().and_then(|uv| one_turn(f.surface(), uv)) else {
             return Ok(false);
         };
-        let low = rim.at - self.need;
+        let Surface::Plane(plane) = self.flat.surface() else {
+            return Ok(false);
+        };
         // a smooth surface climbs on from any place that is not still; a net may have a crease, so
         // all of it must climb one way
         let smooth = !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_));
         let mut ways: Ways = [true; 4];
         let sides = rim_sides(f, rim, whole, work)?;
-        let Some((surface, map)) = self.held.turned(f.surface()) else {
+        let Some((surface, first, then)) = self.held.turned(f.surface()) else {
             return Ok(false);
         };
         let z = self.held.vec(self.up).z;
         let s = &Turned {
             surface,
-            map,
+            maps: [first, then],
             up: Vec3::new(0.0, 0.0, z.signum()),
         };
+        let low = self.held.point(plane.frame().origin()).z * z.signum() - self.need;
         let Some(first) = s.part(whole, work)? else {
             return Ok(false);
         };
@@ -261,7 +265,8 @@ impl Turned {
     fn here(&self, over: Extent2d) -> Option<Extent2d> {
         let (lo, hi) = (over.min(), over.max());
         let corners = [lo, hi, Point2::new(lo.x, hi.y), Point2::new(hi.x, lo.y)];
-        Extent2d::hull(corners.map(|p| self.map.apply(p)))
+        let [first, then] = self.maps;
+        Extent2d::hull(corners.map(|p| then.apply(first.apply(p))))
     }
 
     /// The height and its slopes over `over`; `None` where they are not enclosed.

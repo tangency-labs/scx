@@ -53,6 +53,9 @@ use super::{
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::replace::absent;
 
+/// The share of the resolution that the rounding of a gap may be for the gap to be told from a thinner one.
+const TOLD: f64 = 1.0 / 1024.0;
+
 /// One closed rim some of the picks stand on, and the way from it to them.
 struct Rim {
     /// An edge of it.
@@ -196,6 +199,8 @@ struct Cut<'a> {
     sides: Vec<EdgeUse>,
     /// The deleted faces that stood on it.
     off: Vec<Face<'a>>,
+    /// A corner of it, which every frame it is read in is about.
+    from: Point3,
 }
 
 impl<'a> Cut<'a> {
@@ -212,6 +217,8 @@ impl<'a> Cut<'a> {
             pay(budget, stop, 1)?;
             sides.push(u.record().clone());
         }
+        let from = (flat.uses().next()).ok_or(LocalDefect::Boundary)?;
+        let from = from.start().point();
         let mut off = Vec::with_capacity(rim.on.len());
         for &f in &rim.on {
             pay(budget, stop, 1)?;
@@ -222,6 +229,7 @@ impl<'a> Cut<'a> {
             up,
             sides,
             off,
+            from,
         })
     }
 
@@ -257,8 +265,12 @@ impl<'a> Cut<'a> {
         beside.remove(&self.flat.id());
         let [_, x, y] =
             (self.up.make_unit_ortho_vectors(None)).map_err(|_| LocalDefect::Boundary)?;
-        let held = Held::along([x.as_vec(), y.as_vec(), self.up]);
+        let held = Held::about(self.from, [x.as_vec(), y.as_vec(), self.up]);
         let (flat, whole) = self.boxes(held, work)?;
+        let Surface::Plane(plane) = self.flat.surface() else {
+            return Ok(false);
+        };
+        let level = held.point(plane.frame().origin()).z;
         for f in body.faces().filter(|f| f.id() != self.flat.id()) {
             interrupted::pay_box(work, f.id())?;
             let own = tight(body, held, f)?;
@@ -274,20 +286,23 @@ impl<'a> Cut<'a> {
                 }
                 continue;
             }
-            let need = |h: Held| least(res.zone().mm(), h, &own, &whole);
-            if own.max().z < flat.min().z - need(held) || own.are_disjoint(&whole, need(held)) {
+            let need = |h: Held, a: &Extent3d, b: &Extent3d| least(res.zone().mm(), h, a, b);
+            let by = need(held, &own, &whole);
+            if own.max().z < level - by.z || parted(&own, &whole, by) {
                 continue;
             }
             // toward the face, as two round pins stand apart along the line between them
             if let Some(held) = self.toward(held, &own, &whole) {
                 interrupted::pay_box(work, f.id())?;
                 let (_, whole) = self.boxes(held, work)?;
-                if tight(body, held, f)?.are_disjoint(&whole, need(held)) {
+                let own = tight(body, held, f)?;
+                if parted(&own, &whole, need(held, &own, &whole)) {
                     continue;
                 }
             }
             work.held = held;
-            let by = need(held);
+            // these tell no one axis, so the one with the least taken off counts
+            let by = by.x.max(by.y).max(by.z);
             if !misses_boxes(f.surface(), held, &[whole], by)
                 && !net_apart(work, f.id(), &[whole], by)?
             {
@@ -302,7 +317,7 @@ impl<'a> Cut<'a> {
     fn toward(&self, held: Held, own: &Extent3d, whole: &Extent3d) -> Option<Held> {
         let way = held.world(own.mid()) - held.world(whole.mid());
         let x = (way - self.up * way.dot(self.up)).normalized()?.as_vec();
-        Some(Held::along([x, self.up.cross(x), self.up]))
+        Some(Held::about(self.from, [x, self.up.cross(x), self.up]))
     }
 
     /// Whether `f`, which has a corner of the rim and no edge of it, lies past an upright plane that
@@ -321,7 +336,8 @@ impl<'a> Cut<'a> {
         interrupted::pay_face(work, f)?;
         let (_, whole) = self.boxes(held, work)?;
         let own = tight(work.body, held, f)?;
-        Ok(own.min().x >= whole.max().x - held.drift(size(&own) + size(&whole)))
+        let [slack, ..] = held.slack(reach(&own, &whole));
+        Ok(own.min().x >= whole.max().x - slack)
     }
 
     /// Whether face `f`, which touches the rim, meets the flat nowhere else, `own` and `flat` the two
@@ -348,7 +364,7 @@ impl<'a> Cut<'a> {
             flat: self.flat,
             up: if over { -self.up } else { self.up },
             held,
-            need: least(work.res.zone().mm(), held, own, flat),
+            need: least(work.res.zone().mm(), held, own, flat).z,
         };
         if side.holds(f, work)? {
             return Ok(true);
@@ -361,10 +377,10 @@ impl<'a> Cut<'a> {
         let Some(y) = along.map(UnitVec3::as_vec) else {
             return Ok(false);
         };
-        let held = Held::along([m, y, m.cross(y)]);
+        let held = Held::about(self.from, [m, y, m.cross(y)]);
         self.pay(work)?;
         let flat = edges_box(work.body, held, &self.sides)?;
-        let mut slack = held.drift(size(own) + size(&flat));
+        let [mut slack, ..] = held.slack(reach(&flat, &flat));
         for u in &self.sides {
             interrupted::pay(work)?;
             let e = work
@@ -425,18 +441,34 @@ fn face_box(held: Held, f: Face<'_>) -> Result<Extent3d, LocalError> {
     Ok(whole.and_then(|w| w.intersect(own)).unwrap_or(own))
 }
 
-/// What the boxes `a` and `b` of the frame `held` stand apart by at least where what they hold is
-/// `zone` apart: less by the rounding of places as far out as theirs ([`Held::drift`]), some 1e-11 mm
-/// a few centimetres from the origin, and never less than that rounding itself.
-fn least(zone: f64, held: Held, a: &Extent3d, b: &Extent3d) -> f64 {
-    let drift = held.drift(size(a) + size(b));
-    (zone - drift).max(drift)
+/// What the boxes `a` and `b` of the frame `held` stand apart by at least along each axis where what
+/// they hold is `zone` apart there: less by the rounding of the numbers that axis is read from
+/// ([`Held::slack`]), some 1e-13 mm on a part of a few centimetres. Where that rounding is no small part
+/// of the resolution the gap is not told from a thinner one, and the rounding is asked on top.
+fn least(zone: f64, held: Held, a: &Extent3d, b: &Extent3d) -> Vec3 {
+    let [x, y, z] = held
+        .slack(reach(a, b))
+        .map(|s| if s <= zone * TOLD { zone - s } else { zone + s });
+    Vec3::new(x, y, z)
 }
 
-/// At least the sum of the magnitudes of any point of `b`, three times over ([`Held::drift`]).
-fn size(b: &Extent3d) -> f64 {
-    let of = |p: Point3| p.x.abs() + p.y.abs() + p.z.abs();
-    3.0 * (of(b.min()) + of(b.max()))
+/// Whether `a` and `b` stand apart by `by` along one axis, each measured with its own.
+fn parted(a: &Extent3d, b: &Extent3d, by: Vec3) -> bool {
+    let along = |a0: f64, a1: f64, b0: f64, b1: f64, by: f64| a0 > b1 + by || b0 > a1 + by;
+    let ([p, q], [r, s]) = ([a.min(), a.max()], [b.min(), b.max()]);
+    along(p.x, q.x, r.x, s.x, by.x)
+        || along(p.y, q.y, r.y, s.y, by.y)
+        || along(p.z, q.z, r.z, s.z, by.z)
+}
+
+/// The greatest size of a coordinate of `a` and `b`, axis by axis.
+fn reach(a: &Extent3d, b: &Extent3d) -> Vec3 {
+    let of = |f: fn(Point3) -> f64| {
+        [a.min(), a.max(), b.min(), b.max()]
+            .into_iter()
+            .fold(0.0, |m: f64, p| m.max(f(p).abs()))
+    };
+    Vec3::new(of(|p| p.x), of(|p| p.y), of(|p| p.z))
 }
 
 /// The deletion of `faces` with the rims of `caps` capped and every other closed by its neighbours.
