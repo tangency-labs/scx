@@ -702,9 +702,24 @@ pub(crate) struct Grown {
     /// `PF6102`), not taken to a rail end past it (row `PT10c`): the face is then held to
     /// [`crate::run_on::one_sheet`].
     pub(crate) run_on: bool,
+    /// The face goes on along its tangents past its old sides ([`crate::trace::ruled_over`]), as
+    /// the blend beside it was traced on it, not by its own end pieces (issue 3695).
+    pub(crate) straight: bool,
 }
 
 impl Grown {
+    /// `own` continued over `to` as the face takes it: along its tangents where it is
+    /// `straight`, else by its own end pieces ([`scx_surface::extend_ruling`]). `None` where it
+    /// has no such continuation.
+    pub(crate) fn surface(own: &Surface, to: Extent2d, straight: bool) -> Option<Surface> {
+        match own {
+            Surface::Nurbs(n) if straight => crate::trace::ruled_over(n, to)
+                .ok()
+                .map(|x| Surface::Nurbs(Arc::new(x))),
+            _ => scx_surface::extend_ruling(own, to).ok().map(|x| x.0),
+        }
+    }
+
     /// How far the surface the rib was made on is, at most, from the one the face takes on,
     /// `own` continued to `to`: what the rib's bounds do not hold; infinite where a net's
     /// continuation has no bound. With `used`, the box the rib runs in, it is read there and not
@@ -714,6 +729,11 @@ impl Grown {
     pub(crate) fn owed(&self, own: &Surface, to: Extent2d, used: Option<Extent2d>) -> f64 {
         if matches!(own, Surface::Procedural(_)) {
             return 0.0;
+        }
+        // two runs along the same tangents carry no bound of each other: they are taken over one
+        // box ([`crate::turn::net_side_turn`]), or not at all
+        if self.straight {
+            return if self.over == to { 0.0 } else { f64::INFINITY };
         }
         let from = |b: Extent2d| match used {
             Some(used) => {
@@ -9088,6 +9108,7 @@ impl Ctx<'_> {
             ),
             on_own: true,
             run_on: false,
+            straight: false,
         });
         Rib { grown, ..rib }
     }
@@ -12394,6 +12415,7 @@ impl Ctx<'_> {
                 over: grown,
                 on_own: false,
                 run_on: false,
+                straight: false,
             }),
             off: far,
         }))
@@ -16735,6 +16757,7 @@ fn widened(over: Extent2d, on: Option<Continued>, end: Option<EndBox>) -> EndBox
                 over: on.to,
                 on_own: false,
                 run_on: true,
+                straight: false,
             }),
             off,
         };
@@ -19043,6 +19066,7 @@ mod tests {
                     over,
                     on_own: false,
                     run_on: false,
+                    straight: false,
                 };
                 let owed = grown.owed(&own, to, None);
                 // the two continuations' own bounds, neither of them 0 or missing
@@ -19086,6 +19110,7 @@ mod tests {
             over,
             on_own: false,
             run_on: false,
+            straight: false,
         };
         // along the rulings alone: the same everywhere
         let (over, to) = (at(-0.3, 0.0, 1.0, 1.0), at(-0.3, 0.0, 1.7, 1.0));

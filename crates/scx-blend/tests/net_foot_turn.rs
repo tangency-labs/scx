@@ -21,8 +21,8 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 use std::sync::Arc;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Corner, CornerEvent, CornerRoute, EdgeTurn, InsertError, Size,
-    SweptRefusal, TurnChoice, TurnKind, blend_with, classify, plan,
+    BlendAsk, BlendOptions, Corner, CornerEvent, CornerRoute, EdgeTurn, EndStyle, InsertError,
+    Size, SweptRefusal, TurnChoice, TurnKind, blend_with, classify, plan,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -216,9 +216,20 @@ fn foot(body: &Brep, x: f64) -> Vec<EdgeId> {
 /// the full check without a finding, and with nothing undecided where `decided`, else nothing
 /// but tori against the walls at their poles.
 fn rounded(
-    (body, x): (&Brep, f64),
+    at: (&Brep, f64),
     r: f64,
     turn: TurnChoice,
+    how: (Proofs, bool),
+    decided: bool,
+) -> (f64, usize) {
+    rounded_to(at, r, (turn, EndStyle::AsBefore), how, decided)
+}
+
+/// [`rounded`] with the ends' style.
+fn rounded_to(
+    (body, x): (&Brep, f64),
+    r: f64,
+    (turn, ends): (TurnChoice, EndStyle),
     (proofs, promotes): (Proofs, bool),
     decided: bool,
 ) -> (f64, usize) {
@@ -229,9 +240,10 @@ fn rounded(
     };
     let opts = BlendOptions {
         turn,
+        ends,
         ..BlendOptions::default()
     };
-    let what = format!("r {r} {turn:?} {proofs:?} promotes {promotes}");
+    let what = format!("r {r} {turn:?} {ends:?} {proofs:?} promotes {promotes}");
     let made = with_cx(proofs, promotes, |cx| {
         let made = blend_with(body, &[ask], &opts, cx)
             .unwrap_or_else(|e| panic!("{what}: {e}"))
@@ -342,6 +354,29 @@ fn a_foot_beside_bowed_sides_rolls_at_all_corners() {
             let decided = proofs == Proofs::Sample;
             let (_, tori) = rounded((&body, 0.0), 1.5, TurnChoice::Auto, (proofs, true), decided);
             assert_eq!(tori, 4, "all {all} {proofs:?}");
+        }
+    }
+}
+
+/// The post's uprights are sharp edges on its foot, so each bowed wall goes on straight past them
+/// under the styles asked by name (issue 3695). The ball still rolls about each upright on the wall
+/// as it is: the same volume and four tori, on one bowed side and on four.
+#[test]
+fn a_foot_beside_bowed_sides_rolls_the_same_where_the_walls_go_on_straight() {
+    let post = post();
+    let how = (Proofs::Sample, true);
+    for all in [false, true] {
+        let body = bowed(&post, all);
+        let before = rounded((&body, 0.0), 1.5, TurnChoice::Auto, how, true);
+        for ends in [EndStyle::Square, EndStyle::RunOn] {
+            let (v, tori) = rounded_to((&body, 0.0), 1.5, (TurnChoice::Auto, ends), how, true);
+            // the rails on the walls are fitted within 1e-5 over the foot's 44 by the round's 1.5
+            assert!(
+                (v - before.0).abs() < 1e-4,
+                "{ends:?}: {v} for {}",
+                before.0
+            );
+            assert_eq!(tori, 4, "all {all} {ends:?}");
         }
     }
 }

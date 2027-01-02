@@ -2079,6 +2079,87 @@ fn a_straight_seam_is_crossed_past_its_edge_s_span() {
     assert!((back - 0.75).abs() < 1e-12, "{back}");
 }
 
+/// Issue 3695: a seam that is no line as written and whose edge ends short of the station's plane
+/// within the vertex's accuracy is crossed just past that end. The planes of
+/// [`a_straight_seam_is_crossed_past_its_edge_s_span`], the seam `x = 1` a net's own ruling (a
+/// NURBS curve of degree 1) that ends 2e-11 short of the station's plane `y = 0`: the section runs
+/// 1 to the seam and 0.5 up the ramp. One that ends 1e-4 short ends elsewhere, and no length is
+/// read.
+#[test]
+fn a_seam_that_ends_just_short_of_the_plane_is_crossed_past_its_end() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let plane =
+        |o: Point3, n: Vec3, u: Vec3| Surface::Plane(Plane::new(Frame::new(o, n, u).unwrap()));
+    let floor = plane(Point3::ORIGIN, Vec3::Z, Vec3::new(1.0, 0.0, 0.0));
+    let ramp = plane(
+        Point3::new(1.0, 0.0, 0.0),
+        Vec3::new(-h, 0.0, h),
+        Vec3::new(h, 0.0, h),
+    );
+    let (c, d) = (Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+    let read = |short: f64, turned: bool| {
+        let mut ends = [[1.0, -8.0, 0.0], [1.0, -short, 0.0]];
+        let mut fin = Sense::Forward;
+        if turned {
+            ends.reverse();
+            fin = Sense::Reversed;
+        }
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let seam = scx_nurbs::NurbsCurve::new(kv, ends.to_vec(), None).unwrap();
+        let lead = super::super::RolledOff {
+            surface: Arc::new(floor.clone()),
+            seam: Curve::Nurbs(Arc::new(seam)),
+            span: [0.0, 1.0],
+            fin,
+            seed: Point2::new(1.0, 0.0),
+            on: [None; 2],
+            vertex: None,
+            before: None,
+        };
+        led_len(&lead, &ramp, 0.0, c, d, Point2::new(0.5, 0.0))
+    };
+    for turned in [false, true] {
+        let l = read(2e-11, turned).unwrap();
+        assert!((l - 1.5).abs() < 1e-12, "{l}");
+        assert_eq!(read(1e-4, turned), None);
+    }
+}
+
+/// Issue 3695: a seam whose two ends both stand 2e-11 short of the station's plane `y = 0`, at
+/// `x = 1` and `x = 3`, and which bows 8 away between, is crossed at the end nearest the foot,
+/// whichever way it runs: at 1 for a foot at 0.5, at 3 for one at 3.5.
+#[test]
+fn of_two_seam_ends_at_the_plane_the_one_nearest_the_foot_is_crossed() {
+    let flat = Surface::Plane(Plane::new(
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    ));
+    let (c, d) = (Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+    let bow = [[1.0, -2e-11, 0.0], [2.0, -16.0, 0.0], [3.0, -2e-11, 0.0]];
+    let mut back = bow;
+    back.reverse();
+    for poles in [bow, back] {
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let seam = scx_nurbs::NurbsCurve::new(kv, poles.to_vec(), None).unwrap();
+        let lead = super::super::RolledOff {
+            surface: Arc::new(flat.clone()),
+            seam: Curve::Nurbs(Arc::new(seam)),
+            span: [0.0, 1.0],
+            fin: Sense::Forward,
+            seed: Point2::new(1.0, 0.0),
+            on: [None; 2],
+            vertex: None,
+            before: None,
+        };
+        for (foot, want) in [(0.5, 1.0), (3.5, 3.0)] {
+            let (x, _) = super::seam_met(&lead, &flat, 0.0, c, d, Point2::new(foot, 0.0))
+                .unwrap()
+                .unwrap();
+            let off = (x - Point3::new(want, 0.0, 0.0)).length();
+            assert!(off < 1e-11, "foot {foot}: {x:?}");
+        }
+    }
+}
+
 /// `2^34`: a height whose rounding is 4e-6.
 const FAR: f64 = 17_179_869_184.0;
 
