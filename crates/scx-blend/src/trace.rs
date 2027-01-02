@@ -15929,13 +15929,25 @@ impl<'a> Tracer<'a> {
         stop: &Stop,
     ) -> Result<Option<(scx_brep::UvWay, Extent2d)>, TraceError> {
         let [u1, v1, u2, v2] = span.deviation();
-        let (Some(controls), Some(support)) = (
-            span.controls().get(j).copied(),
-            self.blend.supports().get(j),
-        ) else {
+        let Some(controls) = span.controls().get(j).copied() else {
             return Ok(None);
         };
         let off = if j == 0 { [u1, v1] } else { [u2, v2] };
+        self.uv_way_of(j, controls, off, budget, stop)
+    }
+
+    /// [`Self::uv_way`] of the rail within `off` of the cubic of `controls`.
+    fn uv_way_of(
+        &self,
+        j: usize,
+        controls: [Point2; 4],
+        off: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(scx_brep::UvWay, Extent2d)>, TraceError> {
+        let Some(support) = self.blend.supports().get(j) else {
+            return Ok(None);
+        };
         let Some(cell) = Extent2d::hull(controls).and_then(|c| {
             Extent2d::from_corners(c.min() - Vec2::from(off), c.max() + Vec2::from(off))
         }) else {
@@ -15956,8 +15968,19 @@ impl<'a> Tracer<'a> {
         else {
             return Ok(None);
         };
+        let controls = controls.map(|c| c + by);
+        // a period away the points are rounded again
+        let off = if by == Vec2::default() {
+            off
+        } else {
+            let far = |x: [f64; 4]| x.iter().fold(0.0_f64, |w, c| w.max(c.abs())) * f64::EPSILON;
+            [
+                off[0] + far(controls.map(|c| c.x)),
+                off[1] + far(controls.map(|c| c.y)),
+            ]
+        };
         let way = scx_brep::UvWay {
-            controls: controls.map(|c| c + by),
+            controls,
             over: [0.0, 1.0],
             off,
             per_length,
@@ -17214,6 +17237,11 @@ impl<'a> Tracer<'a> {
     /// end's foot. With `own`, a piece whose ends and middle lie within that edge's accuracy of
     /// it is on the face too ([`Own`]). A piece outside, or one still near after its cuts ([`CLOSE_DEPTH`] at the
     /// end, `off` off it), is not proved: the march goes on and its exit tests decide.
+    ///
+    /// perf: a piece near the boundary that is as long as what is left to the end is first told from
+    /// the boundary as a whole, by comparing the two along each other ([`Self::closing_side`]). A rail
+    /// that closes in on the edge runs beside it all the way, and was cut in some 500 cells for each
+    /// such piece (#2080).
     fn closing_on_faces(
         &self,
         c: &TangentClose,
@@ -17246,7 +17274,11 @@ impl<'a> Tracer<'a> {
                 }) else {
                     return Ok(UvSide::Outside);
                 };
-                let side = self.cell_side(j, cell)?;
+                let mut side = self.cell_side(j, cell)?;
+                // the first cut off the end, not what it is cut into; both lengths are exact
+                if side == UvSide::Near && s1 - s0 == 1.0 - s1 {
+                    side = self.closing_side(j, c, [s0, s1], budget, stop)?;
+                }
                 if side != UvSide::Inside {
                     let on = [s0, 0.5 * (s0 + s1), s1].map(|u| s.surface().point(lerp(u)));
                     if let Some(own) = own
@@ -17270,6 +17302,36 @@ impl<'a> Tracer<'a> {
             }
         }
         Ok(true)
+    }
+
+    /// Where rail `j` of the closing piece `c` over `over` lies against its face's region, as
+    /// [`Self::way_side`] tells it of a span's; [`UvSide::Near`] where nothing is shown.
+    fn closing_side(
+        &self,
+        j: usize,
+        c: &TangentClose,
+        over: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<UvSide, TraceError> {
+        let Some(&[a, m, b]) = c.controls_over(0.0, 1.0).get(j) else {
+            return Ok(UvSide::Near);
+        };
+        // the parabola as a cubic: what its points are rounded by, and the piece's own, is under this
+        let third =
+            |p: Point2, q: Point2| Point2::new((p.x + 2.0 * q.x) / 3.0, (p.y + 2.0 * q.y) / 3.0);
+        let most =
+            |x: [f64; 3]| 16.0 * f64::EPSILON * x.iter().fold(0.0_f64, |w, c| w.max(c.abs()));
+        let off = [most([a.x, m.x, b.x]), most([a.y, m.y, b.y])];
+        let controls = [a, third(a, m), third(b, m), b];
+        let Some((whole, _)) = self.uv_way_of(j, controls, off, budget, stop)? else {
+            return Ok(UvSide::Near);
+        };
+        let way = scx_brep::UvWay { over, ..whole };
+        let side = self.sides.of(self.face(j)?, |s| {
+            s.side_of_way_by(&way, |n| paid(budget, stop, n))
+        })?;
+        Ok(side.unwrap_or(UvSide::Near))
     }
 
     /// Whether every one of `points` lies on face `j`'s own parameter seam at a vanishing end,
