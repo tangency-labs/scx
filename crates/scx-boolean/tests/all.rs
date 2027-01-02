@@ -107,6 +107,7 @@ mod honeycomb_plate;
 mod horn;
 mod imprint;
 mod imprint_curves;
+mod imprint_curves_names;
 mod inherited_owed;
 mod interference;
 mod interference_pin;
