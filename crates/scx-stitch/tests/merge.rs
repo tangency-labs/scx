@@ -1287,33 +1287,22 @@ fn quarter_in_arcs(
     })
 }
 
-/// Both rims of [`quarter_in_arcs`] are one arc each after `m`. Where not `all`, a joint may stay, but then it is named:
-/// a wall's loop written over the seam can start two arcs' images a last digit apart, and the draft joins only equal ones.
-fn assert_rims_whole(m: &Merged, all: bool, what: &str) {
-    let left = &m.report.left;
-    let uses = |l: &MergeLeft| {
-        matches!(
-            l,
-            MergeLeft::Kept {
-                at: Entity::Vertex(_),
-                why: Why::Uses
-            }
-        )
-    };
-    assert!(left.iter().all(uses), "{what}: {left:?}");
-    assert!(left.len() <= if all { 0 } else { 2 }, "{what}: {left:?}");
-    assert_counts(m, [5, 9 + left.len()], 500.0 * core::f64::consts::PI, what);
+/// Both rims of [`quarter_in_arcs`] are one arc each after `m`, and nothing is left.
+fn assert_rims_whole(m: &Merged, what: &str) {
+    assert!(m.report.left.is_empty(), "{what}: {:?}", m.report.left);
+    assert_counts(m, [5, 9], 500.0 * core::f64::consts::PI, what);
     assert_clean(&m.done.body, what);
     let quarter = core::f64::consts::FRAC_PI_2;
     let whole = m.done.body.edges().filter(|e| {
         matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(_), interval }
             if interval.min() == 0.0 && (interval.max() - quarter).abs() < 1e-12)
     });
-    assert_eq!(whole.count(), 2 - left.len(), "{what}");
+    assert_eq!(whole.count(), 2, "{what}");
 }
 
 /// All the arcs of one circle that run on from each other are one edge, however many there are and in whatever order
-/// their edges are. The wall's seam is beside the wall, along its side, within an arc and right through a joint.
+/// their edges are. The wall's seam is beside the wall, along its side, within an arc and right through a joint. Over it
+/// the images of two arcs on the wall can start a last digit apart: that is rounding, and they are one.
 #[test]
 fn all_the_arcs_in_a_row_are_one() {
     for n in 2..=5 {
@@ -1327,9 +1316,8 @@ fn all_the_arcs_in_a_row_are_one() {
                     merged(&b, &b.faces),
                     run(|cx| join_lines(&b.body, cx)).unwrap(),
                 ] {
-                    assert_rims_whole(&m, part <= 0.0 || from == 0, &what);
-                    let joined = m.report.edges.len() + m.report.left.len();
-                    assert_eq!(joined, 2 * (n - 1), "{what}");
+                    assert_rims_whole(&m, &what);
+                    assert_eq!(m.report.edges.len(), 2 * (n - 1), "{what}");
                 }
             }
         }
@@ -1348,7 +1336,7 @@ fn the_arcs_of_pieces_of_a_wall_are_one_with_it() {
             // the rims' corners have a third edge as long as the pieces are apart
             let m = run(|cx| join_lines(&b.body, cx)).unwrap();
             assert_counts(&m, [7, 15], 500.0 * core::f64::consts::PI, &what);
-            assert_rims_whole(&merged(&b, &b.faces), half <= 0.0 || from == 0, &what);
+            assert_rims_whole(&merged(&b, &b.faces), &what);
         }
     }
 }
@@ -1413,6 +1401,41 @@ fn cut(d: &mut Draft, edge: EdgeId, n: usize, back: bool) {
         }
     } else {
         d.split_edge_at(edge, &at).unwrap();
+    }
+}
+
+/// Both rims of a round bar cut in three, its wall on the cylinder whose seam is at the angle `seam`, its loop written
+/// from its use `from` on: each rim is one closed edge, wherever the seam is and wherever the loop starts.
+#[test]
+fn a_full_circle_in_three_is_one_edge_wherever_the_seam_is() {
+    let doc = Document::default();
+    let [r, h] = [10.0, 20.0].map(Length::from_mm);
+    let made = made::cylinder(&upright(0.0, 0.0), r, h, &doc).unwrap();
+    let round = made.body;
+    let third = core::f64::consts::TAU / 3.0;
+    let faces: Vec<FaceId> = round.faces().map(scx_brep::Face::id).collect();
+    // at the wall's own ruling, at and beside each of the joints, and within each arc
+    for part in [-0.3, 0.0, 0.25, 0.5, 1.0, 1.3, 1.5, 2.0, 2.5, 2.9] {
+        for from in 0..8 {
+            let what = format!("seam at {part} arcs, from {from}");
+            let mut d = round.edit();
+            for e in round.edges().filter(|e| e.ends()[0] == e.ends()[1]) {
+                cut(&mut d, e.id(), 3, false);
+            }
+            let wall = Cylinder::new(upright(0.0, part * third), r, Sense::Forward).unwrap();
+            d.edit_face(made.faces.wall, |rec| {
+                rec.surface = Surface::Cylinder(wall);
+                assert_eq!(rec.loops[0].uses.len(), 8);
+                rec.loops[0].uses.rotate_left(from);
+            });
+            d.write_pcurves(made.faces.wall, &doc).unwrap();
+            let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            assert_eq!(body.edges().len(), 7, "{what}");
+            let m = run(|cx| merge_faces(&body, &faces, cx)).unwrap();
+            assert!(m.report.left.is_empty(), "{what}: {:?}", m.report.left);
+            assert_counts(&m, [3, 3], 2000.0 * core::f64::consts::PI, &what);
+            assert_clean(&m.done.body, &what);
+        }
     }
 }
 
