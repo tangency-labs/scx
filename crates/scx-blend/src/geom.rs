@@ -702,9 +702,24 @@ pub(crate) struct Grown {
     /// `PF6102`), not taken to a rail end past it (row `PT10c`): the face is then held to
     /// [`crate::run_on::one_sheet`].
     pub(crate) run_on: bool,
+    /// The face goes on along its tangents past its old sides ([`crate::trace::ruled_over`]), as
+    /// the blend beside it was traced on it, not by its own end pieces (issue 3695).
+    pub(crate) straight: bool,
 }
 
 impl Grown {
+    /// `own` continued over `to` as the face takes it: along its tangents where it is
+    /// `straight`, else by its own end pieces ([`scx_surface::extend_ruling`]). `None` where it
+    /// has no such continuation.
+    pub(crate) fn surface(own: &Surface, to: Extent2d, straight: bool) -> Option<Surface> {
+        match own {
+            Surface::Nurbs(n) if straight => crate::trace::ruled_over(n, to)
+                .ok()
+                .map(|x| Surface::Nurbs(Arc::new(x))),
+            _ => scx_surface::extend_ruling(own, to).ok().map(|x| x.0),
+        }
+    }
+
     /// How far the surface the rib was made on is, at most, from the one the face takes on,
     /// `own` continued to `to`: what the rib's bounds do not hold; infinite where a net's
     /// continuation has no bound. With `used`, the box the rib runs in, it is read there and not
@@ -714,6 +729,11 @@ impl Grown {
     pub(crate) fn owed(&self, own: &Surface, to: Extent2d, used: Option<Extent2d>) -> f64 {
         if matches!(own, Surface::Procedural(_)) {
             return 0.0;
+        }
+        // two runs along the same tangents carry no bound of each other: they are taken over one
+        // box ([`crate::turn::net_side_turn`]), or not at all
+        if self.straight {
+            return if self.over == to { 0.0 } else { f64::INFINITY };
         }
         let from = |b: Extent2d| match used {
             Some(used) => {
@@ -728,6 +748,17 @@ impl Grown {
         } else {
             round_up(from(self.over) + from(to))
         }
+    }
+
+    /// Whether a cut made so, in the box `used`, has no bound on a face whose `own` surface went on
+    /// `straight`, along its tangents, or by its own end pieces: the cut was made on the other way, and past
+    /// the face's old sides the two part. On the old face they are one (#4193).
+    pub(crate) fn parts(&self, own: &Surface, straight: bool, used: Extent2d) -> bool {
+        let Surface::Nurbs(n) = own else {
+            return false;
+        };
+        let old = n.domain();
+        self.straight != straight && old.union(used) != old
     }
 
     /// How far the net a face takes over `to` is, at most, from the exact continuation of `own`, its
@@ -9088,6 +9119,7 @@ impl Ctx<'_> {
             ),
             on_own: true,
             run_on: false,
+            straight: false,
         });
         Rib { grown, ..rib }
     }
@@ -12394,6 +12426,7 @@ impl Ctx<'_> {
                 over: grown,
                 on_own: false,
                 run_on: false,
+                straight: false,
             }),
             off: far,
         }))
@@ -16735,6 +16768,7 @@ fn widened(over: Extent2d, on: Option<Continued>, end: Option<EndBox>) -> EndBox
                 over: on.to,
                 on_own: false,
                 run_on: true,
+                straight: false,
             }),
             off,
         };
@@ -19043,6 +19077,7 @@ mod tests {
                     over,
                     on_own: false,
                     run_on: false,
+                    straight: false,
                 };
                 let owed = grown.owed(&own, to, None);
                 // the two continuations' own bounds, neither of them 0 or missing
@@ -19064,6 +19099,31 @@ mod tests {
     /// own by rounding on the old domain too, where [`scx_surface::extend`] keeps its points. What a cut
     /// owes over its own part holds that rounding, and lets go only of what the net is off by
     /// farther out across the rulings.
+    /// A cut made on a wall run on by its own end pieces has no bound on a face that went on along its
+    /// tangents, nor the other way round, where it runs past the old face; within it, it has (#4193).
+    #[test]
+    fn a_cut_made_on_the_other_run_on_is_held_on_the_old_face_alone() {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [0.0, 1.0, 2.0].map(|x: f64| [[x, x * x, 0.0], [x, x * x, 3.0]]);
+        let net = scx_nurbs_surface::Net::new(3, 2, points.concat()).unwrap();
+        let own = scx_nurbs_surface::NurbsSurface::new(knots, line, net, None).unwrap();
+        let own = Surface::Nurbs(std::sync::Arc::new(own));
+        let at = |x0, y0, x1, y1| Extent2d::from_bounds(x0, y0, x1, y1).unwrap();
+        for straight in [false, true] {
+            let cut = Grown {
+                over: at(0.0, 0.0, 1.5, 1.0),
+                on_own: false,
+                run_on: false,
+                straight,
+            };
+            let (past, inside) = (at(0.9, 0.2, 1.2, 0.4), at(0.9, 0.2, 1.0, 0.4));
+            assert!(cut.parts(&own, !straight, past));
+            assert!(!cut.parts(&own, !straight, inside));
+            assert!(!cut.parts(&own, straight, past));
+        }
+    }
+
     #[test]
     fn a_net_run_on_along_its_rulings_owes_their_rounding_everywhere() {
         let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
@@ -19086,6 +19146,7 @@ mod tests {
             over,
             on_own: false,
             run_on: false,
+            straight: false,
         };
         // along the rulings alone: the same everywhere
         let (over, to) = (at(-0.3, 0.0, 1.0, 1.0), at(-0.3, 0.0, 1.7, 1.0));

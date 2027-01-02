@@ -11,7 +11,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, EndStyle, Size, blend, blend_with};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -93,6 +93,17 @@ fn vol(b: &Brep) -> f64 {
 
 /// `body` with `edges` rounded `r`: its volume, checked clean; or the refusal's name.
 fn rounded(body: &Brep, edges: Vec<EdgeId>, r: f64, proofs: Proofs) -> Result<f64, String> {
+    rounded_to(body, edges, r, proofs, EndStyle::AsBefore)
+}
+
+/// [`rounded`] with the ends' style.
+fn rounded_to(
+    body: &Brep,
+    edges: Vec<EdgeId>,
+    r: f64,
+    proofs: Proofs,
+    ends: EndStyle,
+) -> Result<f64, String> {
     let doc = Document::default();
     let mut settings = Settings::new();
     settings.proofs = proofs;
@@ -103,7 +114,11 @@ fn rounded(body: &Brep, edges: Vec<EdgeId>, r: f64, proofs: Proofs) -> Result<f6
         size: Size::Radius(Length::from_mm(r)),
         section: Section::Circle,
     }];
-    let got = blend(body, &asks, &mut cx).map_err(|e| format!("{e:?}"))?;
+    let opts = BlendOptions {
+        ends,
+        ..BlendOptions::default()
+    };
+    let got = blend_with(body, &asks, &opts, &mut cx).map_err(|e| format!("{e:?}"))?;
     let out = &got.done.body;
     let report = scx_check::check(out, &mut cx, Scope::Full).unwrap();
     if report.class != Class::Solid || !(report.list.is_empty() && report.undecided.is_empty()) {
@@ -162,6 +177,20 @@ fn a_rim_rounded_past_its_tightest_bend_rolls_the_bends_ball_down_the_crease() {
         }
     }
     hold(of);
+}
+
+/// The notch is no tip: past it the two rounds run on into the material, by the wall's own curve, under
+/// every style of the ends (issue 3695, where a tip's walls go on straight). The volume is the one
+/// each lobe rounded alone and then joined gives.
+#[test]
+fn a_notch_keeps_its_walls_own_curve_under_every_end_style() {
+    for ends in [EndStyle::Square, EndStyle::RunOn] {
+        for (r, want) in [(0.75, 567.718_967_567), (1.2, 562.101_515_974)] {
+            let b = lobe(true);
+            let got = rounded_to(&b, rim(&b, HEIGHT), r, Proofs::Sample, ends).unwrap();
+            assert!((got - want).abs() < 1e-5, "{ends:?} {r}: {got} for {want}");
+        }
+    }
 }
 
 /// Within a few thousandths of a bend's own radius the round's edge on the cap would turn in a

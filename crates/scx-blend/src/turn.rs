@@ -1127,6 +1127,42 @@ pub(crate) fn trim(
     Ok(())
 }
 
+/// The joint of `rail`'s curve just inside its run, where that is to end at `t` (its end `k`) and the
+/// whole stretch between the two is proved no longer than the rail's own bound: the rail ends on the
+/// joint and not at `t`. `None` where there is none, where `t` is a joint itself, and where the length is
+/// not proved: two joints may lie near each other with a bend between them. The bound says how far the
+/// rail may stand off the supports, not how far `t` may lie along it; here it is the most that is let go.
+///
+/// A wall that goes straight on past a tip (issue 3695) has its joint at the tip itself, and so has
+/// the rail of a round traced on it. The foot of the tip on a sampled rail is found beside that joint, on
+/// either side of it (2e-11 mm measured): ended past it, the edge would keep the corner of the rail's
+/// fit there, which the body check finds. [`hold_end_joints`] holds the joints just outside a face's end.
+fn joint_beside(rail: &FaceRail, k: usize, t: f64, res: Resolution) -> Option<f64> {
+    let (Curve::Nurbs(c), Some(bound)) = (&rail.curve, rail.bound) else {
+        return None;
+    };
+    let knots = c.knots();
+    let joint = |at: f64| {
+        let held = knots.partition_point(|&u| u <= at) - knots.partition_point(|&u| u < at);
+        held >= c.degree()
+    };
+    // the next knot, so that one piece lies between
+    let at = if k == 0 {
+        *knots.get(knots.partition_point(|&u| u <= t))?
+    } else {
+        *knots.get(knots.partition_point(|&u| u < t).checked_sub(1)?)?
+    };
+    let inside = rail.over.min() < at && at < rail.over.max();
+    if !inside || !joint(at) || joint(t) {
+        return None;
+    }
+    let (from, to) = (t.min(at), t.max(at));
+    let [speed] = rail.curve.enclose_jet_over(from, to).d;
+    let most = (norm3_upper([speed.x.mag(), speed.y.mag(), speed.z.mag()]) * (to - from).next_up())
+        .next_up();
+    (most <= bound.min(res.approx().mm())).then_some(at)
+}
+
 /// Whether `rail` is a closed-form line or circle on its support, which runs on past its
 /// traced run exactly: the pin's corner meets the rounds' whole surfaces
 /// (`calc_nx2_vert_fillet_x_fillet`'s `srf_srf_intersection`) and ends each rail at the
@@ -1421,7 +1457,8 @@ fn beside(net: &Surface, curve: &Curve, over: Extent1d) -> Option<(Surface, Curv
 /// joins the two ends certified to the resolution's approximation tolerance, and the march
 /// finds no rib between them either ([`marched_mitre`]); [`CornerError::SectionMitre`] for
 /// two circle-section rounds on one plane support whose section mitre is not proved;
-/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+/// [`CornerError::SharpCrease`] for a rib past a tip on a straight wall that the body check would find
+/// turning sharply; [`CornerError::Exhausted`] and [`CornerError::Stopped`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn net_mitre(
     body: &Brep,
@@ -1592,7 +1629,16 @@ pub(crate) fn net_mitre(
             } else {
                 MitreRoute::Certified
             };
-            traced_or_marched(&nets, route, reach, res, budget, stop)?
+            let found = traced_or_marched(&nets, route, reach, res, budget, stop)?;
+            // row PF12977: past a tip a wall goes on straight at, the nets have a joint where the wall's
+            // own curve ends, and the intersector's branch over it can turn sharply in their
+            // parameters, smooth as it is in space. The body check finds that, so it is no rib
+            if past_tip(&nets, [fa, fb], budget, stop)?
+                && let Some(at) = sharp_on(&nets, &found.value, budget, stop)?
+            {
+                return Err(CornerError::SharpCrease { at });
+            }
+            found
         }
     };
     let first = |f: &BlendFace, g: &BlendFace| {
@@ -1618,7 +1664,8 @@ pub(crate) fn net_mitre(
         let exact = f.exact.is_some().then(|| f.surface.clone());
         let [r0, r1] = &mut f.rails;
         let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
-        for (rail, t) in [(shared, ts[0]), (side, ts[1])] {
+        let joint = joint_beside(side, at.2, ts[1], res);
+        for (rail, t) in [(shared, ts[0]), (side, joint.unwrap_or(ts[1]))] {
             match &exact {
                 Some(surface) => {
                     trim(body, rail, at.2, in_run(rail, t), res, edge)?;
@@ -1629,7 +1676,9 @@ pub(crate) fn net_mitre(
         }
         // the second link's side rail ending on the first's crossing (row PF4528, certified
         // or sampled), or a sampled side rail standing off the edge (row PF1955)
-        let on_side = (one_vertex && at == b) || (sampled_side && f.sampled.is_some());
+        // and one ending on its joint beside the crossing
+        let on_side =
+            (one_vertex && at == b) || (sampled_side && f.sampled.is_some()) || joint.is_some();
         if let Some(meet) = f.meet.get_mut(at.2) {
             let [m0, m1] = meet;
             let (shared, side) = if shared_first { (m0, m1) } else { (m1, m0) };
@@ -2170,7 +2219,7 @@ pub(crate) fn net_side_turn(
     } = traced_or_marched(&nets, side_route(slow), reach, res, budget, stop)?;
     // the large round's cut by the small one's side face, from the mitre's end to the large
     // side rail's end on the sharp edge
-    let (large_face, large_side) = if a_large { (fa, a1) } else { (fb, b1) };
+    let (large_face, large_side, small_face) = if a_large { (fa, a1, fb) } else { (fb, b1, fa) };
     let side_face = small_side.face;
     let side_f = body.face(side_face).ok_or(CornerError::Faces)?;
     let side_box = side_f.uv_box().ok_or(CornerError::Shape)?;
@@ -2194,18 +2243,23 @@ pub(crate) fn net_side_turn(
     };
     let (side, past, grown) = if bounded && (runs_on || off) {
         let near = scx_surface::grown_by(side_f.surface(), side_box, 10.0 * gap);
+        // the small round was traced on the side run on along its tangents: the cut and the gap lie
+        // on that surface too, over the box the round was traced on
+        let straight = straight_side(small_face, side_face, side_f.surface());
+        let near = straight.map_or(near, |d| d.union(near));
         let to = match Extent2d::from_corners(met, met) {
             Some(at) if off && !near.contains_point(met, 0.0) => {
                 scx_surface::grown_by(side_f.surface(), side_box.union(at), 10.0 * gap)
             }
             _ => near,
         };
-        let (wide, _) = scx_surface::extend_ruling(side_f.surface(), to)
-            .map_err(|_| CornerError::SideCutOffFace { face: side_face })?;
+        let wide = crate::geom::Grown::surface(side_f.surface(), to, straight.is_some())
+            .ok_or(CornerError::SideCutOffFace { face: side_face })?;
         let grown = crate::geom::Grown {
             over: to,
             on_own: false,
             run_on: false,
+            straight: straight.is_some(),
         };
         (wide, to, Some(grown))
     } else {
@@ -2614,6 +2668,68 @@ fn traced_or_marched(
         Some(edge) => Err(CornerError::OffItsTurn { edge }),
         None => Ok(found),
     }
+}
+
+/// Where the mitre `m` turns sharply in the parameters of one of the nets, as the body check finds it
+/// ([`scx_check::sharp_trim`]).
+fn sharp_on(
+    n: &Nets<'_>,
+    m: &Mitre,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, CornerError> {
+    for (s, on) in n.s.into_iter().zip(&m.on) {
+        let Curve2::Nurbs(c) = on else { continue };
+        match scx_check::sharp_trim(c, m.over, s, budget, stop) {
+            Ok(None) => {}
+            Ok(Some(t)) => return Ok(Some(m.curve.point(t))),
+            Err(scx_check::CheckError::Exhausted { limit }) => {
+                return Err(CornerError::Exhausted(Exhausted { limit }));
+            }
+            Err(_) => return Err(CornerError::Stopped),
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the two rounds `f` of the turn `n` meet past a tip ([`crate::trace::at_tip`]), at least one
+/// of them traced on its wall run on straight there ([`straight_side`]).
+fn past_tip(
+    n: &Nets<'_>,
+    f: [&BlendFace; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CornerError> {
+    let walls = n.rails.map(|[_, side]| side.face);
+    let own = |w| n.body.face(w).map(scx_brep::Face::surface);
+    let mut grown = Vec::with_capacity(2);
+    for (f, w) in f.into_iter().zip(walls) {
+        if let Some(s) = own(w)
+            && let Some(on) = side_grown(f, w, s)
+        {
+            grown.push((f, w, s, on.points().points().len()));
+        }
+    }
+    if grown.is_empty() {
+        return Ok(false);
+    }
+    let [a, b] = n.edges;
+    match crate::trace::at_tip(n.body, (a, n.v), (&|x| x == b, 1), budget, stop) {
+        Ok(Some(_)) => {}
+        Err(crate::TraceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+        Err(crate::TraceError::Stopped) => return Err(CornerError::Stopped),
+        Ok(None) | Err(_) => return Ok(false),
+    }
+    for (f, w, s, points) in grown {
+        stop.check().map_err(|_| CornerError::Stopped)?;
+        budget
+            .charge(1 + (points / BLOCK) as u64)
+            .map_err(CornerError::Exhausted)?;
+        if straight_side(f, w, s).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The edge whose net the mitre `m` ends on a turn away from where the rails do (row `PF1992`). A
@@ -3538,6 +3654,30 @@ fn one_radius([fa, fb]: [&BlendFace; 2]) -> Option<f64> {
         (Some(r), Some(rb)) if r == rb => Some(r),
         _ => None,
     }
+}
+
+/// The domain of the surface round `f` was traced on beside `face`, where that is the face's
+/// `own` run on along its tangents past an open end ([`crate::trace::ruled_over`]).
+// perf: the wall run on once more, only at a turn whose side rails end apart and at a tip
+fn straight_side(f: &BlendFace, face: FaceId, own: &Surface) -> Option<Extent2d> {
+    let (Surface::Nurbs(n), on) = (own, side_grown(f, face, own)?) else {
+        return None;
+    };
+    let d = on.domain();
+    (crate::trace::ruled_over(n, d).is_ok_and(|x| x == *on)).then_some(d)
+}
+
+/// The net round `f` was traced on beside `face`, where the face's `own` is a net run on, one way or
+/// another, to it.
+fn side_grown<'a>(f: &'a BlendFace, face: FaceId, own: &Surface) -> Option<&'a NurbsSurface<3>> {
+    let Surface::Nurbs(n) = own else {
+        return None;
+    };
+    let k = f.rails.iter().position(|r| r.face == face)?;
+    let Surface::Nurbs(on) = blend_of(f)?.supports().get(k)?.surface() else {
+        return None;
+    };
+    (on.domain() != n.domain()).then_some(&**on)
 }
 
 /// Whether face `f` is a net round of a circle section (row `PF4528`: only such turns take
@@ -8774,6 +8914,107 @@ mod tests {
             assert!(got.is_ok(), "{left}: {got:?}");
             assert_eq!(used, 65_536);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod joint_tests {
+    //! A rail ends on the joint just inside its end, and on no other ([`super::joint_beside`]).
+
+    use std::sync::Arc;
+
+    use scx_brep::FaceId;
+    use scx_curve::{Curve, Curve2, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::units::Resolution;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::joint_beside;
+    use crate::FaceRail;
+
+    /// Two pieces along x from 0 to 3, `held` times a knot at 1, one unit long a unit of the parameter,
+    /// known to within `bound`.
+    fn rail(held: usize, bound: Option<f64>) -> FaceRail {
+        let mut knots = vec![0.0; 3];
+        knots.extend(vec![1.0; held]);
+        knots.extend([3.0; 3]);
+        // each control at the mean of its two inner knots
+        let points = (knots.windows(4).map(|k| [(k[1] + k[2]) * 0.5, 0.0, 0.0])).collect();
+        let curve = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
+        let flat = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        FaceRail {
+            face: FaceId::from_raw(0),
+            curve: Curve::Nurbs(Arc::new(curve)),
+            over: Extent1d::new(0.0, 3.0).unwrap(),
+            on_blend: flat.clone(),
+            on_support: flat,
+            closed_form: false,
+            bound,
+            pole: false,
+        }
+    }
+
+    /// A cubic in the plane z = 0 with joints at 1 and 1.001, 1e-8 mm apart, and a bend between them that
+    /// goes 0.84 mm away: a cut on either joint stays there, and one a hair from a joint never lets the bend go.
+    #[test]
+    fn a_bend_between_two_joints_near_each_other_is_kept() {
+        let knots = [[0.0; 4].as_slice(), &[1.0; 3], &[1.001; 3], &[2.0; 4]].concat();
+        let places = [
+            [0.0, -1.0],
+            [0.0, -0.7],
+            [0.0, -0.3],
+            [0.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 1.0],
+            [1e-8, 0.0],
+            [0.3, -0.3],
+            [0.6, -0.6],
+            [1.0, -1.0],
+        ];
+        let points = places.map(|[x, y]| [x, y, 0.0]).to_vec();
+        let curve = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+        let bent = FaceRail {
+            curve: Curve::Nurbs(Arc::new(curve)),
+            over: Extent1d::new(0.0, 2.0).unwrap(),
+            ..rail(2, Some(1e-7))
+        };
+        let far = bent.curve.point(1.0005).distance(bent.curve.point(1.0));
+        assert!((far - 0.838_525).abs() < 1e-6, "{far}");
+        let near = |k, t| joint_beside(&bent, k, t, Resolution::DEFAULT);
+        for k in [0, 1] {
+            assert_eq!(near(k, 1.0), None, "{k}");
+            assert_eq!(near(k, 1.001), None, "{k}");
+        }
+        assert_eq!(near(0, 1.0 + 1e-11), None);
+        assert_eq!(near(1, 1.001 - 1e-11), None);
+        // what is let go the other way is 4e-8 mm of the bend's end
+        assert_eq!(near(1, 1.0 + 1e-11), Some(1.0));
+        assert_eq!(near(0, 1.001 - 1e-11), Some(1.001));
+    }
+
+    #[test]
+    fn a_rail_ends_on_the_joint_its_bound_does_not_tell_from_its_end() {
+        let near = |r: &FaceRail, k, t| joint_beside(r, k, t, Resolution::DEFAULT);
+        let r = rail(2, Some(1e-7));
+        // trimmed a hair short of the joint or a hair past it, whichever end is the one trimmed
+        assert_eq!(near(&r, 0, 1.0 - 1e-11), Some(1.0));
+        assert_eq!(near(&r, 1, 1.0 + 1e-11), Some(1.0));
+        // on the joint, or with the joint outside what is left
+        assert_eq!(near(&r, 0, 1.0), None);
+        assert_eq!(near(&r, 1, 1.0), None);
+        assert_eq!(near(&r, 0, 1.0 + 1e-11), None);
+        assert_eq!(near(&r, 1, 1.0 - 1e-11), None);
+        // farther than the bound, and with no bound
+        assert_eq!(near(&r, 0, 1.0 - 2e-7), None);
+        assert_eq!(near(&rail(2, None), 0, 1.0 - 1e-11), None);
+        // a bound past the approximation tolerance tells no more than that
+        assert_eq!(near(&rail(2, Some(1e-3)), 0, 1.0 - 1e-4), None);
+        // a knot where the curve cannot turn is no joint, nor is the run's own end
+        assert_eq!(near(&rail(1, Some(1e-7)), 0, 1.0 - 1e-11), None);
+        assert_eq!(near(&r, 0, 3.0 - 1e-11), None);
+        assert_eq!(near(&r, 1, 1e-11), None);
     }
 }
 

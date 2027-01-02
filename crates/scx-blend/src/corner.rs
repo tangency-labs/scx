@@ -8686,6 +8686,12 @@ pub enum CornerError {
         /// The blend's edge.
         edge: EdgeId,
     },
+    /// Past a tip where a wall goes straight on, the crease found of the two rounds turns sharply in the
+    /// parameters of one of them at `at` (row `PF12977`): the body check would not pass it.
+    SharpCrease {
+        /// Where.
+        at: Point3,
+    },
     /// The curve a law's corner ends the round of `edge` on runs past the round's other end, on
     /// an end face `past` closer to the corner than the balls there lean (row `PF8951`): what is
     /// left of the round between the two is not built.
@@ -8947,6 +8953,11 @@ impl fmt::Display for CornerError {
             Self::NotNet { .. } => write!(f, "the face of the edge is not a net"),
             Self::OffItsTurn { .. } => f.write_str(
                 "the mitre was found on another turn of the closed rim than the rails (row PF1992)",
+            ),
+            Self::SharpCrease { at } => write!(
+                f,
+                "the crease of the two rounds past the tip turns too sharply at ({}, {}, {})",
+                at.x, at.y, at.z
             ),
             Self::Leaves { .. } => write!(
                 f,
@@ -11897,6 +11908,7 @@ impl scx_brep::Located for CornerError {
             | Self::RibOffRound { edge }
             | Self::ChamferOnNet { edge, .. } => edge.loci(),
             Self::RailShort { edge, end, .. } => [edge.loci(), end.loci()].concat(),
+            Self::SharpCrease { at } => at.loci(),
             Self::Trace(c0) => c0.at().loci(),
             Self::Mixed(c0) => c0.loci(),
             Self::BallUnread(c0) => c0.loci(),
