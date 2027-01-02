@@ -29,7 +29,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`part-a-sheet-misses-given-on-both-sides`](#part-a-sheet-misses-given-on-both-sides): a body of several parts split by a sheet that misses one of them gives that part twice, once with each side.
 
 - [`chamfer-beside-a-post-that-widens-upwards`](#chamfer-beside-a-post-that-widens-upwards): a plate's edge chamfered beside a post whose wall is a cone that widens upwards ends in the wrong place, and the result is called valid.
-
+- [`two-unlike-rounds-on-a-divided-bevel-refused`](#two-unlike-rounds-on-a-divided-bevel-refused): two rounds of unlike radii that use up a bevel are refused where a line divides the bevel, and built without the line.
 - [`foot-left-over-a-side-moved-in`](#foot-left-over-a-side-moved-in): a plate's side moved in under the chamfered foot of a post leaves the foot whole, out over the edge.
 - [`ring-pin-chamfer-beside-where-the-seams-cross`](#ring-pin-chamfer-beside-where-the-seams-cross): the chamfer between a pin and a ring comes out too narrow, 12.8 mm3 short, where the ring's two seams cross just beside it.
 - [`wavy-tube-end-capped-far-too-high`](#wavy-tube-end-capped-far-too-high): a tube's end cut a little out of level, capped smoothly to its wall, gets a cap up to four times as high as the level end's.
@@ -637,6 +637,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`no-round-with-a-law-for-each-chain`](#no-round-with-a-law-for-each-chain): solidcore's application operations have no call that rounds several edges or chains in one feature, each by a law of its own.
 
 ## Wrong solids
+
+### `two-unlike-rounds-on-a-divided-bevel-refused`
+
+**Two rounds of unlike radii on the long edges of a bevel, wider than it together, are refused where a line divides the bevel. Equal ones build, and so do unlike ones without the line.**
+
+- Input: the outline (0, 0), (40, 0), (40, 20), (6, 20), (0, 14) pulled 30; all its sides divided at 12 from one end; the bevel's two long edges, two pieces each, rounded 12 and 9, and 9 and 13.
+- Truth: the line divides planes and is no edge of the solid, so the answer is the one without it. In scx that is one round of the larger radius, `30 (800 - (1 - pi/4) 12^2)` = 23072.9200659 for 12 and 9.
+- solidcore (pin 1cc827a823, run in the case lab): `NoRoomBecause` for both pairs with the line. Without it 23314.7784151 for 12 and 9, two rounds that meet in a crease. Equal radii of 10.3, 12 and 17 build with the line as without.
+- With the line along the bevel equal radii fail too (pin b30d8bc706). Block 26 x 13, 24 long, bevel 4 across and 6 down, the line down its middle: 10 is `NoRoomBecause`, 7596.956 without the line; 12.9 gives 7614.079, two rounds that meet in a crease, 7254.915 without it.
+- scx: the pieces are one flat before anything reads them, so each pair is what it is without the line.
+
+Evidence: `crates/scx-blend/tests/divided_bevel.rs`.
 
 ### `chamfer-wider-than-the-short-side-beside-it-too-deep`
 

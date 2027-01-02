@@ -48943,8 +48943,8 @@ solidcore_ops::blend::touches_earlier_round	solidcore-ops	blend.rs	11903	22	ops	
 solidcore_ops::blend::ends_inside	solidcore-ops	blend.rs	11934	26	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore_ops::blend::is_round	solidcore-ops	blend.rs	11962	6	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore_ops::blend::or_without_them	solidcore-ops	blend.rs	12824	30	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore_ops::blend::round_strips_without_splits	solidcore-ops	blend.rs	16429	24	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore_ops::blend::strips_on_joined_edges	solidcore-ops	blend.rs	16458	71	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
+solidcore_ops::blend::round_strips_without_splits	solidcore-ops	blend.rs	16429	24	ops	ported	scx_blend::divided_strip::find + own_splits::strips_whole		PI-ledger	new at pin e5dbdcde30 (repin-c33) | PF12093: chamfers, unlike radii and nets too; the rounds are then planned as on a flat in one piece
+solidcore_ops::blend::strips_on_joined_edges	solidcore-ops	blend.rs	16458	71	ops	ported	scx_blend::divided_strip::find + own_splits::strips_whole		PI-ledger	new at pin e5dbdcde30 (repin-c33) | PF12093: chamfers, unlike radii and nets too; the rounds are then planned as on a flat in one piece
 solidcore_ops::blend::chamfer_sides_tried	solidcore-ops	blend.rs	18282	66	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore_ops::blend::or_with_corners_after_the_trim	solidcore-ops	blend.rs	20018	35	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore_ops::blend_definition::offset_bound_as_read	solidcore-ops	blend_definition.rs	93	14	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)

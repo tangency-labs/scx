@@ -90,6 +90,7 @@ use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{Surface, SurfaceError};
 
 use crate::corner::{BlendOptions, EdgeExtension, EdgeTurn, SetBack};
+use crate::divided_strip::Strips;
 use crate::flat::Halt;
 use crate::plan::BlendAsk;
 use crate::{Chamfer, InsertError, Size};
@@ -1097,6 +1098,62 @@ pub(crate) fn beside(
         (found.draft, &found.splits, &at),
         cx,
     ))
+}
+
+/// `body` with the divided flats `found` and the edges round them in one piece
+/// ([`crate::divided_strip`], row `PF12093`): each face of [`Strips::onto`] put on its plane,
+/// the splits out, then the vertices; `None` where a face does not go there or no edge comes out.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF12093: one edit of the body, only where two bands come together on a divided flat
+pub(crate) fn strips_whole(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    found: &Strips,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Clean>, InsertError> {
+    let edges = body.edges().len();
+    crate::on_edge::walk(edges as u64, budget, cx.stop)?;
+    let mut draft = body.edit();
+    for (&f, plane) in &found.onto {
+        let Some(face) = body.face(f) else {
+            return Ok(None);
+        };
+        let by = match face.surface() {
+            own if own == plane => continue,
+            Surface::Nurbs(_) => lies_on_by(face, plane, budget, cx)?,
+            _ => round_off(face, face).map(|(_, by)| by.zone()),
+        };
+        let Some(by) = by else {
+            return Ok(None);
+        };
+        if put_by(&mut draft, f, (plane, by), budget, cx)?.is_none() {
+            return Ok(None);
+        }
+    }
+    for (f, plane) in &found.ends {
+        let Some(face) = body.face(*f) else { continue };
+        // one that is not proved there stays the net it is
+        let Some(by) = lies_on_by(face, plane, budget, cx)? else {
+            continue;
+        };
+        if put_by(&mut draft, *f, (plane, by), budget, cx)?.is_none() {
+            return Ok(None);
+        }
+    }
+    let kept: BTreeSet<EdgeId> = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|e| !found.splits.contains(e))
+        .collect();
+    if draft.merge_faces(&kept, cx.doc).is_err() {
+        return Ok(None);
+    }
+    Ok(joined(draft, asks, opts, (&found.at, false), cx).filter(|c| c.body.edges().len() < edges))
 }
 
 /// What [`beside`] finds: the splits, every vertex on the faces' edges, and the faces of one

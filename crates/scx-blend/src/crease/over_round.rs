@@ -299,9 +299,6 @@ impl<'a> Trims<'a> {
     /// part less both regions, the two rounds trimmed where they cross. Where nothing is left the two
     /// meet over the face, which their regions do not build.
     ///
-    /// What two half planes leave of a face reaches its boundary, so its straight edges are asked; a
-    /// part that reaches only a curved edge is not found.
-    ///
     /// # Errors
     ///
     /// A spent budget or a stop.
@@ -313,6 +310,54 @@ impl<'a> Trims<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
+        Ok(self.left(chains, face, paced, budget, stop)? == Some(true))
+    }
+
+    /// The other face of the one round of `chain`, off `face`; `None` where the chain has several.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    pub(super) fn beside(
+        &mut self,
+        chain: usize,
+        face: FaceId,
+        paced: &mut Paced,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<FaceId>, InsertError> {
+        paced.pay::<InsertError>(1, budget, stop)?;
+        let index = match self.index.take() {
+            Some(index) => index,
+            None => Index::read(self.rounds, paced, budget, stop)?,
+        };
+        let own = index.of.get(&chain).copied().flatten();
+        self.index = Some(index);
+        let round = own.and_then(|i| self.rounds.get(i));
+        Ok(round.and_then(|r| match r.faces {
+            [a, b] if a == face => Some(b),
+            [a, b] if b == face => Some(a),
+            _ => None,
+        }))
+    }
+
+    /// [`Self::part_left`]: `None` where that is not told, of rounds that are not such, and where nothing was
+    /// found but the face is no plane or has an edge that is not straight.
+    ///
+    /// What two half planes leave of a face reaches its boundary, so its straight edges are asked; a
+    /// part that reaches only a curved edge is not found.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    pub(super) fn left(
+        &mut self,
+        chains: [usize; 2],
+        face: FaceId,
+        paced: &mut Paced,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<bool>, InsertError> {
         let (body, rounds, tol) = (self.body, self.rounds, self.tol);
         let index = match self.index.take() {
             Some(index) => index,
@@ -324,7 +369,7 @@ impl<'a> Trims<'a> {
             paced.pay::<InsertError>(1, budget, stop)?;
             let own = index.of.get(&chain).copied().flatten();
             let Some(r) = own.and_then(|i| rounds.get(i)) else {
-                return Ok(false);
+                return Ok(None);
             };
             let alone = (r.ends.iter()).all(|v| index.at.get(v) == Some(&Some(r.edge)));
             let plain =
@@ -332,19 +377,23 @@ impl<'a> Trims<'a> {
             let foot = r.faces.iter().position(|f| *f == face);
             let foot = foot.and_then(|k| r.feet.get(k)).copied();
             let (true, true, Some(foot)) = (alone, plain, foot) else {
-                return Ok(false);
+                return Ok(None);
             };
             let Some(across) = unit(foot) else {
-                return Ok(false);
+                return Ok(None);
             };
             sides.push((r.start, across, foot.length() + tol));
         }
+        // whether every edge of the plane was read
+        let mut all = (body.face(face)).is_some_and(|f| matches!(f.surface(), Surface::Plane(_)));
         for x in edges_of(body, face, budget, stop)? {
-            let Some(e) = body.edge(x) else { continue };
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
+            let shape = body.edge(x).map(|e| (e, e.shape()));
+            let Some((e, EdgeShape::Curve { curve, interval })) = shape else {
+                all = false;
                 continue;
             };
             if !straight(curve, *interval, tol, paced, budget, stop)? {
+                all = false;
                 continue;
             }
             let (a, b) = (e.start().point(), e.end().point());
@@ -362,10 +411,10 @@ impl<'a> Trims<'a> {
                 }
             }
             if (hi - lo) * (b - a).length() > tol {
-                return Ok(true);
+                return Ok(Some(true));
             }
         }
-        Ok(false)
+        Ok(all.then_some(false))
     }
 }
 

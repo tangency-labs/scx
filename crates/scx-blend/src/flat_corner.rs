@@ -1710,6 +1710,46 @@ fn any_overlap(
     Ok(false)
 }
 
+/// An asked edge beside a flat, as [`bands_meet`] reads it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AskedBeside {
+    pick: Pick,
+    line: Line,
+    /// The outward normal of the face past it.
+    past: Vec3,
+}
+
+impl AskedBeside {
+    /// The edge `e` of `ask`, the face past it having the outward normal `past`; one unit for each pole of a
+    /// spline. `None` where it is no line within `tol`, or asked as neither a round nor an equal chamfer.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    pub(crate) fn of(
+        body: &Brep,
+        ask: &BlendAsk,
+        (e, past): (EdgeId, Vec3),
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, InsertError> {
+        let Some(pick) = pick_in(ask) else {
+            return Ok(None);
+        };
+        let line = line_paid(body, e, tol, || pay(1, budget, stop))?;
+        Ok(line.map(|line| Self { pick, line, past }))
+    }
+}
+
+/// Whether the bands of the asked edges `a` and `b` on a flat of outward normal `n` overlap or meet within
+/// `tol`. A round that keeps the far edge of a side too narrow for its foot comes no further across the flat
+/// than one on a side as wide as it needs, so its band is counted in full.
+pub(crate) fn bands_meet(n: Vec3, [a, b]: [&AskedBeside; 2], tol: f64) -> bool {
+    let normals = [n, a.past, b.past];
+    overlap_on([a.pick, b.pick], [a.line, b.line], normals, tol, tol)
+}
+
 /// The nets to put on the planes they are before `asks` are read (row `PF7483`): where the
 /// bands of two asked edges overlap, or meet within the edges' accuracy, on a face they share and one of the faces read there is a
 /// NURBS face proved a plane, every such face round the asked edges. Everything that reads

@@ -215,6 +215,7 @@ mod dimple_notch;
 mod dimple_notch_nurbs;
 mod dimple_wide;
 mod dished_wall_foot;
+mod divided_bevel;
 mod dual_ellipse_mitre;
 mod edge_contact;
 mod edge_turns;
