@@ -24,7 +24,7 @@
 use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanOp, NoItems, boolean, uncontacted};
-use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, carried};
+use scx_brep::op::{Cx, Done, Event, NotHonoured, Report, Warning, WarningKind, carried};
 use scx_brep::{
     Brep, Changes, EdgeShape, Entity, FaceId, Merge, Operand, Origin, Origins, PartError, RegionId,
 };
@@ -40,6 +40,12 @@ use crate::by_shell::touches_as_before;
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::Join;
 use crate::shell::{Shelled, opened_a_line, plainly};
+
+/// What [`Trace`](scx_brep::op::Trace) hears before a piece is cut out and shelled, before two pieces'
+/// shells are put together, and before a piece is taken out of the walls that come near it.
+const PIECE: &str = "shell of pieces: piece";
+const JOINED: &str = "shell of pieces: joined";
+const TAKEN_OUT: &str = "shell of pieces: taken out";
 
 /// A body's shell so far, and the picks a wall of another piece covers.
 pub(crate) struct Joined {
@@ -74,12 +80,13 @@ pub(crate) fn shelled(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Joined>, OffsetError> {
     let mut lumps = Vec::new();
-    for r in body.regions() {
+    for (i, r) in body.regions().enumerate() {
+        // the space outside and one solid are what every solid has
+        if i > 1 {
+            read(budget, 1, cx.stop)?;
+        }
         if r.is_solid() && !r.is_outside() {
             lumps.push(r.id());
-            if lumps.len() > 1 {
-                read(budget, 1, cx.stop)?;
-            }
         }
     }
     if lumps.len() < 2 {
@@ -92,6 +99,7 @@ pub(crate) fn shelled(
     let mut pieces = Vec::with_capacity(lumps.len());
     let mut roomy = false;
     for lump in lumps {
+        cx.trace.event(Event::Phase(PIECE));
         // the cut goes over the whole body
         let all = body.faces().len() + body.edges().len() + body.vertices().len();
         read(budget, all, cx.stop)?;
@@ -119,6 +127,7 @@ pub(crate) fn shelled(
                 crate::shell(&piece.solid, &piece.open, thickness, join, cx)
             })?
         };
+        read(budget, done.body.faces().len(), cx.stop)?;
         boxes.push((piece.solid.bounding_box(), done.body.bounding_box()));
         // the piece has the body's ids, so this names what is the body's; what the piece has not is said once, below
         row.push(done);
@@ -129,7 +138,10 @@ pub(crate) fn shelled(
         let mut rest = row.into_iter();
         while let Some(made) = rest.next() {
             joined.push(match rest.next() {
-                Some(next) => united(made, &next, budget, cx)?,
+                Some(next) => {
+                    cx.trace.event(Event::Phase(JOINED));
+                    united(made, &next, budget, cx)?
+                }
                 None => made,
             });
         }
@@ -149,6 +161,7 @@ pub(crate) fn shelled(
                 .any(|(j, b)| j != i && meet(own, b.1));
             if reached {
                 near = true;
+                cx.trace.event(Event::Phase(TAKEN_OUT));
                 made = without(made, &piece.solid, budget, cx)?;
             }
         }

@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{
@@ -589,25 +589,47 @@ fn pieces_that_touch_along_an_edge() {
     }
 }
 
-/// Sets its stop when it has been told of `at` events.
-struct StopAt {
-    at: usize,
-    seen: AtomicUsize,
-    stop: Stop,
-}
-
-impl Trace for StopAt {
-    fn event(&self, _: Event) {
-        if self.seen.fetch_add(1, Ordering::Relaxed) + 1 == self.at {
-            self.stop.set();
+/// Outward with [`Join::Round`] each of two closed boxes gets its own rounded wall: 2 on its six sides, quarter tubes on
+/// its twelve edges and the eighths of a ball at its corners. Inward a box has nothing to round.
+#[test]
+fn round_walls_of_two_boxes() {
+    let case = Case::of(&[(A, &[]), (beside(10.0), &[])], 2.0);
+    let body = case.body();
+    let outward = 2.0 * (6.0 * 400.0 * 2.0 + 12.0 * 20.0 * PI + 4.0 / 3.0 * PI * 8.0);
+    for (wall, want) in [(2.0, outward), (-2.0, 2.0 * (8000.0 - 4096.0))] {
+        for proofs in MODES {
+            let made = with(proofs, |cx| shell(&body, &[], mm(wall), Join::Round, cx));
+            let made = made.unwrap_or_else(|e| panic!("wall {wall}, {proofs:?}: {e:?}"));
+            let got = vol(&made.body);
+            assert!((got - want).abs() < 1e-6 * want, "{got} for {want}");
         }
     }
 }
 
-/// A stop set on the way, at each event the shell of two boxes tells of, ends it as a stop.
+/// Sets its stop when it has been told of `at` events, and keeps the names of the phases.
+struct StopAt {
+    at: usize,
+    seen: Mutex<Vec<&'static str>>,
+    stop: Stop,
+}
+
+impl Trace for StopAt {
+    fn event(&self, e: Event) {
+        if let Event::Phase(name) = e {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(name);
+            if seen.len() == self.at {
+                self.stop.set();
+            }
+        }
+    }
+}
+
+/// A stop set on the way ends the shell as a stop: before each piece, before the two are put together and, outward,
+/// before each is taken out of the walls.
 #[test]
 fn a_stop_on_the_way_ends_it() {
-    for (gap, wall) in [(10.0, -2.0), (1.5, 2.0)] {
+    for (gap, wall, steps) in [(10.0, -2.0, [2, 1, 0]), (1.5, 2.0, [2, 1, 2])] {
         let case = Case::of(&[(A, &[TOP]), (beside(gap), &[TOP])], wall);
         let body = case.body();
         let open = case.open(&body);
@@ -616,21 +638,25 @@ fn a_stop_on_the_way_ends_it() {
                 (Document::default(), Settings::new(), Scratch::new());
             let sink = StopAt {
                 at,
-                seen: AtomicUsize::new(0),
+                seen: Mutex::new(Vec::new()),
                 stop: Stop::new(),
             };
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &sink.stop, &sink);
             let made = shell(&body, &open, mm(wall), Join::Extend, &mut cx);
             (
                 made.map(|_| ()).map_err(|e| e.kind()),
-                sink.seen.into_inner(),
+                sink.seen.into_inner().unwrap(),
             )
         };
-        let (made, events) = run(usize::MAX);
+        let (made, told) = run(usize::MAX);
         assert_eq!(made, Ok(()));
-        assert!(events > 1, "{events}");
-        for at in 1..=events {
-            assert_eq!(run(at).0, Err(ErrorKind::Cancelled), "{at} of {events}");
+        let names = ["piece", "joined", "taken out"].map(|n| format!("shell of pieces: {n}"));
+        let of = names.map(|n| told.iter().filter(|t| **t == n).count());
+        assert_eq!(of, steps, "{told:?}");
+        for at in 1..=told.len() {
+            let (made, heard) = run(at);
+            assert_eq!(made, Err(ErrorKind::Cancelled), "{at} of {told:?}");
+            assert_eq!(heard, told[..at], "nothing is begun after the stop");
         }
     }
 }
