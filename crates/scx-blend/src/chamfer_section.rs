@@ -737,7 +737,7 @@ fn link(
         r,
         wedge,
         size,
-        |f| rims.analytic(f).map(StandIn::surface),
+        |f| rims.on_section(f).map(StandIn::surface),
         budget,
         stop,
     )?;
@@ -745,7 +745,7 @@ fn link(
     // stand-in's only where the two are one (row `PF9050`)
     if matches!(size, Size::Chamfer(Chamfer::DistanceAngle { .. }))
         && let Some(c) = taken.curved()
-        && !all_run_as(body, e, r, |f| rims.analytic(f), &c, tol, budget, stop)?
+        && !all_run_as(body, e, r, |f| rims.on_section(f), &c, tol, budget, stop)?
     {
         return Ok(Measure::Straight { bent: true });
     }
@@ -1097,7 +1097,7 @@ pub(crate) fn measured<'s>(
         into,
     } = *r;
     let [b0, b1] = into;
-    let Some(([m0, m1], bends)) = bends_at(body, e, r)? else {
+    let Some(([m0, m1], mut bends)) = bends_at(body, e, r)? else {
         return Ok(straight);
     };
     let mut surfaces = Vec::with_capacity(2);
@@ -1109,12 +1109,20 @@ pub(crate) fn measured<'s>(
         surfaces.push(stand_in(face).unwrap_or(s));
     }
     let bent = bends.iter().any(|x| x.abs() > STRAIGHT);
+    // a net that stands for a plane is straight in the section: what it bends by at the edge's
+    // point is its rounding or a ripple within the plane's proof, no circle it runs on along
+    for (k, s) in bends.iter_mut().zip(&surfaces) {
+        if matches!(s, Surface::Plane(_)) {
+            *k = 0.0;
+        }
+    }
     let own = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
     let exact = match surfaces.as_slice() {
         [s0, s1] => scx_surface::blend::sections_exact([s0, s1], [p, p]),
         _ => false,
     };
-    if !(bent && exact && (own - wedge).abs() <= OWN_WEDGE) {
+    let bends_on = bends.iter().any(|x| x.abs() > STRAIGHT);
+    if !(bends_on && exact && (own - wedge).abs() <= OWN_WEDGE) {
         return Ok(Measure::Straight { bent });
     }
     // from here the section is exact: a size it has no chamfer for is read on the straight

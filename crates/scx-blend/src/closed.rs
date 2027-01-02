@@ -223,6 +223,8 @@ pub(crate) struct Rims<'a> {
     /// The analytic surfaces the plan's NURBS and offset faces stand for
     /// ([`crate::stand_in`]).
     analytic: BTreeMap<FaceId, StandIn>,
+    /// The planes the plan's NURBS faces are proved to be ([`Rims::on_section`]).
+    flats: BTreeMap<FaceId, StandIn>,
     /// Each edge's first still ball read by a face's curvature, with its question and walk,
     /// for the stations after to take where theirs walk alike ([`still::Shared`], row
     /// `PF2412`).
@@ -305,6 +307,7 @@ impl<'a> Rims<'a> {
             held: BTreeSet::new(),
             settles: false,
             analytic: BTreeMap::new(),
+            flats: BTreeMap::new(),
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
             proofs: Proofs::Prove,
             stops: false,
@@ -456,6 +459,20 @@ impl<'a> Rims<'a> {
     /// read as one ([`crate::stand_in`]).
     pub(crate) fn analytic(&self, face: FaceId) -> Option<&StandIn> {
         self.analytic.get(&face)
+    }
+
+    /// These rims with the planes the plan's NURBS faces are proved to be
+    /// ([`crate::stand_in::Stood::flats`]).
+    pub(crate) fn flat(mut self, flats: BTreeMap<FaceId, StandIn>) -> Self {
+        self.flats = flats;
+        self
+    }
+
+    /// The analytic surface whose section a chamfer's sizes are measured on for `face`:
+    /// [`Self::analytic`], and for a NURBS face proved a plane that plane, which the other
+    /// readers leave to the flat pass (row `PF14207`).
+    pub(crate) fn on_section(&self, face: FaceId) -> Option<&StandIn> {
+        self.analytic(face).or_else(|| self.flats.get(&face))
     }
 
     /// These rims with the sides that roll over (row `PF80`).
