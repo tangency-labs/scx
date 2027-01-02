@@ -418,19 +418,250 @@ fn endpoint_cap(
 /// are farther apart than the two widths, past the feet's rounding and `tol`. Their gap is
 /// at least that far, so no contact is kept, and the curve solve is not run (the pin solves
 /// every pair; its straight bands alone have the O(1) prune, `overlap_candidate`).
-fn apart(a: &Band<'_>, b: &Band<'_>, tol: f64) -> bool {
+fn apart(
+    a: &Band<'_>,
+    b: &Band<'_>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use scx_num::interval::Ivl;
     let enclosure = |band: &Band<'_>| {
         let [lo, hi] = band.interval;
         let p = band.curve.enclose_over(lo, hi);
         Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
     };
     let (Some(ea), Some(eb)) = (enclosure(a), enclosure(b)) else {
-        return false;
+        return Ok(false);
     };
     let widths = a.width + b.width;
     let size = ea.union(eb).max_dimension() + widths;
     let reach = widths + gamma(FEET_ROUNDING) * size + tol;
-    reach.is_finite() && ea.min_distance(&eb) > reach
+    if !reach.is_finite() {
+        return Ok(false);
+    }
+    if ea.min_distance(&eb) > reach {
+        return Ok(true);
+    }
+    // Keep the existing solve for lines and analytic curves.
+    if !matches!((a.curve, b.curve), (Curve::Nurbs(_), Curve::Nurbs(_))) {
+        return Ok(false);
+    }
+    let d = Ivl::from(a.width) + Ivl::from(b.width);
+    let scale = Ivl::from(ea.union(eb).max_dimension()) + d;
+    let padded = d + Ivl::from(gamma(FEET_ROUNDING)) * scale + Ivl::from(tol);
+    halves_apart(
+        (a.curve, a.interval),
+        (b.curve, b.interval),
+        padded.hi,
+        budget,
+        stop,
+    )
+}
+
+// Long arcs can have overlapping axis-aligned boxes even when they remain
+// well apart. One bisection per trim gives four Cartesian products. Every
+// product must prove a strict separation, including both copies of a shared
+// endpoint. Keep a single reach for the pair, including its rounding margin.
+fn halves_apart(
+    (a, [u, v]): (&Curve, [f64; 2]),
+    (b, [s, t]): (&Curve, [f64; 2]),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use scx_num::interval::Ivl;
+    use scx_nurbs::Approach;
+    let m = u.midpoint(v);
+    let n = s.midpoint(t);
+    if !(u < m && m < v && s < n && n < t && reach.is_finite() && reach > 0.) {
+        return Ok(false);
+    }
+    let limit = Ivl::from(reach).square().hi;
+    // hull_with walks knot indices, including repeated knots between
+    // the two active spans. Charge that walk before each of the four
+    // reads. A span cut in two is read twice. Outside the knot domain
+    // fall back to the usual contact solve without probing either box.
+    let mut read = |curve: &Curve, lo: f64, hi: f64| -> Result<_, InsertError> {
+        stop.check()?;
+        let Curve::Nurbs(c) = curve else {
+            return Ok(None);
+        };
+        let k = c.knot_vector();
+        let (Ok(first), Ok(last)) = (k.span(lo, Approach::Above), k.span(hi, Approach::Below))
+        else {
+            return Ok(None);
+        };
+        budget.charge(1 + last.saturating_sub(first) as u64)?;
+        Ok(Some(curve.enclose_over(lo, hi)))
+    };
+    let Some(left) = read(a, u, m)? else {
+        return Ok(false);
+    };
+    let Some(right) = read(a, m, v)? else {
+        return Ok(false);
+    };
+    for (lo, hi) in [(s, n), (n, t)] {
+        let Some(q) = read(b, lo, hi)? else {
+            return Ok(false);
+        };
+        for p in [&left, &right] {
+            let d2 = (p.x - q.x).square() + (p.y - q.y).square() + (p.z - q.z).square();
+            if !d2.lo.is_finite() || d2.lo <= limit {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_long_inconclusive_split_pays_for_every_read_and_obeys_stop() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let n = 256_u32;
+    let knots = std::iter::once(0.)
+        .chain((0..=n).map(f64::from))
+        .chain([f64::from(n)])
+        .collect();
+    let pts = (0..=n)
+        .map(|i| [f64::from(i), f64::from(i % 2), 0.])
+        .collect();
+    let curve = Curve::Nurbs(std::sync::Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(1, knots).unwrap(),
+            pts,
+            Some(vec![0.75; 257]),
+        )
+        .unwrap(),
+    ));
+    let pair = (&curve, [0., f64::from(n)]);
+    let stop = Stop::new();
+    let probe = |budget: &mut Budget| halves_apart(pair, pair, 0.1, budget, &stop);
+    let mut short = Budget::new(383);
+    assert!(matches!(probe(&mut short), Err(InsertError::Exhausted(_))));
+    let mut exact = Budget::new(384);
+    assert!(!probe(&mut exact).unwrap());
+    assert_eq!(exact.used(), 384);
+    stop.set();
+    let mut empty = Budget::new(0);
+    assert!(matches!(probe(&mut empty), Err(InsertError::Stopped)));
+    assert_eq!(empty.used(), 0);
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn curved_boxes_need_all_four_half_pairs_to_be_clear() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let strip = |x: f64, y: f64, slope: f64| {
+        let c = NurbsCurve::new(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+            vec![
+                [x, y, 0.],
+                [1. + x, y + slope + 0.1, 0.],
+                [2. + x, y + 2. * slope, 0.],
+            ],
+            Some(vec![1., 0.75, 1.]),
+        )
+        .unwrap();
+        Curve::Nurbs(std::sync::Arc::new(c))
+    };
+    let a = strip(0., 0., 1.);
+    let clear = |b: &Curve| {
+        halves_apart(
+            (&a, [0., 1.]),
+            (b, [0., 1.]),
+            0.4,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    // Overlapping whole boxes, disjoint bands. Moving in, crossing,
+    // touching at a single endpoint, and touching at a split point.
+    assert!(clear(&strip(-1.5, 1.5, 1.)));
+    assert!(!clear(&strip(0., 0.1, 1.)));
+    assert!(!clear(&strip(0., 2.4, -1.)));
+    assert!(!clear(&strip(0., 4., -1.)));
+    assert!(!clear(&strip(0., 2., -1.)));
+    assert!(
+        !halves_apart(
+            (&a, [0., 1.]),
+            (&strip(0., 1.5, 1.), [0., 1.]),
+            1.5,
+            &mut Budget::unlimited(),
+            &Stop::new()
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn planar_band_clearance_includes_both_widths_tolerance_and_rounding() {
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Extrusion, Procedural};
+    use std::sync::Arc;
+
+    // The first half runs along y = 0 from x = 0 to 1. Its second half bends
+    // upwards, far enough for the *whole* box to cover the shorter trim.
+    // The closest feet are (0.25, 0) and (0.25, 0.375).
+    let long = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(2, vec![0., 0., 0., 0.5, 1., 1., 1.]).unwrap(),
+            vec![[0., 0., 0.], [0.5, 0., 0.], [1.5, 0., 0.], [1e6, 1., 0.]],
+            None,
+        )
+        .unwrap(),
+    ));
+    let short = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+            vec![[0.25, 0.375, 0.], [0.3125, 0.375, 0.], [0.375, 0.5, 0.]],
+            Some(vec![1., 0.75, 1.]),
+        )
+        .unwrap(),
+    ));
+    let unit = Extent1d::new(0., 1.).unwrap();
+    let wall = |curve| {
+        let extrusion = Extrusion::new(curve, unit, Vec3::Z, unit).unwrap();
+        Surface::from(Arc::new(Procedural::new(extrusion).unwrap()))
+    };
+    let (a_wall, b_wall) = (wall(&long), wall(&short));
+    let tol = 1e-5;
+    let strip = |id: u32, curve, other, width, side| Band {
+        edge: EdgeId::from_raw(id),
+        ends: [2 * id, 2 * id + 1].map(VertexId::from_raw),
+        face: FaceId::from_raw(0),
+        other_face: FaceId::from_raw(id + 1),
+        curve,
+        interval: [0., 1.],
+        plane_normal: Vec3::Z,
+        other,
+        side,
+        width,
+        offsets: [width; 2],
+        tol,
+    };
+    let a = strip(0, &long, &a_wall, 0.125, Side::Back);
+    let clear = |width| {
+        apart(
+            &a,
+            &strip(1, &short, &b_wall, width, Side::Front),
+            tol,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    assert!(clear(0.25 - 2. * tol));
+    // The whole-pair scale is at least 1e6, so even an extra 1e-10 beyond
+    // tolerance is inside the feet's rounding margin.
+    assert!(!clear(0.25 - tol - 1e-10));
+    assert!(!clear(0.25 - 0.5 * tol));
+    assert!(!clear(0.25));
+    assert!(!clear(0.25 + tol));
 }
 
 /// Whether a witness foot of band `b` is kept (the pin's `kept_witness`): at an end of the
@@ -791,7 +1022,7 @@ pub(crate) fn contact(
         }
     }
     let tol = a.tol.max(b.tol);
-    if apart(&a, &b, tol) {
+    if apart(&a, &b, tol, budget, stop)? {
         return Ok(None);
     }
     let Some(feet) = closest_feet(body, &a, &b, tol, blended, corners, budget, stop)? else {
