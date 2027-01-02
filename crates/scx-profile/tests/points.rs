@@ -3,7 +3,7 @@
 //! `cad_geom::sketch::{seg_point_at, seg_with_end_at, seg_hull, segs_reach}`).
 
 use scx_num::vector2d::{Point2, Vec2};
-use scx_profile::{Bezier, Loop2, Seg2};
+use scx_profile::{Bezier, Loop2, Seg2, sub_bezier};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -136,6 +136,19 @@ fn a_loose_segment_has_its_points() {
         p3: p(8.0, 0.0),
     };
     assert_eq!(middle(cubic), p(4.0, 6.0));
+}
+
+/// A part up to an end of the curve ends in the curve's own end, to the bit: by the steps
+/// `a + t (b - a)` the point at 1 of this cubic would be -0.2999999999999998.
+#[test]
+fn a_part_up_to_the_end_keeps_the_end() {
+    let c = [p(1.2, 0.0), p(-2.1, 1.2), p(-3.8, -2.1), p(-0.3, -3.8)];
+    let [p0, p1, p2, p3] = c;
+    for from in [0.0, 0.25, 0.5, 0.75] {
+        assert_eq!(sub_bezier(&c, from, 1.0).last(), Some(&p3), "{from}");
+    }
+    assert_eq!(sub_bezier(&c, 0.0, 1.0), c);
+    assert_eq!(Seg2::Cubic { p0, p1, p2, p3 }.point(1.0), Some(p3));
 }
 
 /// A moved end is where it was put, and the other end stays; an arc keeps its circle and turns

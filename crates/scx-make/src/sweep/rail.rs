@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_num::certified::gamma;
+use scx_num::de_casteljau::part_by;
 use scx_num::eft::two_prod;
 use scx_num::expansion::Expansion;
 use scx_num::fmath;
@@ -1740,8 +1741,14 @@ impl Pace {
         }
         let reach = NEARBY;
         let (lo, hi) = ((s - reach).max(0.0), (s + reach).min(1.0));
-        near_first(&self.hom, [lo, hi])
-            .and_then(|near| self.within(&near, hi - lo))
+        let near = part_by(&self.hom, [lo, hi], |a, b, t| {
+            let mut p = *a;
+            for (x, y) in p.iter_mut().zip(b) {
+                *x = *x * (1.0 - t) + y * t;
+            }
+            p
+        });
+        self.within(&near, hi - lo)
             .map_or((FINEST, false), |by| (by.min(reach), true))
     }
 }
@@ -1897,8 +1904,10 @@ impl<'a> Off<'a> {
         if lo >= hi {
             return Some(Vec::new());
         }
-        let c: Vec<[f64; 1]> = self.read.iter().map(|x| [x.0]).collect();
-        let c: Vec<f64> = near_first(&c, [lo, hi])?.iter().map(|x| x[0]).collect();
+        let c: Vec<f64> = self.read.iter().map(|x| x.0).collect();
+        // Cut at `lo` first: [`part`] cuts at `hi` first, which rounds differently, and where a rail
+        // only touches the plane the last bits decide whether a place is found.
+        let c = part_by(&c, [lo, hi], |a, b, t| a * (1.0 - t) + b * t);
         let found = bernstein_roots(&c, lo, hi, RootLimits::DEFAULT);
         // perf: read only where there is a place to tell
         let told = found.isolated
@@ -1985,14 +1994,6 @@ type Knotted = [Option<(f64, Kind)>; 2];
 fn beside(knots: Knotted) -> (f64, f64) {
     let [first, last] = knots.map(|x| x.map_or(0.0, |x| x.0));
     (first, 1.0 - last)
-}
-
-/// The part `[lo, hi]` of a span, `lo` below 1, cut at `lo` first. [`part`] on its own cuts at `hi`
-/// first, which rounds differently, and where a rail only touches the plane the last bits decide
-/// whether a place is found.
-fn near_first<const D: usize>(c: &[[f64; D]], [lo, hi]: [f64; 2]) -> Option<Vec<[f64; D]>> {
-    let on = part(c, [lo, 1.0]).ok()?;
-    part(&on, [0.0, (hi - lo) / (1.0 - lo)]).ok()
 }
 
 /// The Bernstein coefficients over `[0, 1]` of a multiple of a span's signed distance from a plane, all
