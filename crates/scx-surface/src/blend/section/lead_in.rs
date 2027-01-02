@@ -46,8 +46,10 @@
 // `!(x > 0.0)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
+use scx_num::vector2d::{Point2, UnitVec2};
 
 use super::area::WeightFailure;
 use super::form::Crossing;
@@ -57,6 +59,10 @@ use super::tay::{self, Tay};
 /// section starts further out. On a square edge the G2 section with the least integral of the
 /// curvature's square has 0.914, and the one whose curvature changes least 0.950.
 const USUAL: f64 = 0.91;
+
+/// Half the least angle (radians) between two sides, and between one and the other run on, at
+/// which [`between`] sees a corner.
+const LEAST_HALF: f64 = 1e-6;
 
 /// How many times as far from the edge the section starts as the circular round, for the lead-in
 /// `length`: `λ` (module docs).
@@ -106,4 +112,50 @@ pub(crate) fn weight_series<const K: usize>(length: f64, x: [Ivl; K]) -> Option<
     let half: Tay<Ivl, K> = Tay::lift(0.5) * (Tay::lift(1.0) + Tay { c: x });
     let ws = weight_of(length, tay::tay_sqrt(&half));
     ws.c.iter().all(|c| c.is_finite()).then_some(ws.c)
+}
+
+/// The controls and weights, from side `a` to side `b`, of [`LeadIn::between`]'s section
+/// (`crate::blend`). With `m = 1 / (λ (1 + sin h))`, `2 h` the angle between the sides, and
+/// `c = m / (1 - m)` (the module's `1 - w`), its homogeneous Bernstein form of degree 6 has the
+/// weights `1, (c + 1/c + e) / 6, (1 + e (c + 1/c)) / 15, e / 10` and back, and the inner controls
+/// stand on a side at the shares `c (c + e) / (1 + c^2 + c e)` and `c^2 e / (c + e (1 + c^2))` of
+/// the way from the corner to the section's end there. The middle control is the corner.
+pub(crate) fn between(
+    length: f64,
+    corner: Point2,
+    [a, b]: [UnitVec2; 2],
+    touched: f64,
+) -> Option<[(Point2, f64); 7]> {
+    let (a, b) = (a.as_vec(), b.as_vec());
+    let half = 0.5 * fmath::atan2(a.cross(b).abs(), a.dot(b));
+    let opens = (LEAST_HALF..=core::f64::consts::FRAC_PI_2 - LEAST_HALF).contains(&half);
+    if !(opens && touched > 0.0 && touched.is_finite()) {
+        return None;
+    }
+    let (sin, cos) = fmath::sin_cos(half);
+    let e = match crossing(length) {
+        Crossing::Soft(e) => e,
+        Crossing::Plain => 1.0,
+    };
+    let m = 1.0 / (reach(length) * (1.0 + sin));
+    let c = m / (1.0 - m);
+    let (both, sides) = (c + 1.0 / c, 1.0 + c * c);
+    let [p, q, middle] = [(both + e) / 6.0, (1.0 + e * both) / 15.0, e / 10.0];
+    let shares = [
+        1.0,
+        c * (c + e) / (sides + c * e),
+        c * c * e / (c + e * sides),
+    ];
+    let start = reach(length) * touched * cos / sin;
+    let [a, b] = [a, b].map(|way| shares.map(|share| corner + way * (start * share)));
+    let out = [
+        (a[0], 1.0),
+        (a[1], p),
+        (a[2], q),
+        (corner, middle),
+        (b[2], q),
+        (b[1], p),
+        (b[0], 1.0),
+    ];
+    out.iter().all(|(p, _)| p.is_finite()).then_some(out)
 }
