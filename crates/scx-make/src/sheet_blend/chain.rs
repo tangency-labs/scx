@@ -559,10 +559,15 @@ impl<'b> ChainLine<'b> {
             };
             let within = |t: f64| t > r.interval.min() && t < r.interval.max();
             work.charge(1)?;
-            for (k, (t, times)) in c.knot_vector().interior_breakpoints().enumerate() {
+            let mut breaks = c.knot_vector().interior_breakpoints();
+            for k in 0_usize.. {
+                // paid before the next is looked for
                 if k > 0 && k.is_multiple_of(KNOTS_A_UNIT) {
                     work.charge(1)?;
                 }
+                let Some((t, times)) = breaks.next() else {
+                    break;
+                };
                 if times + 2 <= c.degree() || !within(t) {
                     continue;
                 }

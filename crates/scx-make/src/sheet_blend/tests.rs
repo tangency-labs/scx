@@ -1178,12 +1178,8 @@ fn a_planar_nurbs_corner_rounds_and_a_curved_one_is_refused() {
     );
 }
 
-/// A section held by position alone takes the stations `section_frames` reads, point for point,
-/// leaves along the unit of `leave` and bends nowhere; along a sheet's own normal, where
-/// `section_frames` has no face to leave in, the stations are still given (the pin's
-/// `section_positions_take_the_frames_stations_and_read_no_face`, #23379).
-#[test]
-fn section_positions_take_the_frames_stations_and_read_no_face() {
+/// A cylinder of radius 5, 10 high, and its upper rim in one closed edge.
+fn cylinder_rim() -> (Brep, EdgeId) {
     let c = crate::cylinder(
         &Frame::WORLD,
         Length::from_mm(5.0),
@@ -1203,6 +1199,16 @@ fn section_positions_take_the_frames_stations_and_read_no_face() {
         })
         .unwrap()
         .id();
+    (c, rim)
+}
+
+/// A section held by position alone takes the stations `section_frames` reads, point for point,
+/// leaves along the unit of `leave` and bends nowhere; along a sheet's own normal, where
+/// `section_frames` has no face to leave in, the stations are still given (the pin's
+/// `section_positions_take_the_frames_stations_and_read_no_face`, #23379).
+#[test]
+fn section_positions_take_the_frames_stations_and_read_no_face() {
+    let (c, rim) = cylinder_rim();
     let down = v(0.0, 0.0, -1.0);
     let frames = section_frames(&c, &[rim], down, 9, 0.5).unwrap();
     let held = section_positions(&c, &[rim], v(0.0, 0.0, -5.0), 9).unwrap();
@@ -2057,11 +2063,17 @@ fn choosing_a_chain_s_side_is_charged_and_stops() {
 
 /// An edge of one spline curve with `inner` single knots inside, where nothing jumps.
 fn smooth_spline_edge(inner: u32) -> (Brep, EdgeId) {
+    spline_edge_between(inner, [0.0, 10.0])
+}
+
+/// The first edge, at the height `heights[0]`, of the wall of [`smooth_spline_edge`] from there to
+/// `heights[1]`.
+fn spline_edge_between(inner: u32, heights: [f64; 2]) -> (Brep, EdgeId) {
     let count = inner + 4;
     let mut knots = vec![0.0; 4];
     knots.extend((1..=inner).map(f64::from));
     knots.extend([f64::from(inner + 1); 4]);
-    let net = [0.0, 10.0]
+    let net = heights
         .iter()
         .flat_map(|&z| {
             (0..count).map(move |k| {
@@ -2086,7 +2098,7 @@ fn smooth_spline_edge(inner: u32) -> (Brep, EdgeId) {
             EdgeShape::Curve { curve, interval } => {
                 [interval.min(), 0.5 * (interval.min() + interval.max())]
                     .iter()
-                    .all(|&t| curve.point(t).z.abs() < 1e-9)
+                    .all(|&t| (curve.point(t).z - heights[0]).abs() < 1e-9)
             }
             EdgeShape::Collapsed => false,
         })
@@ -2100,7 +2112,7 @@ fn smooth_spline_edge(inner: u32) -> (Brep, EdgeId) {
 /// a stop set on the way ends the look at the next block.
 #[test]
 fn a_look_over_many_knots_is_paid_and_stopped_in_blocks() {
-    for (inner, blocks) in [(64, 1), (65, 2), (320, 5), (1280, 20)] {
+    for (inner, blocks) in [(63, 1), (64, 2), (320, 6), (1280, 21)] {
         let (b, edge) = smooth_spline_edge(inner);
         let line = spline_line(&b, edge);
         let look = |grant: u64, stop_at: Option<u64>| {
@@ -2164,12 +2176,167 @@ fn an_edge_of_many_knots_is_measured_in_paid_blocks() {
     }
 }
 
+/// An open blend between edges of many knots measures each once and pays for it from its own
+/// budget: every shorter grant on the way runs out and is told as that, a stop is told as a stop
+/// before anything is paid, and neither ends as an angle that is no number.
+#[test]
+fn an_open_blend_pays_for_the_knots_of_its_edges() {
+    let mut before = 0;
+    for inner in [16, 320, 1280] {
+        let (a, ea) = smooth_spline_edge(inner);
+        let (b, eb) = spline_edge_between(inner, [-5.0, -15.0]);
+        let ask = |grant: u64, stopped: bool| {
+            let side = |body, edge| BlendSide {
+                body,
+                edge,
+                order: EndOrder::G1,
+            };
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let (doc, mut scratch, settings) = (doc(), Scratch::new(), Settings::default());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = edges::blend_edges_within(
+                side(&a, ea),
+                side(&b, eb),
+                7,
+                [0.0; 2],
+                &mut cx,
+                &mut budget,
+            );
+            (made, budget.used())
+        };
+        let (made, all) = ask(u64::MAX, false);
+        let seams = made.unwrap().seams;
+        // along a curved edge the blend's tangent is that of a cubic through seven stations
+        assert!(
+            seams.iter().all(|s| s.angle_at_stations < 0.02),
+            "{seams:?}"
+        );
+        // both sides' pieces, 16 a unit
+        assert!(all > before + u64::from(inner) / 16, "{inner}: {all}");
+        before = all;
+        assert!(ask(all, false).0.is_ok(), "{inner}");
+        for grant in (0..all).step_by(5).chain([all - 1]) {
+            let short = ask(grant, false).0.unwrap_err();
+            assert!(
+                matches!(short, SheetBlendError::Surface(SurfaceError::Exhausted(_))),
+                "{inner} {grant}: {short}"
+            );
+        }
+        let (stopped, used) = ask(u64::MAX, true);
+        let want = SheetBlendError::Surface(SurfaceError::Stopped);
+        assert_eq!((stopped.unwrap_err(), used), (want, 0), "{inner}");
+    }
+}
+
+/// A closed edge with an open one is refused as that in either order, and where the open edge's
+/// knots cannot be paid for, or the stop is set, as that.
+#[test]
+fn a_closed_edge_with_an_open_one_is_measured_within_the_grant() {
+    let (open, edge) = smooth_spline_edge(320);
+    let (ring, round) = cylinder_rim();
+    let side = |body, edge| BlendSide {
+        body,
+        edge,
+        order: EndOrder::G1,
+    };
+    let sides = [side(&ring, round), side(&open, edge)];
+    for (section, pair) in [(0, [sides[0], sides[1]]), (1, [sides[1], sides[0]])] {
+        let ask = |grant: u64, stopped: bool| {
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let (doc, mut scratch, settings) = (doc(), Scratch::new(), Settings::default());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let [from, to] = pair;
+            let made = edges::blend_edges_within(from, to, 7, [0.0; 2], &mut cx, &mut budget);
+            (made.unwrap_err(), budget.used())
+        };
+        let (e, all) = ask(u64::MAX, false);
+        let want = SheetBlendUnsupported::ClosedSection { section };
+        assert_eq!(e, SheetBlendError::Unsupported(want));
+        assert!(all > 20, "{all}");
+        assert_eq!(ask(all, false).0, e);
+        for grant in 0..all {
+            let short = ask(grant, false).0;
+            assert!(
+                matches!(short, SheetBlendError::Surface(SurfaceError::Exhausted(_))),
+                "{grant}: {short}"
+            );
+        }
+        let stopped = SheetBlendError::Surface(SurfaceError::Stopped);
+        assert_eq!(ask(u64::MAX, true), (stopped, 0));
+    }
+}
+
+/// A straight edge 10 long with a double knot at 0.37 and its poles unevenly set is 10 long, and
+/// halfway along it is 5 from either end; the sum over even pieces gave 10.0175.
+#[test]
+fn a_straight_edge_of_uneven_knots_has_its_length() {
+    let net = (0..3)
+        .flat_map(|i| [0.0, 1.0, 2.0, 6.0, 10.0].map(|y| [5.0 * f64::from(i), y, 0.0]))
+        .collect();
+    let knots = vec![0.0, 0.0, 0.0, 0.37, 0.37, 1.0, 1.0, 1.0];
+    let sheet = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(2, knots).unwrap(),
+        Net::new(3, 5, net).unwrap(),
+        None,
+    )
+    .unwrap();
+    let b = with_cx(|cx| crate::nurbs_sheet(sheet, None, cx))
+        .unwrap()
+        .body;
+    let edge = edge_at(&b, p(10.0, 2.0 + 8.0 * 0.13 / 0.63, 0.0));
+    let line = spline_line_left(&b, edge, Vec3::X);
+    assert!((line.length() - 10.0).abs() < 1e-12, "{}", line.length());
+    for along in [0.5, 3.0, 5.0, 9.0] {
+        let p = line.exactly(along).unwrap().point();
+        let from = line.start().unwrap().point();
+        assert!(((p - from).length() - along).abs() < 1e-12, "{along}");
+    }
+}
+
+/// A walk that is stopped on the way to its frames says so at the next thing it pays for.
+#[test]
+fn frames_that_leave_outward_stop_on_the_way() {
+    let (b, edge) = smooth_spline_edge(320);
+    let read = |grant: u64, stop_at: Option<u64>| {
+        let (mut budget, stop) = (Budget::new(grant), Stop::new());
+        let mut uses = uses::Uses::new(&b, &mut budget, &stop);
+        uses.work.stop_at = stop_at;
+        let made = frames::Walk::paid(&b, &[edge], &mut uses.work)
+            .and_then(|w| w.outward(&mut uses, v(0.0, 0.0, -1.0), 7))
+            .map(|o| o.frames.len());
+        (made, budget.used())
+    };
+    let (made, all) = read(u64::MAX, None);
+    assert_eq!(made.unwrap(), 7);
+    let (mut last, mut stops) = (None, 0);
+    for at in 0..all {
+        let (stopped, used) = read(u64::MAX, Some(at));
+        let want = SheetBlendError::Surface(SurfaceError::Stopped);
+        assert_eq!(stopped.unwrap_err(), want, "{at}");
+        assert!(used >= at && used < at + uses::READ, "{at}: {used}");
+        stops += u32::from(last != Some(used));
+        last = Some(used);
+    }
+    assert!(stops > 20, "{stops}");
+}
+
 fn spline_line(b: &Brep, edge: EdgeId) -> ChainLine<'_> {
+    spline_line_left(b, edge, Vec3::Z)
+}
+
+fn spline_line_left(b: &Brep, edge: EdgeId, leave: Vec3) -> ChainLine<'_> {
     ChainLine::new(
         b,
         &[edge],
         false,
-        v(0.0, 0.0, 1.0),
+        leave,
         Leave::Across,
         0.2,
         EndOrder::G1,

@@ -19,8 +19,9 @@ use scx_surface::certificate::{Node, SpanBound, line_bound};
 use super::closed::{band, is_ring};
 use super::definition::SectionBlendDefinition;
 use super::error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused};
-use super::frames::{Walk, frames_outward, open_section_turns};
+use super::frames::{Outward, Walk, open_section_turns};
 use super::nurbs_face::square_sheet;
+use super::uses::{Uses, Work};
 use crate::Made;
 use crate::blend::EndOrder;
 
@@ -105,8 +106,9 @@ pub struct EdgeBlend {
 /// [`SheetBlendUnsupported::ClosedCorner`] for a closed one with a corner at its vertex;
 /// [`SheetBlendRefusal::BothWays`] and [`SheetBlendRefusal::BothFaces`] for closed edges that leave
 /// the way round, or the face, open;
-/// [`SheetBlendError::Make`] when the sheet does not finish; [`SheetBlendError::Surface`] for the
-/// certificate's exhaustion or stop.
+/// [`SheetBlendError::Make`] when the sheet does not finish; [`SheetBlendError::Surface`] where the
+/// budget runs out or the stop is asked, while the edges are measured and read or at the
+/// certificate.
 pub fn blend_edges(
     from: BlendSide<'_>,
     to: BlendSide<'_>,
@@ -122,7 +124,7 @@ pub fn blend_edges(
 
 /// [`blend_edges`] under the caller's `budget`.
 #[allow(clippy::too_many_arguments)]
-fn blend_edges_within(
+pub(super) fn blend_edges_within(
     from: BlendSide<'_>,
     to: BlendSide<'_>,
     stations: usize,
@@ -144,7 +146,7 @@ fn blend_edges_within(
         [first, _] => {
             // a side that names no edge at all is refused as that
             let open = if first { &to } else { &from };
-            Walk::new(open.body, &[open.edge])?;
+            Walk::paid(open.body, &[open.edge], &mut Work::new(budget, stop))?;
             return Err(SheetBlendError::Unsupported(
                 SheetBlendUnsupported::ClosedSection {
                     section: usize::from(!first),
@@ -152,13 +154,16 @@ fn blend_edges_within(
             ));
         }
     }
-    let mid = |s: &BlendSide<'_>| -> Result<_, SheetBlendError> {
-        let walk = Walk::new(s.body, &[s.edge])?;
-        Ok(walk.first_middle().p)
+    // each side is measured once, for its middle, its frames and the reading of its seam
+    let mut walk = |s: &BlendSide<'_>| -> Result<_, SheetBlendError> {
+        let work = &mut Work::new(budget, stop);
+        Ok(Walk::paid(s.body, &[s.edge], work)?.holding(s.order))
     };
-    let (ma, mb) = (mid(&from)?, mid(&to)?);
-    let (face_a, fa) = frames_outward(from.body, &[from.edge], mb - ma, stations, from.order)?;
-    let (face_b, mut fb) = frames_outward(to.body, &[to.edge], ma - mb, stations, to.order)?;
+    let (walk_a, walk_b) = (walk(&from)?, walk(&to)?);
+    let (ma, mb) = (walk_a.first_middle().p, walk_b.first_middle().p);
+    let left_a = walk_a.outward(&mut Uses::new(from.body, budget, stop), mb - ma, stations)?;
+    let left_b = walk_b.outward(&mut Uses::new(to.body, budget, stop), ma - mb, stations)?;
+    let (fa, mut fb) = (left_a.frames.clone(), left_b.frames.clone());
     let ends = |f: &[crate::SectionFrame]| match (f.first(), f.last()) {
         (Some(a), Some(b)) => Ok([a.p, b.p]),
         _ => Err(refused(SheetBlendRefusal::Stations { count: 0 })),
@@ -168,19 +173,16 @@ fn blend_edges_within(
     if turned {
         fb.reverse();
     }
-    let count = [fa.len(), fb.len()];
     let (definition, blended) =
         SectionBlendDefinition::new(vec![fa, fb], [from.order, to.order], crown)?;
     let (body, square) = square_sheet(&blended.surface, *doc)?;
     let tol = Accuracy::new(res.zone()).ok_or(SheetBlendError::Defect {
         why: "the resolution as an accuracy",
     })?;
-    let mut seam = |i: usize, side: &BlendSide<'_>, reversed: bool, edge| {
+    let mut seam = |i: usize, side: &BlendSide<'_>, on: (Walk, &Outward<'_>), reversed, edge| {
         let gap = seam_gap(&blended.surface, side, i, reversed, tol, budget, stop)?;
-        let left = if i == 0 { face_a } else { face_b };
-        let angle = count.get(i).map_or(0.0, |&n| {
-            angle_at_stations(&blended.surface, i, n, side, left, reversed)
-        });
+        let work = &mut Work::new(budget, stop);
+        let angle = angle_at_stations(&blended.surface, i, on, reversed, work)?;
         Ok::<_, SheetBlendError>(Seam {
             edge,
             gap,
@@ -188,8 +190,8 @@ fn blend_edges_within(
         })
     };
     let seams = [
-        seam(0, &from, false, square.u0)?,
-        seam(1, &to, turned, square.u1)?,
+        seam(0, &from, (walk_a, &left_a), false, square.u0)?,
+        seam(1, &to, (walk_b, &left_b), turned, square.u1)?,
     ];
     Ok(EdgeBlend {
         made: Made {
@@ -257,29 +259,27 @@ pub(super) fn piece_gap(
 }
 
 /// The largest angle between the blend's tangent plane at `u = i` and the sheet's at the
-/// stations.
+/// stations `left` was read at on `walk`, each paid for before it is read: not a number where one
+/// of the two has no normal at a station. Work that runs out or is stopped is told as that.
 fn angle_at_stations(
     surface: &NurbsSurface<3>,
     i: usize,
-    stations: usize,
-    side: &BlendSide<'_>,
-    left: FaceId,
+    (walk, left): (Walk, &Outward<'_>),
     reversed: bool,
-) -> f64 {
-    let Ok(walk) = Walk::new(side.body, &[side.edge]) else {
-        return f64::NAN;
-    };
+    work: &mut Work<'_>,
+) -> Result<f64, SheetBlendError> {
     let walk = walk.holding(EndOrder::G1);
-    let Ok(at) = walk.stations(stations) else {
-        return f64::NAN;
+    let Some(run) = walk.runs.first() else {
+        return Ok(f64::NAN);
     };
     let blend = scx_surface::Surface::Nurbs(Arc::new(surface.clone()));
     #[allow(clippy::cast_precision_loss)] // 0 or 1, and a count of stations
-    let (u, last) = (i as f64, (stations - 1) as f64);
+    let (u, last) = (i as f64, (left.stations.len() - 1) as f64);
     let mut worst: f64 = 0.0;
-    for (k, s) in at.iter().enumerate() {
-        let Ok(on) = walk.on_face(side.body, left, s) else {
-            return f64::NAN;
+    for (k, s) in left.stations.iter().enumerate() {
+        work.charge(1)?;
+        let Ok(on) = walk.on_use(run, left.face, left.used, s) else {
+            return Ok(f64::NAN);
         };
         #[allow(clippy::cast_precision_loss)] // a count of stations
         let v = if reversed {
@@ -290,11 +290,11 @@ fn angle_at_stations(
         let n1 = blend.normal(Point2::new(u, v), [Approach::Above; 2]);
         let n2 = on.normal();
         let (Some(n1), Some(n2)) = (n1, n2) else {
-            return f64::NAN;
+            return Ok(f64::NAN);
         };
         worst = worst.max(tilt(n1.into(), n2));
     }
-    worst
+    Ok(worst)
 }
 
 /// The angle between the planes of two unit normals.
