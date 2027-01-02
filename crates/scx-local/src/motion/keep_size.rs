@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{
-    BodyqError, ChamferShape, ChamferShapes, StripShape, Unclear, outward_normal_near,
+    BodyqError, ChamferShape, ChamferShapes, SAME_SIZE, StripShape, Unclear, outward_normal_near,
 };
 use scx_brep::op::{Cx, Done, NoChamfer, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Entity, FaceId};
@@ -49,9 +49,6 @@ use crate::runs_on::Meter;
 /// Two directions are the same where the sine between them is at most this, and a direction holds nothing new
 /// beside others where less of it is left.
 const SAME_WAY: f64 = 1e-9;
-
-/// A setback is the same while it changes by at most this part of it, as [`scx_bodyq::chamfer_shape`] has it.
-const SAME_SETBACK: f64 = 1e-3;
 
 /// Both sides of a knot are read from above.
 const ABOVE: [Approach; 2] = [Approach::Above; 2];
@@ -608,7 +605,7 @@ fn stored_strip(
         face,
         between,
         rails,
-        loose: resolution.zone().mm().max(SAME_SETBACK * least),
+        loose: resolution.zone().mm().max(SAME_SIZE * least),
     })
 }
 
