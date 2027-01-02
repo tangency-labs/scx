@@ -70,9 +70,8 @@ pub(super) fn upright(
 
 /// Whether the seam of a round side of `boss` lies within the resolution of a corner line of its foot. Taking such
 /// a boss off grows its side with a second seam along the edge that is there, which the Boolean may not
-/// order: the last digits decide. So a way is not made there. The shell then asks again with the seam turned
-/// away from the corner ([`crate::seams::clear_features`]), and stays refused by name where that
-/// cannot turn it.
+/// order: the last digits decide. So a way is not made there, and the seam is turned away before
+/// ([`super::turned_away`]).
 pub(super) fn seam_on_corner(
     body: &Brep,
     boss: &Boss,
@@ -470,7 +469,8 @@ fn between(
 
 impl Way {
     /// Whether nothing else of `site.rest` comes within the wall of the way: every face lies on the open side of the
-    /// walls the pin stands over, or its box, along one of the way's own directions, a wall off.
+    /// walls the pin stands over, or its box, along one of the way's own directions, a wall off, or the whole
+    /// way lies a wall off its plane.
     fn clear(
         &self,
         site: &Site<'_>,
@@ -511,6 +511,21 @@ impl Way {
                     far = true;
                     break;
                 }
+            }
+            if let Some((at, n)) = outward_plane(face).filter(|_| !far) {
+                // the corners of the way, over the plane
+                pay(budget, stop, 2 * ring.len())?;
+                let mut over = [f64::INFINITY, f64::NEG_INFINITY];
+                for p in ring {
+                    for h in self.span {
+                        let p = o + x * p.x + y * p.y + self.frame.z().as_vec() * h;
+                        let d = n.dot(p - at);
+                        over = [over[0].min(d), over[1].max(d)];
+                    }
+                }
+                let places = largest(o) + largest(at);
+                let off = PLACES * (places + self.span[0].abs().max(self.span[1].abs()));
+                far = over[0] >= need + off || -over[1] >= need + off;
             }
             if far {
                 continue;

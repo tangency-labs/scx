@@ -296,6 +296,35 @@ fn a_seam_on_a_corner_of_the_foot_changes_nothing() {
     }
 }
 
+/// A post of twice the wall in radius on the corner itself: its moved side touches both moved walls, and its
+/// seam may lie on either corner line.
+#[test]
+fn a_post_of_twice_the_wall_on_a_corner_shells_wherever_its_seam_is() {
+    let block = boxed([0.0; 3], [50.0, 36.0, 18.0]);
+    let quarter = PI / 4.0;
+    // the strips one wall deep less three quarter circles of 1.5
+    let between = (3.0 * 1.5 + 1.5 * 1.5 - 3.0 * quarter * 2.25) * 4.0;
+    let body = 32_400.0 + PI * 9.0 * 12.0 - quarter * 9.0 * 7.0;
+    let want = body - 47.0 * 34.5 * 15.0 - PI * 2.25 * 9.0 - between;
+    for turn in [0.0, 0.6131, PI / 2.0, PI, 1.5 * PI] {
+        for swap in [false, true] {
+            let post = round([50.0, 36.0, 11.0], 3.0, 12.0, turn);
+            let b = if swap {
+                op(&post, &block, BooleanOp::Union)
+            } else {
+                op(&block, &post, BooleanOp::Union)
+            };
+            for proofs in MODES {
+                let what = format!("seam {turn}, swapped {swap}, {proofs:?}");
+                let made = shelled(&b, 1.5, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                sound(&made, proofs, &what);
+                let got = vol(&made);
+                assert!((got - want).abs() < 1e-7 * want, "{what}: {got}, {want}");
+            }
+        }
+    }
+}
+
 /// A post over the block's own corner with a hole close behind it, which the way would come too near to: the
 /// shell is refused by name, and not made with a film between the two hollows.
 #[test]
