@@ -4475,9 +4475,13 @@ fn carry_a_mixed_corner_on_a_post() {
     ) if face == id)
     };
     let count = old.points().points().len() as u64;
-    // Beside the reading of where the wall stops, which comes first.
+    // Beside the readings of where the wall stops and of rounds cut off from it, which come first.
     let mut look = PlainCx::new();
     scx_local::move_reach(&b, &picks, by, &mut look.cx(&doc)).unwrap();
+    assert_eq!(
+        scx_local::parted_rounds(&b, &picks, &mut look.cx(&doc)),
+        Ok(Vec::new())
+    );
     let grant = count + look.charged();
     let mut small = PlainCx::with_budget(grant);
     let err = direct::move_faces(&b, &picks, by, &mut small.cx(&doc)).unwrap_err();

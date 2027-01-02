@@ -11389,3 +11389,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, run with every fix on): `LoopGapOpen`, `EdgeVanishes`, or `NotSolidBecause(PointersInvalid)`. Of 173 such shells with the ball's axis upright it builds 114, all right (the middle exactly on the edge among them), and refuses 59; none is wrong.
 - scx (PF12021): builds the sizes above, Full clean; with the middle on the edge or the corner and wall 1 or -1 also with the ball's poles and its seam in twelve places.
 - Row: none. Evidence: scx-offset `tests/ball_on_an_edge_shell.rs`.
+
+### `a-foot-round-cut-off-from-its-plate-refused`
+
+**A plate isn't moved where a slot has cut a piece of the round at an upright's foot off from it.**
+
+- Input: a floor at z = 10 with a wall behind it from y = 20, the foot rounded by 2, a groove from y = 15 to 18.7 along it; the floor moved up or down.
+- Truth: the part drawn with the floor at its new place, by the same steps.
+- solidcore (read in the pin's source, not run on this part): `fillet_cut_free` tells the piece and the face isn't moved with its rounds; its own test of a move in expects a refusal.
+- scx (PF14243): builds it, the volume of the part drawn anew, Full clean. Until #4947 it left the round behind without a word.
+- Row: none. Evidence: scx-offset `tests/loose_foot_piece.rs`.

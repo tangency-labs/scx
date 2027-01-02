@@ -152,7 +152,7 @@ pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
     AtPlate, Motion, MoveOptions, MoveRefusal, MoveUnsupported, Moved, PastEnd, TANGENT_ANGLE,
     clip_end, move_faces, move_faces_alone, move_faces_through, move_faces_unread, move_faces_with,
-    replace_faces_unread,
+    move_faces_with_parted, parted_rounds, replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use nets_back::NetsRead;
