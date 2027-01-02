@@ -1015,3 +1015,43 @@ fn a_narrow_strip_turned_over_is_refused() {
         }
     }
 }
+
+/// A knot across that lies beside the lines' own is put on it only where the surface stays within
+/// 0.00001 mm (#4463): a flat network `l` wide with one curve raised, its two lines cubics with
+/// one inner knot `h`. Between the raised curve and the middle one the surface is `l / 8` high on
+/// its own knots, and on the lines' it is higher by `3/16 l (h - 1/2)`.
+#[test]
+fn a_knot_is_put_on_the_lines_only_where_the_surface_stays() {
+    for (l, off, taken) in [
+        (1000.0, 1e-9, true),
+        (1000.0, 1e-8, true),
+        (1000.0, 9e-8, false),
+        (2000.0, 9e-8, false),
+        (1e6, 1e-9, false),
+    ] {
+        let h = 0.5 + off;
+        let lines = [0.0, l].map(|y| {
+            let x = [0.0, h / 3.0, (1.0 + h) / 3.0, (2.0 + h) / 3.0, 1.0];
+            let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, h, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            let c = NurbsCurve::new(k, x.map(|x| [l * x, y, 0.0]).to_vec(), None).unwrap();
+            PatchSide::new(Curve::Nurbs(Arc::new(c)), Extent1d::new(0.0, 1.0).unwrap())
+        });
+        let across = [0.0, 0.25, 0.5, 0.75, 1.0].map(|t| {
+            let z = if t == 0.25 { l / 2.0 } else { 0.0 };
+            let x = l * t;
+            quadratic(p(x, 0.0, 0.0), p(x, l / 2.0, z), p(x, l, 0.0))
+        });
+        let (s, f) = made(&lines, &across);
+        all_within(&f);
+        let inner: Vec<f64> = s
+            .knot_vector(scx_nurbs_surface::ParamAxis::U)
+            .interior_breakpoints()
+            .map(|(k, _)| k)
+            .collect();
+        let want = if taken { vec![h] } else { vec![0.5, h] };
+        assert_eq!(inner, want, "{l} {off}");
+        let moved = at(&s, 0.375, 0.5).z - l / 8.0;
+        let by_hand = if taken { 3.0 / 16.0 * l * off } else { 0.0 };
+        assert!((moved - by_hand).abs() < 1e-14 * l, "{l} {off}: {moved:e}");
+    }
+}
