@@ -850,7 +850,7 @@ impl<'a> Work<'a, '_> {
             if let Some(within) = within
                 && let Some(found) = on.recognized(within, self.budget, self.stop)?
             {
-                read.surface = drawn(&found.surface);
+                read.surface = found.surface;
                 read.off = found.deviation.mm();
             }
         }
@@ -1502,6 +1502,7 @@ impl<'a> Work<'a, '_> {
             // as far from this place as it was from the one before: one or two steps are left
             let from = before
                 .as_ref()
+                .filter(|last| last.edge == place.edge)
                 .map_or(place.at, |last| place.at + (last.v - last.at));
             let met = self.meet(&own.surface, &other.surface, place.at, from)?;
             let Some((v, along, sin)) = met else {
@@ -1533,6 +1534,7 @@ impl<'a> Work<'a, '_> {
             }
             // what lies between this place and the one before it
             let met = Met {
+                edge: place.edge,
                 at: place.at,
                 v,
                 t: place.t,
@@ -1541,7 +1543,9 @@ impl<'a> Work<'a, '_> {
                 drawn,
             };
             let mut wander = 0.0;
-            if let Some(last) = before.replace(met).filter(|m| m.t < place.t)
+            if let Some(last) = before
+                .replace(met)
+                .filter(|m| m.edge == place.edge && m.t < place.t)
                 && let Some((way, loose)) = way
                 && let Some(rail) = rails.iter().find(|r| r.edge == place.edge)
             {
@@ -2043,6 +2047,7 @@ impl Rim<'_> {
 
 /// A place with its virtual edge point `v` and setback `d`.
 struct Met {
+    edge: EdgeId,
     at: Point3,
     v: Point3,
     t: f64,
