@@ -1116,11 +1116,10 @@ impl<'s> Survey<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
-        // A caller's budget below the survey's own limit is the limit, so running out there is
-        // the caller's.
-        let mut own = budget.part(left.min(budget.remaining()));
+        // Where the caller has less than the survey's own limit the part ends there, and charging
+        // what it did is the caller's exhaustion, which names the caller's limit.
+        let mut own = budget.part(left);
         let mut stands: Vec<Alone> = Vec::new();
-        let capped = own.limit() == left;
         let mut out = Vec::new();
         let mut stack = vec![(*pair, false)];
         while let Some((p, mut about)) = stack.pop() {
@@ -1137,18 +1136,16 @@ impl<'s> Survey<'s> {
             });
             match parts {
                 Ok(parts) => stack.extend(parts.into_iter().rev().map(|p| (p, about))),
-                Err(SsiError::Budget(_)) if capped => {
-                    budget.charge(left)?;
-                    return Err(p.ceiling());
-                }
                 Err(e) => {
-                    // The caller's budget names its own limit where it ran out.
-                    budget.charge(own.used())?;
-                    return Err(e);
+                    budget.charge(own.charged().min(left))?;
+                    return Err(match e {
+                        SsiError::Budget(_) => p.ceiling(),
+                        e => e,
+                    });
                 }
             }
         }
-        budget.charge(own.used())?;
+        budget.charge(own.charged())?;
         Ok(out)
     }
 
@@ -1473,24 +1470,17 @@ impl<'s> Survey<'s> {
             if on_ray && !on_piece {
                 continue;
             }
-            // A caller's budget below the trial's is the trial's limit, so running out there is
-            // the caller's.
-            let mut own = Budget::new(TRIAL.min(budget.remaining()));
-            let capped = own.limit() == TRIAL;
+            let mut own = budget.part(TRIAL);
             let got = if on_ray {
                 self.ray(p, &pa, &pb, from, &mut own, stop)
             } else {
                 self.edges(p, &pa, &pb, &[], Seeding::Proved, &mut own, stop)
             };
-            if capped && matches!(got, Err(SsiError::Budget(_))) {
-                budget.charge(TRIAL)?;
-                continue;
-            }
-            // The caller's budget names its own limit where it ran out.
-            budget.charge(own.used())?;
+            // Where the caller has less than the trial's units, running out is the caller's.
+            budget.charge(own.charged().min(TRIAL))?;
             match got {
                 Ok(seeds) => out.extend(seeds),
-                Err(SsiError::Unresolved { .. }) => {}
+                Err(SsiError::Unresolved { .. } | SsiError::Budget(_)) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -1924,12 +1914,12 @@ impl<'s> Survey<'s> {
         let (tried, past) = if let Some(t) = raced {
             t
         } else {
-            // The trial solve (module docs, "Apart before the solve"); a caller's budget below
-            // the trial's is the trial's limit, so running out there is the caller's.
-            let mut trial = Budget::new(TRIAL.min(budget.remaining()));
+            // The trial solve (module docs, "Apart before the solve"); where the caller has less
+            // than the trial's units, running out is the caller's.
+            let mut trial = budget.part(TRIAL);
             let tried = self.critical_roots(&sys, start, &mut stalled, &mut trial, stop);
-            let past = matches!(tried, Err(SsiError::Budget(_))) && trial.limit() == TRIAL;
-            budget.charge(if past { TRIAL } else { trial.used() })?;
+            budget.charge(trial.charged().min(TRIAL))?;
+            let past = matches!(tried, Err(SsiError::Budget(_)));
             (tried, past)
         };
         let roots = match tried {
@@ -2022,18 +2012,16 @@ impl<'s> Survey<'s> {
             } else {
                 TRIAL
             };
-            // A caller's budget below the round's is the round's limit, so running out there
-            // is the caller's.
-            let mut trial = Budget::new((n - spent).min(budget.remaining()));
+            // Where the caller has less than the round's units, running out is the caller's.
+            let mut trial = budget.part(n - spent);
             let tried = self.critical_roots_going_on(&mut solving, sys, stalled, &mut trial, stop);
-            let out = matches!(tried, Err(SsiError::Budget(_))) && trial.limit() == n - spent;
+            budget.charge(trial.charged().min(n - spent))?;
+            let out = matches!(tried, Err(SsiError::Budget(_)));
             if out && n < TRIAL {
-                budget.charge(n - spent)?;
                 spent = n;
                 k *= 2;
                 continue;
             }
-            budget.charge(if out { TRIAL - spent } else { trial.used() })?;
             if let Some(h) = &mut halving
                 && tried.is_err()
                 && self.apart_by_halving(h, APART_NODES, budget, stop)? == Some(true)
@@ -2093,13 +2081,11 @@ impl<'s> Survey<'s> {
         stop: &Stop,
     ) -> Result<Vec<ProvedRoot<4>>, SsiError> {
         let mut solving = Solving::new(start);
-        // A caller's budget below the sweep's part is the limit, so running out there is the
-        // caller's.
-        let mut part = Budget::new(SWEEP.min(budget.remaining()));
+        // Where the caller has less than the sweep's part, running out is the caller's.
+        let mut part = budget.part(SWEEP);
         let tried = self.critical_roots_going_on(&mut solving, sys, stalled, &mut part, stop);
-        let past = matches!(tried, Err(SsiError::Budget(_))) && part.limit() == SWEEP;
-        budget.charge(if past { SWEEP } else { part.used() })?;
-        if !past {
+        budget.charge(part.charged().min(SWEEP))?;
+        if !matches!(tried, Err(SsiError::Budget(_))) {
             return tried;
         }
         // perf: at most RULINGS boxes on top of the SWEEP taken, a sixteenth, where it proves nothing.
@@ -2361,29 +2347,24 @@ impl<'s> Survey<'s> {
             Err(e) => return Err(e),
         }
         let floor = self.found.floor();
-        // One budget of CONFINE boxes for the whole shell; a caller's below it is the limit,
-        // so running out there is the caller's.
-        let mut shell_budget = Budget::new(CONFINE.min(budget.remaining()));
-        let capped = shell_budget.limit() == CONFINE;
+        // One budget of CONFINE boxes for the whole shell; where the caller has less, running out
+        // is the caller's, by the charge after it.
+        let mut shell_budget = budget.part(CONFINE);
         let mut decided = true;
         for slab in shell(&lens.start, &u) {
             match solve::roots(lens.sys, slab, floor, &mut shell_budget, stop) {
                 Ok(r) if r.is_empty() => {}
-                Ok(_) | Err(SsiError::Unresolved { .. }) => {
-                    decided = false;
-                    break;
-                }
-                Err(SsiError::Budget(_)) if capped => {
+                Ok(_) | Err(SsiError::Unresolved { .. } | SsiError::Budget(_)) => {
                     decided = false;
                     break;
                 }
                 Err(e) => {
-                    budget.charge(shell_budget.used())?;
+                    budget.charge(shell_budget.charged())?;
                     return Err(e);
                 }
             }
         }
-        budget.charge(shell_budget.used())?;
+        budget.charge(shell_budget.charged())?;
         if !decided {
             return Ok(None);
         }
@@ -5464,6 +5445,117 @@ mod tests {
                     r => assert!(r.is_err(), "{limit}"),
                 }
             }
+            // And so does what the caller's payer has ([`Budget::within`]), for the same work.
+            for payer in [0, 100, SWEEP - 1, SWEEP, SWEEP + 100] {
+                let budget = &mut Budget::within(1 << 20, payer);
+                match survey.swept(sys, start, &mut None, budget, &stop) {
+                    Err(SsiError::Budget(e)) => assert_eq!(e.limit, 1 << 20, "{payer}"),
+                    r => panic!("{payer}: {r:?}"),
+                }
+                assert_eq!(budget.charged(), payer + 1);
+            }
         });
+    }
+
+    /// The heights that make [`quartic`] `x^4 + y^4`.
+    const FOURTH: [f64; 5] = [1.0, -1.0, 1.0, -1.0, 1.0];
+
+    /// The sheet over `[0, 1]^2` whose height over `[-1, 1]^2` is `f(x) + f(y)`, `f` the
+    /// polynomial of degree 4 with the heights `side`.
+    fn quartic(side: [f64; 5]) -> Surface {
+        let kv = || {
+            let ends = [0.0, 1.0].into_iter();
+            KnotVector::new(4, ends.flat_map(|t| [t; 5]).collect()).unwrap()
+        };
+        let at = [-1.0, -0.5, 0.0, 0.5, 1.0];
+        let mut pts = Vec::new();
+        for (x, p) in at.iter().zip(side) {
+            for (y, q) in at.iter().zip(side) {
+                pts.push([*x, *y, p + q]);
+            }
+        }
+        let n = NurbsSurface::new(kv(), kv(), Net::new(5, 5, pts).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    /// That `ask` ends where its budget's payer has no more ([`Budget::within`]), one unit past it
+    /// and with the limit named, for the work it does on a budget of that limit; and that with
+    /// enough to pay from it is the same as without a limit.
+    fn ends_with_its_payer<T: PartialEq + core::fmt::Debug>(
+        name: &str,
+        ask: impl Fn(&mut Budget) -> Result<T, SsiError>,
+    ) {
+        let on = |mut budget: Budget| (ask(&mut budget), budget.charged());
+        let limit = 1 << 30;
+        let free = on(Budget::unlimited());
+        let work = free.1;
+        assert!(work > 0, "{name}");
+        let step = usize::try_from(work / 9 + 1).unwrap();
+        for payer in (0..work).step_by(step).chain([work - 1]) {
+            let (got, charged) = on(Budget::within(limit, payer));
+            let ended = Budget::new(limit).charge(limit + 1).unwrap_err();
+            assert_eq!(got, Err(ended.into()), "{name}: {payer} of {work}");
+            assert_eq!(charged, payer + 1, "{name}: {payer} of {work}");
+            assert_eq!(charged, on(Budget::new(payer)).1, "{name}: {payer}");
+        }
+        for payer in [work, work + 1] {
+            assert_eq!(on(Budget::within(limit, payer)), free, "{name}");
+        }
+    }
+
+    /// A survey ends where its caller's payer has no more in every part that has units of its own:
+    /// its plans, also under a low limit of its own, which is its ceiling and not the caller's end,
+    /// the race of a pair, and the starts about a common normal.
+    #[test]
+    fn a_survey_ends_where_its_payer_has_no_more() {
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let stop = Stop::new();
+        let pair = |s: &Survey<'_>| {
+            let found = s.candidates();
+            PiecePair::new(
+                found.piece_of_a(whole).unwrap(),
+                found.piece_of_b(whole).unwrap(),
+            )
+        };
+        for (name, a, b) in [
+            ("crossing", flat(-0.1), arched()),
+            ("tangent", flat(0.0), saddle()),
+            (
+                "flat touch",
+                quartic([0.0; 5]),
+                quartic(FOURTH.map(|h| h / 10.0)),
+            ),
+        ] {
+            for own in [SURVEY_WORK, 300] {
+                let s = survey_of(&a, &b, &whole).with_work(own);
+                ends_with_its_payer(&format!("{name}, {own}"), |budget| s.plans(budget, &stop));
+            }
+        }
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let (e1, e2) = across(up);
+        for (name, a, b) in [
+            ("race, crossing", flat(-0.1), arched()),
+            ("race, apart", flat(0.0), flat(0.01)),
+            ("race, tangent", flat(0.0), saddle()),
+        ] {
+            let s = survey_of(&a, &b, &whole);
+            let p = pair(&s);
+            let of = |s| Patch::new(s, &whole).unwrap();
+            let sys = Crit::new(of(&a), of(&b), e1, e2);
+            let start = [Ivl::new(0.0, 1.0); 4];
+            ends_with_its_payer(name, |budget| {
+                let raced = s.race(&p, up, &sys, start, &mut None, budget, &stop)?;
+                Ok(match raced {
+                    Raced::Apart => "apart".to_owned(),
+                    Raced::Trial(tried, past) => format!("{past} {tried:?}"),
+                })
+            });
+        }
+        // `(x^2 + y^2) / 2 - 0.2` over a plane: a loop about their common normal
+        let bowl = quartic([1.0, 0.0, -1.0 / 3.0, 0.0, 1.0].map(|h| h / 2.0 - 0.1));
+        let plane = quartic([0.0; 5]);
+        let s = survey_of(&plane, &bowl, &whole);
+        let p = pair(&s);
+        ends_with_its_payer("starts", |budget| s.loop_starts(&p, budget, &stop));
     }
 }
