@@ -182742,8 +182742,10 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   goes on round the arc and solidcore along its tangent, as before this row. The volumes differ by up to 0.05 (square of 16, circle of 6, 8 high, 2.7
   in: 914.284 against 914.239). Going on along the tangent was tried: it cures the first fold below, but of 20 steeper shells three that build are
   refused and one gets a finding, as the straight lines cross inside the margin.
-- **Left.** That shell of 2.7, and the 30 x 20 on radius 5 at 2.5, were refused and are built with a finding: their walls' nets fold or read a crease,
-  on the first past the face with its `MarginFolds` warning. Walls of 0.05 to 0.5 open at the circle keep their question open where two walls
+- **Nets that fold past the face.** That shell of 2.7, the 30 x 20 on radius 5 at 2.5 and 2.7 and a triangle at 2 came back with a fold or a
+  crease in their walls' nets while this row stood on 9a18bf7e7f. On 0.13.0 they are clean at the same volumes: PF12647 cuts such a net at the
+  box of its face. No refusal was added for them; a net no cut helps keeps PF9058's `MarginFolds` warning.
+- **Left.** Walls of 0.05 to 0.5 open at the circle keep their question open where two walls
   are nearly tangent, as on the base; at 0.1 and 0.5 one more each has it. The square of 20 on radius 5, 8 high, is still refused at 2.
   Lofts of 16 m are still refused (#3890).
 - pin-shape: none. sampled: none new (`PartedSampled` is the margins' own). retries: none. splits: none. slow-downs: none.

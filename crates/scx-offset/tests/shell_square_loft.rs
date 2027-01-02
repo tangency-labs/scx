@@ -312,30 +312,45 @@ fn a_hexagon_on_the_circle_of_its_corners() {
     solid_at(&b, 2.0, |z| z > 4.0, 1_196.328_831);
 }
 
+/// The rectangle of `w` by `d` lofted `h` up to the circle of radius `r`, by a new loft's rules.
+fn rectangle_to_circle((w, d): (f64, f64), r: f64, h: f64) -> Brep {
+    let (x, y) = (w / 2.0, d / 2.0);
+    let c = [(-x, -y), (x, -y), (x, y), (-x, y)].map(|(x, y)| Point2::new(x, y));
+    let mut next = c;
+    next.rotate_left(1);
+    let sides = c
+        .iter()
+        .zip(&next)
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let circle = Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward);
+    let sections = [
+        Section::new(level(0.0), sides).with_joins(vec![false; 4]),
+        Section::new(level(h), vec![circle]).with_joins(vec![false]),
+    ];
+    with_cx(|cx| loft(&sections, &Loft::new(LoftRules::for_new_loft()), cx))
+        .unwrap()
+        .body
+}
+
 /// 24 x 20 lofted 20 up to the circle of radius 6. Past the height where two walls touch, their
 /// offsets part for good: the crease runs on only as far as the circle's plane needs. The volumes
 /// are scx's own (the walls of a rectangle have no mirror plane at their corners to work one out
 /// by); within .21 of solidcore's, which pairs the outlines in its own way.
 #[test]
 fn a_rectangle_2_7_thick() {
-    let p = Point2::new;
-    let c = [
-        p(-12.0, -10.0),
-        p(12.0, -10.0),
-        p(12.0, 10.0),
-        p(-12.0, 10.0),
-    ];
-    let sides = (0..4)
-        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
-        .collect();
-    let circle = Segment::circle(p(0.0, 0.0), 6.0, Sense::Forward);
-    let sections = [
-        Section::new(level(0.0), sides).with_joins(vec![false; 4]),
-        Section::new(level(20.0), vec![circle]).with_joins(vec![false]),
-    ];
-    let b = with_cx(|cx| loft(&sections, &Loft::new(LoftRules::for_new_loft()), cx))
-        .unwrap()
-        .body;
+    let b = rectangle_to_circle((24.0, 20.0), 6.0, 20.0);
     solid(&b, 2.7, true, 2_924.216_290);
     solid_at(&b, 2.7, |z| z < 10.0, 3_033.995_824);
+}
+
+/// Inner walls whose nets turn over past the circle's end, the first in a fold, the second at a
+/// knot: each is cut back to what its face reads, and nothing of it is left in the body. The first
+/// volume is by hand with the arc gone on with, the second scx's own. solidcore refuses both.
+#[test]
+fn walls_that_turn_over_past_the_circle() {
+    let square = rectangle_to_circle((16.0, 16.0), 6.0, 8.0);
+    solid(&square, 2.7, true, 914.284_483);
+    let wide = rectangle_to_circle((30.0, 20.0), 5.0, 20.0);
+    solid(&wide, 2.5, true, 2_966.922_997);
 }
