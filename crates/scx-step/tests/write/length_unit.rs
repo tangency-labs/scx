@@ -293,11 +293,22 @@ fn drawings_meshes_and_scans_follow_the_unit() {
             assert_eq!(lines(&found), [""; 0]);
         }
         let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
-        let corners = &imp.meshes[0].mesh.as_ref().unwrap().positions;
-        let far = corners.iter().fold(0.0_f64, |m, p| m.max(p.x));
         close(measure(&imp.built[0].body).0, measure(&body).0, 1e-9);
-        let own = body.vertices().map(|v| v.point().x);
-        close(far, own.fold(0.0, f64::max), 1e-12);
+        let far = |points: &mut dyn Iterator<Item = Point3>| points.fold(0.0, |m, p| p.x.max(m));
+        let read = imp.meshes.iter().map(|m| m.mesh.as_ref().unwrap());
+        let mut read: Vec<f64> = read
+            .map(|m| far(&mut m.positions.iter().copied()))
+            .collect();
+        let mut own = vec![
+            far(&mut scans::points().into_iter()),
+            far(&mut body.vertices().map(|v| v.point())),
+        ];
+        read.sort_by(f64::total_cmp);
+        own.sort_by(f64::total_cmp);
+        assert_eq!(read.len(), own.len());
+        read.iter()
+            .zip(&own)
+            .for_each(|(a, b)| close(*a, *b, 1e-12));
         let (read, views) = drawn::back(&ex);
         let (_, want) = drawn::back(&first);
         assert_eq!(read.callouts.len(), drawn.callouts.len());

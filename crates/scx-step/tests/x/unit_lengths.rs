@@ -32,7 +32,7 @@ fn reals(p: &Param, at: &str, into: &mut Vec<(String, f64)>) {
     match p {
         Param::Real(x) => into.push((at.to_owned(), *x)),
         Param::List(of) => of.iter().for_each(|p| reals(p, at, into)),
-        Param::Typed { value, .. } => reals(value, at, into),
+        Param::Typed { name, value } => reals(value, &format!("{at} {name}"), into),
         _ => {}
     }
 }
