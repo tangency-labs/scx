@@ -437,8 +437,8 @@ struct Seated {
 struct Tilted {
     /// The uses tilted.
     uses: Vec<usize>,
-    /// Whether it took a neighbour that is a spline, or whose two sides of the seam a fit read a hair
-    /// apart: 0.8.0 left the seam edge as it was there.
+    /// Whether it took a neighbour that is a spline, or two neighbours at one vertex that a fit read
+    /// a hair apart, be it at the vertex that stays: 0.8.0 left the seam edge as it was there.
     late: bool,
 }
 
@@ -552,33 +552,34 @@ fn tilted(
         if !(da.abs() < half && db.abs() < half) {
             return Tilted::default();
         }
-        // The neighbour past the period, and whether it starts at the vertex: at `a`'s end,
-        // `na` (next) starts there and `nb` (before `b`) ends there; at `a`'s start, the other
-        // way round. One that only ends past the period is read as on the seam.
-        let (past, starts) = if wa < lo - round {
-            (na, a_end)
-        } else if wb > hi + round {
-            (nb, !a_end)
-        } else {
+        // One vertex: both sides are off the seam by the same amount, but for a neighbour fitted or
+        // read from a spline, which ends beside it. Two closed forms that differ are no vertex,
+        // and nothing is tilted, at the other vertex either. 0.8.0 took no two that differ, also
+        // where this vertex stays as it is.
+        let apart = (da - db).abs() > round;
+        if apart && !read(na) && !read(nb) {
             return Tilted::default();
-        };
+        }
+        late |= apart;
+        // Which neighbours are past the period, and which of them starts at the vertex: at `a`'s
+        // end, `na` (next) starts there and `nb` (before `b`) ends there; at `a`'s start, the other
+        // way round. Where only the one that ends there is past, the vertex is read as on the seam.
+        let (past_a, past_b) = (wa < lo - round, wb > hi + round);
+        let (past, starts) = if a_end { (na, past_a) } else { (nb, past_b) };
         if !starts {
-            continue;
+            if past_a || past_b {
+                continue;
+            }
+            return Tilted::default();
         }
         // A point (a collapsed edge) is nothing to tilt onto.
         if kind(past).is_none() || moved.contains(&(past % n)) {
             return Tilted::default();
         }
-        // One vertex: both sides are off the seam by the same amount, but for a neighbour fitted or
-        // read from a spline, which ends beside it. The check reads the vertex where the one that
-        // starts there does, so both seam uses take its amount, and stay a period apart. Two
-        // closed forms that differ are no vertex.
-        let apart = (da - db).abs() > round;
-        if apart && !read(na) && !read(nb) {
-            return Tilted::default();
-        }
-        late |= apart || spline(past);
-        let (da, db) = match (apart, past == na) {
+        late |= spline(past);
+        // The check reads the vertex where the one that starts there does, so both seam uses take
+        // its amount, and stay a period apart.
+        let (da, db) = match (apart, a_end) {
             (false, _) => (da, db),
             (true, true) => (da, da),
             (true, false) => (db, db),

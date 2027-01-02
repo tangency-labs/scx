@@ -329,6 +329,125 @@ fn a_tilt_comes_back_as_one_group() {
     );
 }
 
+/// A rod's loop, its top rim past the seam at its start, its bottom rim past it only at its end,
+/// where the two sides of the seam lie `d / 2` and `d` off it; `bottom` makes that rim. `back`
+/// walks it the other way round.
+fn uneven(
+    bottom: fn([f64; 2], [f64; 2]) -> (Sense, UseGeom),
+    d: f64,
+    back: bool,
+) -> (Vec<(Sense, UseGeom)>, Vec<Option<usize>>) {
+    let (low, high) = ([TAU - d, 0.0], [-0.5 * d, 0.0]);
+    if back {
+        let uses = vec![
+            bottom(high, low),
+            line([TAU, 0.0], [TAU, 1.0]),
+            line([TAU - d, 1.0], [-d, 1.0]),
+            line([0.0, 1.0], [0.0, 0.0]),
+        ];
+        return (uses, vec![None, Some(3), None, Some(1)]);
+    }
+    let uses = vec![
+        line([0.0, 0.0], [0.0, 1.0]),
+        line([-d, 1.0], [TAU - d, 1.0]),
+        line([TAU, 1.0], [TAU, 0.0]),
+        bottom(low, high),
+    ];
+    (uses, vec![Some(2), None, Some(0), None])
+}
+
+/// Two exact rims that end at different places beside one end of the seam are no vertex: the seam
+/// is tilted at neither end, whichever way the loop runs.
+#[test]
+fn two_exact_rims_that_differ_where_the_seam_stays_tilt_nothing() {
+    for back in [false, true] {
+        let (written, twin) = uneven(line, 1e-3, back);
+        let mut uses = written.clone();
+        assert_eq!(
+            seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 1e-5),
+            Seated::default(),
+            "back {back}"
+        );
+        assert_eq!(uses, written, "back {back}");
+    }
+}
+
+/// With a spline for the bottom rim they may differ. The seam follows the top rim alone, and the
+/// tilt is told as one 0.8.0 did not make, though it is the other end that differs. Walked the
+/// other way the spline starts at the vertex; its points are put on the seam, and nothing is tilted.
+#[test]
+fn a_tilt_is_late_where_the_end_that_stays_differs() {
+    let d = 1e-3;
+    let (mut uses, twin) = uneven(side, d, false);
+    assert_eq!(
+        seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 1e-5),
+        Seated {
+            moved: vec![3],
+            tilts: vec![vec![0, 2]],
+            late: vec![0],
+        }
+    );
+    let (a, b) = (ends(&uses[0]), ends(&uses[2]));
+    assert!((a.0.x).abs() < 1e-12 && (a.1.x + d).abs() < 1e-12, "{a:?}");
+    assert!(
+        (b.0.x - TAU + d).abs() < 1e-12 && (b.1.x - TAU).abs() < 1e-12,
+        "{b:?}"
+    );
+    let (mut uses, twin) = uneven(side, d, true);
+    assert_eq!(
+        seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 1e-5),
+        Seated {
+            moved: vec![0],
+            tilts: Vec::new(),
+            late: Vec::new(),
+        }
+    );
+}
+
+/// A fitted rim whose two ends lie past the seam on both sides of it: the seam follows the end the
+/// rim starts at, whichever side of the loop that is.
+#[test]
+fn a_rim_past_the_seam_at_both_ends_is_followed_where_it_starts() {
+    let d = 1e-3;
+    // Too far past the seam for its points to be put on it.
+    let bowed = |a: [f64; 2], b: [f64; 2]| {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = NurbsCurve::new(knots, vec![a, [TAU + 0.1, a[1]], b], None).unwrap();
+        (
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(Arc::new(c)),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            },
+        )
+    };
+    // From the low side up, and from the high side down.
+    for (from, to, shift) in [(-d, TAU + 0.5 * d, -d), (TAU + d, -0.5 * d, d)] {
+        let low_first = from < 0.0;
+        let (x, y) = if low_first { (0.0, TAU) } else { (TAU, 0.0) };
+        let mut uses = vec![
+            line([x, 0.0], [x, 1.0]),
+            bowed([from, 1.0], [to, 1.0]),
+            line([y, 1.0], [y, 0.0]),
+            line([y, 0.0], [x, 0.0]),
+        ];
+        let twin = vec![Some(2), None, Some(0), None];
+        assert_eq!(
+            seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 1e-5),
+            Seated {
+                moved: Vec::new(),
+                tilts: vec![vec![0, 2]],
+                late: vec![0],
+            },
+            "from {from}"
+        );
+        let (s, e) = (ends(&uses[0]), ends(&uses[2]));
+        assert!((s.1.x - x - shift).abs() < 1e-12, "{s:?}");
+        assert!((e.0.x - y - shift).abs() < 1e-12, "{e:?}");
+        assert!((s.0.x - x).abs() < 1e-12 && (e.1.x - y).abs() < 1e-12);
+    }
+}
+
 /// A rim written a turn past the seam besides its hair: the same place on the surface, but
 /// not a hair off in uv. The seam is not tilted a turn round (its chord at the ends would
 /// read only the hair).

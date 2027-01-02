@@ -5155,9 +5155,9 @@ const fn off_pole(e: PcurveWriteError, after_point: bool) -> PcurveWriteError {
 /// only; what is left across it the next joint holds, as after a periodic pole's turn.
 /// Decided from the net before it is written: the part of the iso line from `start` to
 /// `target` is proved within `reach` of one point ([`NurbsSurface::collapsed`], certified on
-/// the control points). A side that ends a rounding past the net's range is read at the range's end,
-/// as the joint that asks for the edge reads it ([`crate::check::along_collapsed`]), unless the net
-/// turns that way: there a place past the range is another one. An offset of a net is one point along
+/// the control points). On an axis with no period the proof uses the range's end for a place past it,
+/// as the joint that asks for the edge does ([`crate::check::along_collapsed`]): a side may end a
+/// rounding past the range. How far past is not limited here. An offset of a net is one point along
 /// that line where the net is and its normal has one limit there ([`Surface::is_smooth_pole`], row
 /// `PF9136`: the net of the next offset takes these uses as they are).
 fn open_pole(

@@ -2869,7 +2869,8 @@ impl<'a> Assembler<'a> {
 
     /// The loop and the place after it of a collapsed edge written along a side of the net `surface`
     /// from a place past the net's range. 0.8.0's writer had no step along the side from there, and
-    /// left the face out at the next joint.
+    /// left the face out at the next joint. Where the step is so short that the next joint held
+    /// without it, 0.8.0 kept the face, and under its rules it is left out now.
     fn past_its_net(
         surface: &Surface,
         written: &Written,
