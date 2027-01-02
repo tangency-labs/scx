@@ -983,7 +983,7 @@ fn crease_given(
                 )?
                 .ok_or(e);
             }
-            return crate::cone_wall::cone_wall(body, plan, asks, fold, false, budget, cx)?
+            return crate::cone_wall::cone_wall(body, plan, asks, (fold, None), false, budget, cx)?
                 .ok_or(e);
         }
         // a wall no closed form takes (PF1302): the same region from the traced sheet, with no
@@ -999,7 +999,16 @@ fn crease_given(
             // came this way before it, and keeps the pin's fixed offsets
             let held = !matches!(&e, InsertError::Unrolled { why: RollWhy::TracedWall { face }, .. }
                 if body.face(*face).is_some_and(|f| matches!(f.surface(), Surface::Cone(_))));
-            return crate::cone_wall::cone_wall(body, plan, asks, None, held, budget, cx)?.ok_or(e);
+            // the end asked for on a curved face is run on through (row PF14120)
+            let through = match overflow {
+                Overflow::End { vertex, face, .. } => body
+                    .face(face)
+                    .is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Cone(_)))
+                    .then_some(vertex),
+                _ => None,
+            };
+            let ends = (None, through);
+            return crate::cone_wall::cone_wall(body, plan, asks, ends, held, budget, cx)?.ok_or(e);
         }
         Err(e) => return Err(e),
     };
@@ -5114,6 +5123,8 @@ fn taken(
     let mut table = Vec::with_capacity(tools.len());
     // what the Booleans left out under the resolution, by a picked edge of each tool ([`pick_of`])
     let mut left_out = BTreeSet::new();
+    // the faces a region run on past an end goes through where a rail stopped there ([`stopped_at`])
+    let mut crossed: BTreeSet<FaceId> = BTreeSet::new();
     for (step, tool) in tools.iter().enumerate() {
         budget.charge(1)?;
         cx.stop.check()?;
@@ -5278,7 +5289,17 @@ fn taken(
                         None => None,
                     }
                 } else {
-                    ran_past(body, step, plan, r, &ran, &cut, &others)
+                    // perf: PF14120: on an end cut for its section alone: the edges there, and those of
+                    // the blend's own faces against the points its rails stopped at past that end
+                    let stops = if matches!(overflow, Overflow::End { .. }) {
+                        stopped_at(body, plan, r.edge, &pasts, tol, budget, cx.stop)?
+                    } else {
+                        Vec::new()
+                    };
+                    let allowed = (others.as_slice(), stops.as_slice(), &mut crossed);
+                    ran_past(body, step, plan, (r, &ran), &cut, allowed, |n| {
+                        pay(budget, cx.stop, n)
+                    })?
                 };
                 if off.is_some() {
                     return Err(refuse(RollWhy::Cap { vertex: v }));
@@ -5500,7 +5521,14 @@ fn taken(
                 walls.extend(rest);
             }
         }
-        let met = opened(body, &at, (&rounds, &ledges_of), walls, &changes, &made);
+        let met = opened(
+            body,
+            &at,
+            (&rounds, &ledges_of),
+            (walls, &crossed),
+            &changes,
+            &made,
+        );
         if let Some(&face) = met.first()
             && !crate::mouth_strip::alone(body, plan, &met, budget, cx.stop)?
         {
@@ -5859,6 +5887,9 @@ pub(crate) fn tangent_ring(
 /// `PF819`), which the room check ([`crate::room`]) refuses of a round trimmed on its own
 /// faces, or it runs over the chamfer or round at a hole's mouth ([`crate::mouth_strip`]).
 ///
+/// The faces `crossed` are no pocket: a region run on past its end goes through them, its rail having
+/// stopped there ([`stopped_at`]).
+///
 /// Where a round is cut on a ledge ([`Ledged`]), what stands in that corner, a slot's or a
 /// pocket's walls, is cut with it: the contacts of that round there are its end's own
 /// ([`at_ledges`]). What air the cut opens is [`crate::room::opened`]'s, read at each step.
@@ -5866,7 +5897,7 @@ fn opened(
     body: &Brep,
     out: &Brep,
     (rounds, ledges_of): (&[Round], &[[Option<Ledged>; 2]]),
-    walls: BTreeSet<FaceId>,
+    (walls, crossed): (BTreeSet<FaceId>, &BTreeSet<FaceId>),
     changes: &Changes,
     made: &[MadeFace],
 ) -> Vec<FaceId> {
@@ -5881,6 +5912,7 @@ fn opened(
         .flat_map(|r| r.faces)
         .chain(ends)
         .chain(walls)
+        .chain(crossed.iter().copied())
         .collect();
     let mut contacts: Vec<(FaceId, EdgeId, scx_brep::Edge<'_>)> = Vec::new();
     for (of, e) in made
@@ -11880,18 +11912,91 @@ fn turned_start(old: (&EdgeShape, Sense), new: (&EdgeShape, Sense)) -> bool {
 /// not take. A region run off a face across its cliff may also change the faces that follow on the
 /// part's outline ([`narrow_run`], row `PF13048`): its caller reads this check's parts itself. Read
 /// on the step's input `step` as [`stray_ok`]; the face named is `body`'s.
-fn ran_past(
+///
+/// The faces `also` and `stops` may change too. Where there are `stops`, the faces a rail stopped at past
+/// the end ([`stopped_at`]), the region's own there and those are put to `crossed` ([`opened`]).
+///
+/// # Errors
+///
+/// `pay`'s, as [`past_ok_of`] asks it.
+fn ran_past<E>(
     body: &Brep,
     step: (&Brep, Option<&Changes>),
     plan: &Plan,
-    r: &Round,
-    pasts: &[Option<FaceId>; 2],
+    (r, pasts): (&Round, &[Option<FaceId>; 2]),
     changes: &Changes,
-    also: &[FaceId],
-) -> Option<FaceId> {
-    let mut ok = past_ok(body, plan, r, pasts)?;
+    (also, stops, crossed): (&[FaceId], &[FaceId], &mut BTreeSet<FaceId>),
+    pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<FaceId>, E> {
+    let ends = (r.chain, r.faces, r.ends);
+    let Some(mut ok) = past_ok_of(body, plan, ends, pasts, pay)? else {
+        return Ok(None);
+    };
+    if !stops.is_empty() {
+        crossed.extend(ok.iter().chain(stops));
+    }
     ok.extend(also);
-    changed_off(body, step, &ok, changes)
+    ok.extend(stops);
+    Ok(changed_off(body, step, &ok, changes))
+}
+
+/// The faces across the edges a rail of the blend of `edge` stopped at past one of the ends `pasts` (each the end's face
+/// and vertex), past the far end of its side edge there ([`crate::runout::overflows_real_edge`], row
+/// `PF14120`): a groove's back wall, where the strip between the blended edge and the groove is narrower
+/// than the blend and the edge ends before the groove does. The region run on past that end cuts them
+/// as it does a face a rail leaves onto before the end ([`past_ok`]). The plan names no leave there, the
+/// rail having left past the vertex.
+///
+/// # Errors
+///
+/// A spent budget or a stop: what [`crate::end_fits::pay_sides`] asks at each end, a unit for each span of
+/// the run and for each edge of a face a rail stopped on, before it is read, and
+/// [`crate::foot::near_edge`]'s.
+fn stopped_at(
+    body: &Brep,
+    plan: &Plan,
+    edge: EdgeId,
+    pasts: &[Option<(FaceId, VertexId)>; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<FaceId>, InsertError> {
+    let mut across = Vec::new();
+    for &(g, v) in pasts.iter().flatten() {
+        crate::end_fits::pay_sides(body, plan, (v, edge, g), budget, stop)?;
+        for k in 0..2 {
+            if !crate::runout::overflows_real_edge(body, plan, v, edge, k, g) {
+                continue;
+            }
+            // (the run that was judged: looked up by its edge, no chain searched)
+            let (Some((run, _)), Some(end)) = (
+                crate::runout::run_of(plan, edge),
+                crate::runout::end_at(body, edge, v),
+            ) else {
+                continue;
+            };
+            let stopped = run.ends().get(k).and_then(|ends| ends.get(end)).copied();
+            let Some(crate::TraceEnd::Boundary { bracket: [_, t] }) = stopped else {
+                continue;
+            };
+            let (Some(support), Some(&on)) = (run.blend().supports().get(k), run.faces().get(k))
+            else {
+                continue;
+            };
+            let at = support.surface().point(support.rail().point(t));
+            let reach = run.one_point_paid(tol, budget, stop)?;
+            for u in body.face(on).into_iter().flat_map(scx_brep::Face::uses) {
+                pay(budget, stop, 1)?;
+                let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                    continue;
+                };
+                if near_edge(curve, *interval, at, reach, budget, stop)? == Some(true) {
+                    across.extend(u.edge().fins().map(|x| x.face).filter(|f| *f != on));
+                }
+            }
+        }
+    }
+    Ok(across)
 }
 
 /// The piece past an end of the straight round `r` that nobody picked and its region took too, and
@@ -12082,7 +12187,7 @@ fn past_ok_of<E>(
 
 /// Whether the region of `chain`'s blend of `edge`, run on past the ends `over` (each with the first
 /// of its faces and where the region may stand there), changed a face farther off ([`ran_past`]'s
-/// reading) in the step `done` from `at`, or one not proved clear of its section
+/// reading; at the end `through` the faces its rails stopped at are none, [`stopped_at`]) in the step `done` from `at`, or one not proved clear of its section
 /// ([`over_ends::Reach::strayed`]).
 ///
 /// # Errors
@@ -12094,7 +12199,7 @@ pub(crate) fn strays_past(
     body: &Brep,
     (at, so_far): (&Brep, Option<&Changes>),
     (plan, chain, asks): (&Plan, usize, &[BlendAsk]),
-    (edge, over): (EdgeId, &[(FaceId, over_ends::Reach)]),
+    (edge, over, through): (EdgeId, &[(FaceId, over_ends::Reach)], Option<VertexId>),
     done: &Done<NoItems>,
     tol: f64,
     budget: &mut Budget,
@@ -12110,10 +12215,14 @@ pub(crate) fn strays_past(
     let own = [a.face, b.face];
     let ends = e.ends();
     let pasts = ends.map(|v| over.iter().find(|(_, r)| r.vertex == v).map(|(f, _)| *f));
-    let ok = past_ok_of(body, plan, (chain, own, ends), &pasts, |n| {
+    let mut ok = past_ok_of(body, plan, (chain, own, ends), &pasts, |n| {
         pay(budget, stop, n)
     })?
     .unwrap_or_default();
+    if let Some((face, _)) = over.iter().find(|(_, reach)| Some(reach.vertex) == through) {
+        let pasts = [through.map(|v| (*face, v)), None];
+        ok.extend(stopped_at(body, plan, edge, &pasts, tol, budget, stop)?);
+    }
     let cut = without_rewritten(at, &done.body, &done.changes, &mut || pay(budget, stop, 1))?;
     let came = over_ends::CameFrom::read(body, so_far, budget, stop)?;
     if (came.changed_off(body, &ok, &cut, budget, stop)?).is_some()
@@ -20285,6 +20394,64 @@ mod tests {
         assert!(changed.contains(&piece), "{changed:?}");
         assert!(!changed.contains(&ceiling), "{changed:?}");
         (body, r, plan, ceiling, (at, so_far), step)
+    }
+
+    /// [`super::ran_past`] with no rail stopped past the end and nothing to pay.
+    fn ran_past(
+        body: &Brep,
+        step: (&Brep, Option<&Changes>),
+        plan: &Plan,
+        r: &Round,
+        pasts: &[Option<FaceId>; 2],
+        changes: &Changes,
+        also: &[FaceId],
+    ) -> Option<FaceId> {
+        let allowed = (also, &[][..], &mut BTreeSet::new());
+        let Ok(off) = super::ran_past(body, step, plan, (r, pasts), changes, allowed, |_| {
+            Ok::<_, core::convert::Infallible>(())
+        });
+        off
+    }
+
+    /// Row PF14120: what a region run on past its end may change is read once and paid for: every grant
+    /// short of it and a stop at any payment of it are told as themselves and put nothing to the faces
+    /// run through. A rail's stop there puts the region's own faces and the one it stopped at to them.
+    #[test]
+    fn the_faces_a_run_on_may_change_are_paid_for_once() {
+        let (body, r, plan, ceiling, (at, so_far), step) = split_then_notched();
+        let pasts = [Some(flat_at(&body, 0, 40.0)), None];
+        let run = |grant: u64, stop_at: Option<usize>, stops: &[FaceId]| {
+            let (mut budget, stop, mut payments) = (Budget::new(grant), Stop::new(), 0);
+            let mut crossed = BTreeSet::new();
+            let allowed = (&[][..], stops, &mut crossed);
+            let input = (&at, Some(&so_far));
+            let off = super::ran_past(&body, input, &plan, (&r, &pasts), &step, allowed, |n| {
+                if stop_at == Some(payments) {
+                    stop.set();
+                }
+                payments += 1;
+                pay(&mut budget, &stop, n)
+            });
+            (off, crossed, budget.used(), payments)
+        };
+        let (off, crossed, whole, payments) = run(u64::MAX, None, &[]);
+        assert_eq!(off.unwrap(), Some(ceiling));
+        assert!(crossed.is_empty() && whole > 4, "{crossed:?}, {whole}");
+        for grant in 0..whole {
+            let (off, crossed, ..) = run(grant, None, &[ceiling]);
+            assert!(matches!(off, Err(InsertError::Exhausted(_))), "{grant}");
+            assert!(crossed.is_empty(), "{grant}");
+        }
+        for k in 0..payments {
+            let (off, crossed, ..) = run(u64::MAX, Some(k), &[ceiling]);
+            assert!(matches!(off, Err(InsertError::Stopped)), "{k}");
+            assert!(crossed.is_empty(), "{k}");
+        }
+        let (off, crossed, used, _) = run(whole, None, &[ceiling]);
+        assert_eq!((off.unwrap(), used), (None, whole));
+        let own = past_ok(&body, &plan, &r, &pasts).unwrap();
+        let want: BTreeSet<FaceId> = own.into_iter().chain([ceiling]).collect();
+        assert_eq!(crossed, want);
     }
 
     /// Row PF5598: a turned round's region that changed a piece an earlier step split off a

@@ -138,6 +138,10 @@ struct Tool {
 /// Boolean stage that does not read one yet. Nothing is tried again: each `None` is the one
 /// answer.
 ///
+/// `through`: the end the crease trim was asked to run on through (row `PF14120`), on a convex curved
+/// end face that is smooth with a face of the edge: `W` runs on past the part there, where a round
+/// that ends by itself at such a vertex is capped flat ([`smooth_end`]).
+///
 /// `held`: a chord must be one the trace holds along both faces ([`crate::Size::held_law`], rows `PF1992`
 /// and `PF9050`), whatever its walls. Asked where a net wall brought the request here, and wherever
 /// it has more than one edge (row `PF6003`).
@@ -156,7 +160,7 @@ pub(crate) fn cone_wall(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    fold: Option<(f64, Point3)>,
+    (fold, through): (Option<(f64, Point3)>, Option<VertexId>),
     held: bool,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -174,7 +178,16 @@ pub(crate) fn cone_wall(
         cx.doc.resolution().approx().mm(),
     );
     for planned in chains {
-        let Some(made) = tool(body, (plan, planned), asks, fold, held, budget, cx)? else {
+        let Some(made) = tool(
+            body,
+            (plan, planned),
+            asks,
+            (fold, through),
+            held,
+            budget,
+            cx,
+        )?
+        else {
             return Ok(None);
         };
         for t in &tools {
@@ -187,7 +200,7 @@ pub(crate) fn cone_wall(
         }
         tools.push(made);
     }
-    take(body, plan, asks, &tools, budget, cx)
+    take(body, plan, asks, (&tools, through), budget, cx)
 }
 
 /// Whether the regions of two edges are proved more than `zone` apart: by their boxes, or by the
@@ -368,7 +381,7 @@ fn take(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    tools: &[Tool],
+    (tools, through): (&[Tool], Option<VertexId>),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
@@ -410,7 +423,7 @@ fn take(
                 body,
                 (&at, changes.as_ref()),
                 (plan, chain, asks),
-                (t.edge, &t.over),
+                (t.edge, &t.over, through),
                 &done,
                 cx.doc.resolution().approx().mm(),
                 budget,
@@ -514,7 +527,7 @@ fn tool(
     body: &Brep,
     (plan, planned): (&Plan, &Planned),
     asks: &[BlendAsk],
-    fold: Option<(f64, Point3)>,
+    (fold, through): (Option<(f64, Point3)>, Option<VertexId>),
     held: bool,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -665,6 +678,28 @@ fn tool(
                 budget,
                 cx.stop,
             )?;
+            // but at the end the trim was asked to run on through, a flat cap would leave a step there
+            if smooth.is_some() && through == Some(v) {
+                let Some(star) = over_ends::star(body, edge, v, budget, cx.stop)? else {
+                    return Ok(None);
+                };
+                if !over_ends::convex_end(body, v, &star.edges, size, budget, cx)? {
+                    return Ok(None);
+                }
+                let within = if way < 0.0 { lo } else { hi };
+                let Some(cap) = past_body(body, &spine, (t, way, within), size) else {
+                    return Ok(None);
+                };
+                over.push(Over {
+                    vertex: v,
+                    star,
+                    way,
+                    from: t,
+                    to: cap.0,
+                });
+                caps.push(cap);
+                continue;
+            }
             if let Some(c) = smooth {
                 caps.push((t, c));
                 smooth_at.push(v);

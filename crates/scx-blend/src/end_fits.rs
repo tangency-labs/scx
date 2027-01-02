@@ -270,11 +270,19 @@ pub(crate) fn open_ledge(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<
 /// that runs out ([`GeomError::RunOut`]). That says only that the rail's end was not found on the face,
 /// nothing of a depth: the trim still has to build the end.
 ///
+/// The same end is refused as a rib of no closed form ([`GeomError::RibNeedsGeneral`]) where the rail
+/// stopped at the edge of its own face before it came to the end face's surface (row `PF14120`: a round
+/// that ends on an upright round held on a groove's rim, its rail on the top stopped at the groove's
+/// back wall). It is this end only where the trace says the rail stopped so, past the far end of its side
+/// edge ([`crate::runout::overflows_real_edge`]).
+///
 /// The end is the one the rail's judgement names; the plan is not searched for it. `None` for any
 /// other refusal, any other end face, and an edge whose other end touches the same face: a wall it
 /// both leaves and meets is not carried on.
 ///
-/// **Cost.** A unit an edge at the edge's other end, on such a wall only.
+/// **Cost.** A unit an edge at the edge's other end, on such a wall only; where the rib had no closed
+/// form, one more for each leave of its run, and for each edge at either end and at the far ends of those
+/// on the end face.
 ///
 /// # Errors
 ///
@@ -289,19 +297,17 @@ pub(crate) fn past_side_edge(
     let InsertError::Geom { chain, cause } = refused else {
         return Ok(None);
     };
-    let (GeomError::PastSideEdge {
-        edge,
-        face,
-        end: vertex,
-        ..
-    }
-    | GeomError::RunOut {
-        edge,
-        face,
-        end: Some(vertex),
-    }) = *cause
-    else {
-        return Ok(None);
+    let (edge, face, end) = match *cause {
+        GeomError::PastSideEdge {
+            edge, face, end, ..
+        }
+        | GeomError::RunOut {
+            edge,
+            face,
+            end: Some(end),
+        } => (edge, face, Some(end)),
+        GeomError::RibNeedsGeneral { edge, face } => (edge, face, None),
+        _ => return Ok(None),
     };
     let curved = body
         .face(face)
@@ -313,6 +319,13 @@ pub(crate) fn past_side_edge(
     if !curved || !convex {
         return Ok(None);
     }
+    let end = match end {
+        None => stopped_past_side(body, plan, (edge, face), budget, stop)?,
+        end => end,
+    };
+    let Some(vertex) = end else {
+        return Ok(None);
+    };
     let other = match body.edge(edge).map(Edge::ends) {
         Some([a, b]) if a == vertex && b != vertex => b,
         Some([a, b]) if b == vertex && a != vertex => a,
@@ -331,6 +344,59 @@ pub(crate) fn past_side_edge(
         face,
         met: None,
     }))
+}
+
+/// The end of `edge` on the end face `face` where a rail stopped on a real edge of its own face, past
+/// the far end of its side edge ([`crate::runout::overflows_real_edge`]).
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`]: a unit for each edge at either end, and at
+/// the far ends of those on `face`, before they are looked over.
+fn stopped_past_side(
+    body: &Brep,
+    plan: &Plan,
+    (edge, face): (EdgeId, FaceId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<VertexId>, InsertError> {
+    for v in body.edge(edge).into_iter().flat_map(Edge::ends) {
+        pay_sides(body, plan, (v, edge, face), budget, stop)?;
+        let off = |k| crate::runout::overflows_real_edge(body, plan, v, edge, k, face);
+        if off(0) || off(1) {
+            return Ok(Some(v));
+        }
+    }
+    Ok(None)
+}
+
+/// Pays for what [`crate::runout::overflows_real_edge`] looks over at the end `v` of `edge` on the end face `face`:
+/// a unit for each leave of its run, for each edge there, and for each at the far ends of those on `face`.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub(crate) fn pay_sides(
+    body: &Brep,
+    plan: &Plan,
+    (v, edge, face): (VertexId, EdgeId, FaceId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let leaves = crate::runout::run_of(plan, edge).map_or(0, |(_, leaves)| leaves.len());
+    crate::opposite::pay(budget, stop, leaves)?;
+    for e in body.vertex(v).into_iter().flat_map(Vertex::edges) {
+        crate::opposite::pay(budget, stop, 1)?;
+        if !e.fins().any(|n| n.face == face) {
+            continue;
+        }
+        for w in e.ends().into_iter().filter(|w| *w != v) {
+            for _ in body.vertex(w).into_iter().flat_map(Vertex::edges) {
+                crate::opposite::pay(budget, stop, 1)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether the ledge's plane at the end `v` of `edge` passes the plane face the edge ends on at
