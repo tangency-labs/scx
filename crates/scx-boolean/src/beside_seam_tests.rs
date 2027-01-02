@@ -107,13 +107,12 @@ impl Corner {
             a: &self.block,
             b: &self.block,
         };
-        let on = Cuts::new(&curve, &span);
         let cut = (0.0, 0);
         ends_short_of(
             ops,
             [points, &[]],
             &curve,
-            &on,
+            &span,
             cut,
             cuts,
             REACH,
@@ -155,7 +154,7 @@ fn a_corner_ends_no_curve_its_edge_crosses_beside_it() {
     }
 }
 
-/// A unit for each cut beside it and each member of the point, before any is read.
+/// A unit for each cut beside it and each member of the point, before any is read, and the distance of each member.
 #[test]
 fn a_corner_beside_a_curve_is_paid_for_first() {
     let c = corner();
@@ -168,7 +167,9 @@ fn a_corner_beside_a_curve_is_paid_for_first() {
             (got, budget.used())
         };
         let go = Stop::new();
-        let work = n as u64 + 1;
+        let (got, work) = ask(u64::MAX, &go);
+        assert_eq!(got, Ok(true));
+        assert!((n as u64 + 2..n as u64 + 8).contains(&work), "{work}");
         assert_eq!(ask(work, &go), (Ok(true), work));
         let short = ask(work - 1, &go).0;
         assert!(
@@ -241,7 +242,9 @@ fn a_seam_that_crosses_the_section_cuts_nothing() {
             let (l, points) = piece(side, ends);
             let ask = |points: &[Point], sections: &[Section]| {
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                beside_its_section(sections, &l, WALL, [points, &[]], &mut budget, &stop)
+                let mut visits = Visits::default();
+                let points = [points, &[]];
+                beside_its_section(sections, &l, WALL, points, &mut visits, &mut budget, &stop)
                     .unwrap()
                     .is_some()
             };
@@ -272,7 +275,10 @@ fn the_sections_about_a_seam_are_paid_for_first() {
         sections.extend([section([WALL, FACE], [2, 0]), section([WALL, FACE], [0, 3])]);
         let ask = |limit: u64, stop: &Stop| {
             let mut budget = Budget::new(limit);
-            let got = beside_its_section(&sections, &l, WALL, [&points, &[]], &mut budget, stop);
+            let mut visits = Visits::default();
+            let points: [&[Point]; 2] = [&points, &[]];
+            let got =
+                beside_its_section(&sections, &l, WALL, points, &mut visits, &mut budget, stop);
             (got.map(|s| s.is_some()), budget.used())
         };
         let go = Stop::new();

@@ -82,7 +82,7 @@ use scx_surface::corner_touch::touches_at;
 use scx_surface::one_to_one::Halted;
 use scx_surface::{
     Aim, Closed, GapError, Short, Surface, SurfaceError, SurfaceKind, curve_point_past,
-    curve_surface_end_gaps, curve_surface_gap, one_period, read_as,
+    curve_surface_end_gaps, curve_surface_gap, one_period, point_curve_gap, read_as,
 };
 
 use crate::ball_ring::{Ring, SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_surface};
@@ -108,6 +108,7 @@ use crate::reading::{Answer, Readings, Touching};
 use crate::rim_section::follows_rim;
 use crate::rim_touch;
 use crate::sampled;
+use crate::visits::Visits;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
 pub(crate) const REFINE: u32 = 3;
@@ -5288,7 +5289,7 @@ fn ends_short_of(
     ops: Operands<'_>,
     points: [&[Point]; 2],
     curve: &Curve,
-    on_curve: &Cuts<'_>,
+    span: &Extent1d,
     (t, i): (f64, usize),
     cuts: &[(f64, usize)],
     reach: f64,
@@ -5321,22 +5322,36 @@ fn ends_short_of(
                 })
         })
     });
-    Ok(crossed
-        && sides().all(|(side, on)| {
-            on.iter().all(|o| {
-                let member = match *o {
-                    On::Vertex(v) => ops.of(side).vertex(v).map(scx_brep::Vertex::point),
-                    On::Edge { edge, t } => {
-                        ops.of(side).edge(edge).and_then(|ed| match ed.shape() {
-                            EdgeShape::Curve { curve, .. } => Some(curve.point(t)),
-                            EdgeShape::Collapsed => None,
-                        })
-                    }
-                    On::Face { .. } => return true,
-                };
-                member.is_some_and(|m| on_curve.at(m, reach).is_none())
-            })
-        }))
+    if !crossed {
+        return Ok(false);
+    }
+    for (side, on) in sides() {
+        for o in on {
+            let member = match *o {
+                On::Vertex(v) => ops.of(side).vertex(v).map(scx_brep::Vertex::point),
+                On::Edge { edge, t } => (ops.of(side).edge(edge)).and_then(|ed| match ed.shape() {
+                    EdgeShape::Curve { curve, .. } => Some(curve.point(t)),
+                    EdgeShape::Collapsed => None,
+                }),
+                On::Face { .. } => continue,
+            };
+            let Some(m) = member else {
+                return Ok(false);
+            };
+            let gap = match point_curve_gap(m, curve, span, Aim::near(reach), budget, stop) {
+                Ok(gap) => gap,
+                Err(e) => {
+                    crate::returning::unproved(&e)?;
+                    return Ok(false);
+                }
+            };
+            // one within the reach, or not told from it, ends the curve
+            if gap.exceeds(reach) != Some(true) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether `p` stands beside `q`'s cut: [`end_on_one_edge`], or `p` lies on an edge `q` lies
@@ -12540,12 +12555,12 @@ fn sections(
     // perf: one curve point per near merged point, and the beside test per widened cut.
     // Nor does a point cut it at all whose every member is farther than the reach from it, beside where an
     // edge that ends at the point crosses it ([`ends_short_of`]).
-    // perf: for a widened cut with such a crossing beside it only, one foot on the curve per member.
+    // perf: for a widened cut with such a crossing beside it only, one gap search to the curve per member.
     widened.retain(|&cut| !stands_beside(cut, &cuts));
     let mut held = Vec::with_capacity(widened.len());
     for cut in widened {
         if !ends_short_of(
-            ops, points, &c.curve, &on_curve, cut, &cuts, reach, budget, stop,
+            ops, points, &c.curve, &c.span, cut, &cuts, reach, budget, stop,
         )? {
             held.push(cut);
         }
@@ -17807,11 +17822,14 @@ fn drop_loose(
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     // A wall's own seam that stands for no section ([`beside_its_section`]): out before the corners are read.
+    let mut visits = Visits::default();
+    visits.pay(stretches.len(), budget, stop)?;
     let mut kept = Vec::with_capacity(stretches.len());
     for l in stretches.drain(..) {
         let wall = (ops.of(l.side).edge(l.edge)).and_then(rim_touch::seam_of);
         if let Some(wall) = wall
-            && let Some([at, to]) = beside_its_section(sections, &l, wall, points, budget, stop)?
+            && let Some([at, to]) =
+                beside_its_section(sections, &l, wall, points, &mut visits, budget, stop)?
             && no_film(ops, touched, readings, &l, [at, to], budget, stop)?
         {
             continue;
@@ -17881,12 +17899,13 @@ fn drop_loose(
 ///
 /// The budget's exhaustion and a stop.
 // perf: four looks at every section's numbers at most, for a seam's piece that crosses the face at an end; a unit for
-// each full 16 of them.
+// 16 of them ([`Visits`]).
 fn beside_its_section(
     sections: &[Section],
     l: &Lying,
     wall: FaceId,
     points: [&[Point]; 2],
+    visits: &mut Visits,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[Point3; 2]>, BooleanError> {
@@ -17900,7 +17919,7 @@ fn beside_its_section(
     if crossings.iter().all(Option::is_none) {
         return Ok(None);
     }
-    budget.charge(u64::try_from(sections.len() / 16).unwrap_or(u64::MAX))?;
+    visits.pay(sections.len(), budget, stop)?;
     let faces = match l.side {
         Side::A => [wall, l.face],
         Side::B => [l.face, wall],

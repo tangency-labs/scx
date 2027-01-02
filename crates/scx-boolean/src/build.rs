@@ -80,6 +80,7 @@ use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::own_crossing::OwnCrossings;
 use crate::pinch;
 use crate::standing;
+use crate::visits::Visits;
 
 mod bystander;
 mod caps;
@@ -6254,11 +6255,12 @@ fn join_edges(
     }
     let zone = ops.a.resolution().zone().mm();
     let mut passed = BTreeSet::new();
+    let mut visits = Visits::default();
     for (v, _) in come.into_iter().filter(|(_, n)| n.iter().all(|&n| n > 1)) {
         let Some(es) = ends.get_mut(&v) else {
             continue;
         };
-        if let Some(seam) = passing_seam(&m.draft, zone, es, budget, stop)? {
+        if let Some(seam) = passing_seam(&m.draft, zone, es, &mut visits, budget, stop)? {
             *es = seam.to_vec();
             passed.insert(v);
         }
@@ -6299,8 +6301,9 @@ fn join_edges(
 }
 
 /// Of the edges `es` at a vertex, the two pieces of a face's own seam that only passes there (#4242): no other
-/// edge at the vertex bounds that face, one of them runs from it to a corner of the face within the
-/// resolution of the face's surface all the way, and another leaves it. That edge and the face open a flat wedge from
+/// edge at the vertex bounds that face, one of them runs from it to a corner of the face, proved within the
+/// resolution of the face's surface all the way, and another is proved farther from it somewhere. An edge told neither
+/// way is no evidence, and the seam stays held. That edge and the face open a flat wedge from
 /// the corner. The vertex stands in the wedge, over the face, and no nearer to it than the edge is before and
 /// after; where the seam passes says nothing about the solid. Held to the vertex, the seam joined the faces
 /// on both sides of the wedge at that one point.
@@ -6313,26 +6316,32 @@ fn join_edges(
 /// # Errors
 ///
 /// The budget's exhaustion and a stop.
-// perf: only at a vertex two pieces of a seam and two other edges come to, a unit for each full 16 of its edges and
-// of the face's loops and uses, so none for the few of an ordinary one; one curve-surface gap search per edge from
-// there to a corner of the face, until one runs along it and one leaves.
+// perf: only at a vertex two pieces of a seam and two other edges come to, a unit for 16 of its edges, their
+// fins and the face's loops and uses together ([`Visits`]); one curve-surface gap search per edge from there, until one
+// runs along the face and one leaves.
 fn passing_seam(
     draft: &Draft,
     zone: f64,
     es: &[EdgeId],
+    visits: &mut Visits,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[EdgeId; 2]>, BooleanError> {
-    stop.check()?;
-    let units = |n: usize| u64::try_from(n / 16).unwrap_or(u64::MAX);
-    budget.charge(units(es.len()))?;
-    let bounds =
-        |e: EdgeId, f: FaceId| draft.edge(e).is_some_and(|v| v.fins().any(|x| x.face == f));
+    visits.pay(es.len(), budget, stop)?;
     let seam_of = |e: EdgeId| crate::rim_touch::seam_of(draft.edge(e)?);
     let Some((e0, f)) = es.iter().find_map(|&e| Some((e, seam_of(e)?))) else {
         return Ok(None);
     };
-    let own: Vec<EdgeId> = es.iter().copied().filter(|&e| bounds(e, f)).collect();
+    let mut own = Vec::new();
+    for &e in es {
+        let Some(edge) = draft.edge(e) else {
+            continue;
+        };
+        visits.pay(edge.fins().len(), budget, stop)?;
+        if edge.fins().any(|x| x.face == f) {
+            own.push(e);
+        }
+    }
     let &[a, b] = own.as_slice() else {
         return Ok(None);
     };
@@ -6344,16 +6353,18 @@ fn passing_seam(
         return Ok(None);
     };
     let loops = &face.record().loops;
-    budget.charge(units(loops.len()))?;
-    budget.charge(units(loops.iter().map(|l| l.uses.len()).sum()))?;
-    stop.check()?;
-    let uses = || loops.iter().flat_map(|l| &l.uses);
+    visits.pay(loops.len(), budget, stop)?;
     // where a seam alone ends the face goes on
-    let corners: BTreeSet<VertexId> = uses()
-        .filter_map(|u| draft.edge(u.edge))
-        .filter(|e| crate::rim_touch::seam_of(*e).is_none())
-        .flat_map(scx_brep::Edge::ends)
-        .collect();
+    let mut corners = BTreeSet::new();
+    for l in loops {
+        visits.pay(l.uses.len(), budget, stop)?;
+        let edges = l.uses.iter().filter_map(|u| draft.edge(u.edge));
+        corners.extend(
+            edges
+                .filter(|e| crate::rim_touch::seam_of(*e).is_none())
+                .flat_map(scx_brep::Edge::ends),
+        );
+    }
     let (mut runs, mut leaves) = (false, false);
     for e in es.iter().filter(|e| !own.contains(e)) {
         let Some(edge) = draft.edge(*e) else {
@@ -6362,22 +6373,24 @@ fn passing_seam(
         let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
             continue;
         };
-        if edge.ends().iter().any(|v| corners.contains(v)) {
-            match crate::faceface::window_within(
-                curve,
-                *interval,
-                [0.0; 2],
-                face.surface(),
-                zone,
-                budget,
-                stop,
-            ) {
-                Ok(true) => runs = true,
-                Ok(false) => leaves = true,
-                Err(e) => crate::returning::unproved(&e)?,
-            }
-        } else {
-            leaves = true;
+        let to_corner = edge.ends().iter().any(|v| corners.contains(v));
+        if leaves && !to_corner {
+            continue;
+        }
+        match crate::faceface::window_stands(
+            curve,
+            *interval,
+            [0.0; 2],
+            face.surface(),
+            zone,
+            budget,
+            stop,
+        ) {
+            Ok(Some(true)) => runs |= to_corner,
+            Ok(Some(false)) => leaves = true,
+            // on doubt the seam stays held
+            Ok(None) => {}
+            Err(e) => crate::returning::unproved(&e)?,
         }
         if runs && leaves {
             return Ok(Some([a, b]));

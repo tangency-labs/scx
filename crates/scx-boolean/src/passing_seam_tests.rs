@@ -3,9 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use scx_brep::{EdgeGeom, UseGeom, VertexRecord};
-use scx_curve::{Curve, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_testkit::bodies::made::cylinder;
@@ -92,7 +92,22 @@ impl Cut {
     fn edge(&mut self, to: VertexId) -> EdgeId {
         let [p, q] = [self.at, to].map(|v| self.draft.vertex(v).unwrap().point());
         let curve = Curve::Line(Line::new(p, q - p).unwrap());
-        let interval = Extent1d::new(0.0, p.distance(q)).unwrap();
+        self.add(curve, p.distance(q), to)
+    }
+
+    /// A half circle from the vertex to `to`, over it or under it, out from the wall.
+    fn bow(&mut self, to: VertexId) -> EdgeId {
+        let [p, q] = [self.at, to].map(|v| self.draft.vertex(v).unwrap().point());
+        let (mid, out) = (p + (q - p) * 0.5, Vec3::new(p.x, p.y, 0.0));
+        let normal = (p - mid).cross(out);
+        let frame = Frame::new(mid, normal, p - mid).unwrap();
+        let radius = Length::from_mm(p.distance(mid));
+        let circle = Circle::new(frame, radius, Sense::Forward).unwrap();
+        self.add(Curve::Circle(circle), core::f64::consts::PI, to)
+    }
+
+    fn add(&mut self, curve: Curve, end: f64, to: VertexId) -> EdgeId {
+        let interval = Extent1d::new(0.0, end).unwrap();
         let shape = EdgeShape::Curve { curve, interval };
         let geom = EdgeGeom::new(shape, [self.at, to]);
         self.draft.add_edge(geom).unwrap()
@@ -103,6 +118,7 @@ impl Cut {
             &self.draft,
             ZONE,
             es,
+            &mut Visits::default(),
             &mut Budget::unlimited(),
             &Stop::new(),
         )
@@ -146,7 +162,32 @@ fn a_seam_passes_a_vertex_an_edge_runs_from_to_a_corner_of_its_wall() {
     assert_eq!(c.ask(&[a, along, leaves]), None, "one piece of the seam");
 }
 
-/// The edges at the vertex and the wall's loops and uses are paid for before they are read: any grant under the whole
+/// An edge that ends away from the wall's corners leaves the wall only where it is farther from it than the resolution: a chord
+/// over a thousandth of a radian, 2.5e-7 mm off at most, doesn't, one over two hundredths, 1e-4 off, does.
+/// And an edge to a corner can leave the wall on its way.
+#[test]
+fn an_edge_leaves_the_wall_only_where_it_is_proved_off_it() {
+    let mut c = cut();
+    let along = c.edge(c.top);
+    let [a, b] = c.pieces;
+    for (angle, off) in [(0.001_f64, false), (0.02, true)] {
+        for turn in [angle, -angle] {
+            let to = Point3::new(2.0 * turn.cos(), 2.0 * turn.sin(), 0.5);
+            let to = c.draft.add_vertex(VertexRecord::new(to)).unwrap();
+            let chord = c.edge(to);
+            for es in [[a, b, along, chord], [chord, along, b, a]] {
+                assert_eq!(c.ask(&es).is_some(), off, "{turn}");
+            }
+        }
+    }
+    let bow = c.bow(c.top);
+    for es in [[a, b, along, bow], [bow, along, b, a]] {
+        assert!(c.ask(&es).is_some(), "it leaves the wall on its way");
+    }
+    assert_eq!(c.ask(&[a, b, bow]), None, "nothing runs along the wall");
+}
+
+/// The edges at the vertex, their fins and the wall's loops and uses are paid for before they are read: any grant under the whole
 /// work is said to be spent, and a stop is heard first.
 #[test]
 fn a_passing_seam_is_paid_for_first() {
@@ -160,19 +201,36 @@ fn a_passing_seam_is_paid_for_first() {
         let loops = &wall.record().loops;
         loops.len() + loops.iter().map(|l| l.uses.len()).sum::<usize>()
     };
-    let works = [1_usize, 4].map(|n| {
+    let works = [1_usize, 3].map(|n| {
+        // another face that uses the edge that leaves over and over
+        let mut fan = c.draft.face(c.wall).unwrap().record().clone();
+        let mut one = fan.loops[0].uses[0].clone();
+        one.edge = leaves;
+        fan.loops.truncate(1);
+        fan.loops[0].uses = vec![one; 1600 * n];
+        c.draft.add_face(fan).unwrap();
         let mut es = c.pieces.to_vec();
         es.push(leaves);
         es.extend(vec![along; 1600 * n]);
         let ask = |limit: u64, stop: &Stop| {
             let mut budget = Budget::new(limit);
-            let got = passing_seam(&c.draft, ZONE, &es, &mut budget, stop);
+            let got = passing_seam(
+                &c.draft,
+                ZONE,
+                &es,
+                &mut Visits::default(),
+                &mut budget,
+                stop,
+            );
             (got.map(|s| s.is_some()), budget.used())
         };
         let go = Stop::new();
         let (got, work) = ask(u64::MAX, &go);
         assert_eq!(got, Ok(true));
-        assert!(work >= ((es.len() + uses) / 16) as u64, "{work}");
+        let fins: usize = (es.iter())
+            .map(|&e| c.draft.edge(e).unwrap().fins().len())
+            .sum();
+        assert!(work >= ((es.len() + fins + uses) / 16) as u64, "{work}");
         assert_eq!(ask(work, &go), (Ok(true), work));
         for limit in 0..work {
             let short = ask(limit, &go).0;
@@ -186,5 +244,6 @@ fn a_passing_seam_is_paid_for_first() {
         assert_eq!(ask(work, &halt), (Err(BooleanError::Cancelled), 0));
         work
     });
-    assert_eq!(works[1] - works[0], 300, "a unit for 16 edges");
+    // 3,200 edges more, and 4,800 fins
+    assert_eq!(works[1] - works[0], 500, "a unit for 16 of each");
 }
