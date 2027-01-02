@@ -183239,3 +183239,11 @@ read a radius of 0.0003 where the rulings' ends bend with 0.25.
   `a_line_across_a_short_knot_span_is_inside_between_its_two_crossings`),
   `a_touch_is_read_in_a_few_hundred_pieces_wherever_it_lies`, `two_crossings_in_a_short_knot_span_are_both_cut`,
   `a_span_with_no_float_inside_is_not_answered`.
+
+## PF14218 as built (01-02): the distance from a rational curve (#4939)
+
+- `curve_contact` boxed the probe and each listed edge by interval arithmetic only. Over a long range the interval of a rational curve's weight sum reaches 0, and the
+  contact was refused (`NotFinite`). Both now fall back to the box of the control points, as the halves of a piece did already.
+- The spans read for that box are charged, and the stop asked, before they are read.
+- sampled: none. retries: none. slow-downs: none known.
+- Tests: `scx-bodyq` `curve_contact.rs`.
