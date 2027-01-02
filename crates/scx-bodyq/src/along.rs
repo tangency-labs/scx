@@ -37,6 +37,7 @@ use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, round_up};
+use scx_num::jet::CurveJet;
 use scx_num::taylor_model::TmN;
 use scx_num::trig::Trig;
 use scx_num::vector3d::Vec3;
@@ -571,10 +572,10 @@ pub(crate) enum Side<'a> {
 /// interior knots), and its two faces.
 pub(crate) struct Edge<'a> {
     pub(crate) curve: &'a Curve,
-    /// The curve as a polynomial curve where it is a rational NURBS curve whose weights are
-    /// all one number ([`polynomial_twin`]): the same curve, whose models over a piece have no
-    /// remainder past its degree.
-    poly: Option<Curve>,
+    /// The curve as a polynomial curve over a number where it is a rational NURBS curve whose
+    /// weights are all one number ([`polynomial_twin`]): the same curve, whose models over a
+    /// piece have no remainder past its degree.
+    poly: Option<(Curve, f64)>,
     pub(crate) lo: f64,
     pub(crate) hi: f64,
     pub(crate) faces: Faces<'a>,
@@ -583,18 +584,31 @@ pub(crate) struct Edge<'a> {
     walks: bool,
 }
 
-/// `curve` as a polynomial curve, where it is a rational NURBS curve whose weights are all one
-/// number: the same curve exactly ([`NurbsCurve::as_polynomial`](scx_nurbs::NurbsCurve::as_polynomial)).
+/// `curve` as a polynomial curve over a number, where it is a rational NURBS curve whose weights
+/// are all one number: the same curve exactly. It is that of the control points over 1 where they
+/// are no distance from it ([`NurbsCurve::as_polynomial`](scx_nurbs::NurbsCurve::as_polynomial)).
+/// Else the products it is made of are rounded, and it is that of the products over the weight,
+/// both scaled by one power of two: the distance stated bounds no derivative.
 /// Read over a piece as a rational curve, its jets are quotients of interval sums whose
 /// widths grow with the piece far faster than the curve bends: a blend rim's degree-3 curve
 /// stored with unit weights halved its pieces to 1/256 of its span for its gap (PF2897).
-fn polynomial_twin(curve: &Curve) -> Option<Curve> {
+fn polynomial_twin(curve: &Curve) -> Option<(Curve, f64)> {
     let Curve::Nurbs(n) = curve else { return None };
     if !n.is_rational() {
         return None;
     }
-    let poly = n.as_polynomial()?.into_owned();
-    Some(Curve::Nurbs(std::sync::Arc::new(poly)))
+    let (poly, apart) = n.as_polynomial()?;
+    let (poly, by) = if apart == 0.0 {
+        (poly.into_owned(), 1.0)
+    } else {
+        let (h, w) = scx_nurbs::homogeneous_near_one(n.weighted_points()?, n.weights()?)?;
+        let knots = n.knot_vector().clone();
+        (
+            scx_nurbs::NurbsCurve::new(knots, h, None).ok()?,
+            *w.first()?,
+        )
+    };
+    Some((Curve::Nurbs(std::sync::Arc::new(poly)), by))
 }
 
 impl Faces<'_> {
@@ -872,10 +886,20 @@ impl<'a> Edge<'a> {
         Some((dc, ddc))
     }
 
-    /// The curve its models over a piece are read on: its polynomial twin where it has one
-    /// ([`polynomial_twin`]), else itself. The two are one curve.
-    fn jets(&self) -> &Curve {
-        self.poly.as_ref().unwrap_or(self.curve)
+    /// The jet its models over a piece are read from, over `t`: its polynomial twin's where it
+    /// has one ([`polynomial_twin`]), else its own. The two are one curve.
+    fn jet<const K: usize>(&self, t: Ivl) -> CurveJet<K, Ivl> {
+        let Some((poly, by)) = &self.poly else {
+            return self.curve.jet_over::<Ivl, K>(t, Approach::Above);
+        };
+        let mut jet = poly.jet_over::<Ivl, K>(t, Approach::Above);
+        if *by != 1.0 {
+            let by = Ivl::from(*by);
+            let p = jet.point;
+            jet.point = scx_num::vector3d::Point3::new(p.x / by, p.y / by, p.z / by);
+            jet.d = jet.d.map(|d| Vec3::new(d.x / by, d.y / by, d.z / by));
+        }
+        jet
     }
 
     /// Whether the curve is a polynomial of degree below `N + first` on each knot span (a
@@ -884,7 +908,8 @@ impl<'a> Edge<'a> {
     /// of its derivatives from `first` on need no jet over the piece (their remainders are
     /// zero).
     fn low_polynomial(&self, first: usize) -> bool {
-        matches!(self.jets(), Curve::Nurbs(n) if n.weights().is_none() && n.degree() < N + first)
+        let curve = self.poly.as_ref().map_or(self.curve, |(poly, _)| poly);
+        matches!(curve, Curve::Nurbs(n) if n.weights().is_none() && n.degree() < N + first)
     }
 
     /// The models of the curve's derivatives `first..first + M` over `[lo, hi]` (the 0th its
@@ -897,13 +922,12 @@ impl<'a> Edge<'a> {
         first: usize,
     ) -> Option<[Vec3<Tm>; M]> {
         let span = Span::of(lo, hi);
-        let curve = self.jets();
-        let at = curve.jet_over::<Ivl, K>(Ivl::from(span.m), Approach::Above);
+        let at = self.jet::<K>(Ivl::from(span.m));
         // A low polynomial's remainders are exactly zero (no jet over the piece).
         let over = if self.low_polynomial(first) {
             None
         } else {
-            Some(curve.jet_over::<Ivl, K>(Ivl::new(lo, hi), Approach::Above))
+            Some(self.jet::<K>(Ivl::new(lo, hi)))
         };
         let p0 = Vec3::new(at.point.x, at.point.y, at.point.z);
         // derivative k of C at m (k = 0 the point), and over the piece
@@ -953,10 +977,7 @@ impl<'a> Edge<'a> {
         let (p, _) = self.point(m);
         let width = |x: Ivl| x.hi - x.lo;
         let rounding = width(p.x).max(width(p.y)).max(width(p.z));
-        let over = self
-            .jets()
-            .jet_over::<Ivl, 1>(Ivl::new(lo, hi), Approach::Above);
-        let [d] = over.d;
+        let [d] = self.jet::<1>(Ivl::new(lo, hi)).d;
         let speed = (d.x * d.x + d.y * d.y + d.z * d.z).sqrt().hi;
         // not finite (a jet past its domain) reads as moving: split on
         speed.is_finite() && rounding.is_finite() && (hi - lo) * speed <= rounding
@@ -2168,6 +2189,34 @@ mod tests {
         };
         assert!(matches!(weighted, Proof::Holds(h) if h.lo == hull.lo && h.hi == hull.hi));
         assert_eq!(plain_cost, weighted_cost);
+    }
+
+    /// The polynomial an edge under one weight is read as is the stored curve, which is made of
+    /// the rounded products of weight and point. At a weight of `2^-1060` they stand up to 3e-5
+    /// off the control points, at 0.7 by the last bits. At its ends the curve is the product by
+    /// the weight, so its models have to hold that there.
+    #[test]
+    fn a_model_of_an_edge_under_one_weight_holds_the_stored_curve() {
+        let knots =
+            || scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = [0.1, 3.3, 6.1, 9.7].map(|x| [x, 0.0, 0.0]).to_vec();
+        let tiny = [1040, 1060].map(|k| scx_num::rational::scale_by_pow2(1.0, -k));
+        for w in [1.0, 2.0, 0.7].into_iter().chain(tiny) {
+            let curve =
+                scx_nurbs::NurbsCurve::new(knots(), points.clone(), Some(vec![w; 4])).unwrap();
+            let (h, by) =
+                scx_nurbs::homogeneous_near_one(curve.weighted_points().unwrap(), &[w; 4]).unwrap();
+            let [first, last] = [h[0][0], h[3][0]].map(|h| Ivl::from(h) / Ivl::from(by[0]));
+            let curve = Curve::Nurbs(std::sync::Arc::new(curve));
+            let edge = Edge::across(&curve, 0.0, 1.0, Faces::Same);
+            assert!(edge.low_polynomial(0), "{w:e}");
+            let (c, _) = edge.piece(0.0, 1.0).unwrap();
+            for (s, end) in [(-1.0, first), (1.0, last)] {
+                let model = c.x.at(s);
+                let meet = model.lo <= end.hi && end.lo <= model.hi;
+                assert!(meet, "{w:e} at {s}: {model:?}, the curve {end:?}");
+            }
+        }
     }
 
     #[test]
