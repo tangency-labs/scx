@@ -10,7 +10,9 @@
 //! [`BuildError::Geometry`] (numbers that do not make the kind), naming the caller's `entity`.
 
 use scx_curve::Curve;
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
+use scx_num::vector3d::Point3;
 use scx_p21::part42::geom;
 use scx_surface::Surface;
 
@@ -54,6 +56,30 @@ pub fn surface(
     rec: &mut Recognize<'_>,
 ) -> Result<(Surface, Option<Length>), BuildError> {
     crate::geom::surface(s, rec).map_err(|n| n.at(entity))
+}
+
+/// Whether making `s` needs to know how far its face reaches ([`surface_over`]): a surface of
+/// revolution or extrusion, or a replica, an offset or a trim of one.
+#[must_use]
+pub fn reaches(s: &geom::Surface) -> bool {
+    crate::geom::reaches(s)
+}
+
+/// [`surface`] for a face with the vertices `corners`, whose edges lie in `reach`: a swept surface
+/// that is no quadric is made over the piece that box needs, as the STEP build makes it. With
+/// `None` such a surface is refused as [`surface`] refuses it.
+///
+/// # Errors
+///
+/// As [`curve`].
+pub fn surface_over(
+    entity: u64,
+    s: &geom::Surface,
+    rec: &mut Recognize<'_>,
+    corners: &[Point3],
+    reach: Option<&Extent3d>,
+) -> Result<(Surface, Option<Length>), BuildError> {
+    crate::geom::cornered(s, rec, corners, reach).map_err(|n| n.at(entity))
 }
 
 /// The Part 42 curve of a kernel curve over the same parameter, the conversion the STEP writer
