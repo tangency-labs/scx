@@ -23,7 +23,8 @@
 use core::fmt;
 use std::collections::BTreeMap;
 
-use crate::dense::{CholeskyError, cholesky_factor};
+use crate::budget::Halted;
+use crate::dense::{CholeskyError, cholesky_row};
 use crate::error::ErrorKind;
 
 /// The most scalar unknowns: three coordinates of 6000 free control points (the pin's).
@@ -122,6 +123,28 @@ impl Band {
         self.factor_rows()?.substitute(b)
     }
 
+    /// [`Band::solve`], its work paid for: `pay` takes the count of products about to be made, by
+    /// the sizes alone: before each row of the factor, and before the substitutions. Its error ends
+    /// the solve; with none the answer is [`Band::solve`]'s to the bit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Band::solve`], and [`SolveError::Halted`] with the error of `pay`.
+    pub fn solve_paid(
+        self,
+        b: Vec<f64>,
+        pay: &mut dyn FnMut(u64) -> core::result::Result<(), Halted>,
+    ) -> Result<Vec<f64>> {
+        let factor = self.factor_rows_paid(pay)?;
+        pay(factor.substitution())?;
+        factor.substitute(b)
+    }
+
+    /// The products of [`Band::substitute`]: twice the entries of the band.
+    const fn substitution(&self) -> u64 {
+        2 * self.a.len() as u64
+    }
+
     /// The factor `U` of `A = Uᵀ U`, in place, by rows: each update runs over contiguous
     /// entries and subtracts the rows before it in their order.
     ///
@@ -129,7 +152,15 @@ impl Band {
     ///
     /// [`SolveError::InvalidShape`] where [`Band::add`] got a value outside the band,
     /// [`SolveError::FitSingular`] for a pivot not positive and finite.
-    pub fn factor_rows(mut self) -> Result<Band> {
+    pub fn factor_rows(self) -> Result<Band> {
+        self.factor_rows_paid(&mut |_| Ok(()))
+    }
+
+    /// [`Band::factor_rows`], asking `pay` for the products of each row before it.
+    fn factor_rows_paid(
+        mut self,
+        pay: &mut dyn FnMut(u64) -> core::result::Result<(), Halted>,
+    ) -> Result<Band> {
         if self.outside {
             return Err(SolveError::InvalidShape);
         }
@@ -137,6 +168,8 @@ impl Band {
         let w = bw + 1;
         let mut row = filled(w, 0.0)?;
         for r in 0..n {
+            let beside = bw.min(n - 1 - r);
+            pay(triangle(beside))?;
             let Some(here) = self.a.get_mut(r * w..r * w + w) else {
                 return Err(SolveError::InvalidShape);
             };
@@ -303,11 +336,26 @@ impl Normal {
     /// [`SolveError`]: a shape that does not agree, a value added outside the band, a matrix
     /// not positive definite, a pivot or a solution not finite, or too many shared unknowns.
     pub fn solve(self, b: Vec<f64>) -> Result<Vec<f64>> {
+        self.solve_paid(b, &mut |_| Ok(()))
+    }
+
+    /// [`Normal::solve`], its work paid for as by [`Band::solve_paid`]: a dense matrix by its rows
+    /// too, and patches by each one's band, each right-hand side of theirs, each row of what they
+    /// take off the shared unknowns, and each row of the shared matrix.
+    ///
+    /// # Errors
+    ///
+    /// As [`Normal::solve`], and [`SolveError::Halted`] with the error of `pay`.
+    pub fn solve_paid(
+        self,
+        b: Vec<f64>,
+        pay: &mut dyn FnMut(u64) -> core::result::Result<(), Halted>,
+    ) -> Result<Vec<f64>> {
         match self.0 {
-            Storage::Band(m) => m.factor_rows()?.substitute(b),
+            Storage::Band(m) => m.solve_paid(b, pay),
             Storage::Dense(m) if m.outside => Err(SolveError::InvalidShape),
-            Storage::Dense(m) => cholesky(m.a, b, m.n),
-            Storage::Blocks(m) => m.solve(&b),
+            Storage::Dense(m) => cholesky(m.a, b, m.n, pay),
+            Storage::Blocks(m) => m.solve(&b, pay),
         }
     }
 }
@@ -353,7 +401,11 @@ impl BlockNormal {
     }
 
     #[allow(clippy::too_many_lines)] // the pin's one elimination, kept whole
-    fn solve(mut self, b: &[f64]) -> Result<Vec<f64>> {
+    fn solve(
+        mut self,
+        b: &[f64],
+        pay: &mut dyn FnMut(u64) -> core::result::Result<(), Halted>,
+    ) -> Result<Vec<f64>> {
         let n = self.owner.len();
         if self.invalid_shape
             || b.len() != n
@@ -464,12 +516,13 @@ impl BlockNormal {
                 solved_parts.push((band, Vec::new(), Vec::new()));
                 continue;
             }
-            let band = band.factor_rows()?;
+            let band = band.factor_rows_paid(pay)?;
             // g = A_kk⁻¹ b_k; per shared column j coupled to this patch, z_j = A_kk⁻¹ A_k,j.
             let bk: Vec<f64> = ids
                 .iter()
                 .map(|x| b.get(*x).copied().unwrap_or(0.0))
                 .collect();
+            pay(band.substitution())?;
             let g = band.substitute(bk)?;
             let mut columns: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
             for (&(r, j), &v) in couple.get(p).into_iter().flatten() {
@@ -482,6 +535,7 @@ impl BlockNormal {
             }
             let mut z: Vec<(usize, Vec<f64>)> = Vec::new();
             for (j, col) in columns {
+                pay(band.substitution())?;
                 z.push((j, band.substitute(col)?));
             }
             // S -= A_Bk Z, rhs -= A_Bk g, A_Bk the transpose of the coupling.
@@ -491,6 +545,7 @@ impl BlockNormal {
                 by_column.entry(j).or_default().push((r, v));
             }
             for (i, entries) in &by_column {
+                pay((entries.len() * (z.len() + 1)) as u64)?;
                 let dot = |w: &[f64]| {
                     entries
                         .iter()
@@ -509,7 +564,7 @@ impl BlockNormal {
             solved_parts.push((band, g, z));
         }
         let xs = if m > 0 {
-            cholesky(s_mat, rhs, m)?
+            cholesky(s_mat, rhs, m, pay)?
         } else {
             Vec::new()
         };
@@ -522,6 +577,7 @@ impl BlockNormal {
         for (p, (_, g, z)) in solved_parts.iter().enumerate() {
             let ids = interior.get(p).map_or(&[][..], Vec::as_slice);
             for (r, id) in ids.iter().enumerate() {
+                pay(z.len() as u64)?;
                 let mut v = g.get(r).copied().unwrap_or(0.0);
                 for (j, zj) in z {
                     v -= zj.get(r).copied().unwrap_or(0.0) * xs.get(*j).copied().unwrap_or(0.0);
@@ -538,16 +594,33 @@ impl BlockNormal {
     }
 }
 
-/// The `x` of the symmetric positive definite `a x = b`, dense, `n` by `n`.
-fn cholesky(mut a: Vec<f64>, mut b: Vec<f64>, n: usize) -> Result<Vec<f64>> {
+/// The products of a row of a Cholesky factor with `k` entries beside its diagonal: the sum of 2 to
+/// `k + 1`. No `k` is past [`MAX_COORDINATES`], so this is no count past a `usize`, nor is any other
+/// here.
+const fn triangle(k: usize) -> u64 {
+    (k * (k + 3) / 2) as u64
+}
+
+/// The `x` of the symmetric positive definite `a x = b`, dense, `n` by `n`, each row of its factor
+/// and the substitutions paid for before they are made.
+fn cholesky(
+    mut a: Vec<f64>,
+    mut b: Vec<f64>,
+    n: usize,
+    pay: &mut dyn FnMut(u64) -> core::result::Result<(), Halted>,
+) -> Result<Vec<f64>> {
     dimension(n)?;
     if a.len() != n * n || b.len() != n {
         return Err(SolveError::InvalidShape);
     }
-    cholesky_factor(&mut a, n).map_err(|e| match e {
-        CholeskyError::Shape { .. } => SolveError::InvalidShape,
-        CholeskyError::NotDefinite { .. } => SolveError::PatchSingular,
-    })?;
+    for i in 0..n {
+        pay(triangle(i))?;
+        cholesky_row(&mut a, n, i).map_err(|e| match e {
+            CholeskyError::Shape { .. } => SolveError::InvalidShape,
+            CholeskyError::NotDefinite { .. } => SolveError::PatchSingular,
+        })?;
+    }
+    pay((n * (n + 1)) as u64)?;
     let at = |a: &[f64], r: usize, c: usize| a.get(r * n + c).copied().unwrap_or(0.0);
     for r in 0..n {
         let mut v = b.get(r).copied().unwrap_or(0.0);
@@ -585,6 +658,8 @@ pub enum SolveError {
     FitNonFinite,
     /// The banded matrix has a pivot that is not positive and finite.
     FitSingular,
+    /// What pays for the solve ended it ([`Band::solve_paid`]): it says nothing of the system.
+    Halted(Halted),
     /// The sizes or owners given do not agree, or an entry lies outside the matrix or its band.
     InvalidShape,
     /// The dense solve is not finite.
@@ -601,12 +676,13 @@ pub enum SolveError {
 }
 
 impl SolveError {
-    /// The cause's kind (research 62 §10): an allocation not had is `Exhausted`, the rest a
-    /// refused request.
+    /// The cause's kind (research 62 §10): an allocation not had is `Exhausted`, a solve that was
+    /// ended has its payer's, the rest a refused request.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Allocation => ErrorKind::Exhausted,
+            Self::Halted(x) => x.kind(),
             _ => ErrorKind::Refused,
         }
     }
@@ -619,6 +695,7 @@ impl SolveError {
             Self::BlocksNonFinite => "ordered_solve_blocks_not_finite",
             Self::FitNonFinite => "ordered_solve_fit_not_finite",
             Self::FitSingular => "ordered_solve_fit_singular",
+            Self::Halted(x) => x.name(),
             Self::InvalidShape => "ordered_solve_shape",
             Self::PatchNonFinite => "ordered_solve_patch_not_finite",
             Self::PatchSingular => "ordered_solve_patch_singular",
@@ -635,6 +712,7 @@ impl fmt::Display for SolveError {
             Self::BlocksNonFinite => f.write_str("the patches' equations have no finite solution"),
             Self::FitNonFinite => f.write_str("the fit is not finite"),
             Self::FitSingular => f.write_str("the fit's equations are singular"),
+            Self::Halted(x) => write!(f, "{x} in an ordered solve"),
             Self::InvalidShape => f.write_str("the solve's sizes do not agree"),
             Self::PatchNonFinite => f.write_str("the dense patch is not finite"),
             Self::PatchSingular => f.write_str("the dense patch's equations are singular"),
@@ -649,9 +727,108 @@ impl fmt::Display for SolveError {
 
 impl std::error::Error for SolveError {}
 
+impl From<Halted> for SolveError {
+    fn from(e: Halted) -> Self {
+        Self::Halted(e)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A positive definite `n` by `n` system in each form, and the products of its solve, counted
+    /// here loop by loop: a band of half-width 5, the whole matrix, and two patches that share the
+    /// last coordinates.
+    fn systems(n: usize) -> Vec<(Normal, u64)> {
+        let bw = 5;
+        // a row of a factor with `k` entries beside its diagonal
+        let row = |k: usize| k + (1..=k).sum::<usize>();
+        let band = |n: usize, bw: usize| (0..n).map(|r| row(bw.min(n - 1 - r))).sum::<usize>();
+        let shared = 4;
+        let inside = (n - shared) / 2;
+        let owner = (0..n).map(|x| (x < 2 * inside).then_some(x / inside));
+        // a patch: its factor, the two substitutions of 1 + 4 right-hand sides, its four rows
+        // (2 entries each) against them, and the back substitution
+        let patch =
+            band(inside, 1) + 5 * 2 * 2 * inside + shared * 2 * (1 + shared) + inside * shared;
+        let whole = |m: usize| (0..m).map(row).sum::<usize>() + m * (m + 1);
+        let forms = [
+            (Normal::new(n, bw), band(n, bw) + 2 * n * (bw + 1)),
+            (Normal::new(n, n - 1), whole(n)),
+            (Normal::blocks(owner.collect()), 2 * patch + whole(shared)),
+        ];
+        forms
+            .into_iter()
+            .enumerate()
+            .map(|(form, (normal, count))| {
+                let mut normal = normal.expect("a matrix");
+                for r in 0..n {
+                    normal.add(r, r, 20.0 + r as f64);
+                    for s in 0..r {
+                        let holds = if form == 2 && r >= 2 * inside {
+                            // a shared one holds two of each patch, and the other shared ones
+                            s >= 2 * inside || s % inside < 2
+                        } else if form == 2 {
+                            r - s == 1 && r % inside != 0
+                        } else {
+                            r - s <= bw
+                        };
+                        if holds {
+                            let v = 1.0 / (1 + r + s) as f64;
+                            normal.add(r, s, v);
+                            normal.add(s, r, v);
+                        }
+                    }
+                }
+                (normal, count as u64)
+            })
+            .collect()
+    }
+
+    /// Each form asks for the products of its solve, no more and no fewer, and comes to the same
+    /// bits. An error of the payer ends the solve at that charge, whichever it is.
+    #[test]
+    fn a_solve_asks_for_its_products_before_it_makes_them() {
+        use crate::budget::{Exhausted, Halted};
+        let n = 24;
+        let rhs: Vec<f64> = (0..n).map(|i| 1.0 - i as f64 / 7.0).collect();
+        let free: Vec<_> = systems(n)
+            .into_iter()
+            .map(|(m, _)| m.solve(rhs.clone()).expect("solved"))
+            .collect();
+        for (form, want) in free.iter().enumerate() {
+            let run = |at: usize, why: Halted| {
+                let (normal, count) = systems(n).swap_remove(form);
+                let (mut asked, mut calls) = (0, 0);
+                let out = normal.solve_paid(rhs.clone(), &mut |products| {
+                    calls += 1;
+                    asked += products;
+                    if calls == at { Err(why) } else { Ok(()) }
+                });
+                (out, asked, calls, count)
+            };
+            let (out, asked, calls, count) = run(0, Halted::Stopped);
+            assert_eq!(out.as_ref(), Ok(want), "{form}");
+            assert_eq!(asked, count, "{form}");
+            assert!(calls > n, "{form}: {calls}");
+            for why in [Halted::Stopped, Halted::Exhausted(Exhausted { limit: 3 })] {
+                for at in 1..=calls {
+                    let (out, _, made, _) = run(at, why);
+                    assert_eq!((out, made), (Err(SolveError::Halted(why)), at), "{form}");
+                }
+            }
+        }
+        let out = SolveError::Halted(Halted::Exhausted(Exhausted { limit: 3 }));
+        assert_eq!(
+            (out.kind(), out.name()),
+            (ErrorKind::Exhausted, "budget_exhausted")
+        );
+        assert_eq!(
+            SolveError::from(Halted::Stopped).kind(),
+            ErrorKind::Cancelled
+        );
+    }
 
     /// The pin's `ordered_fill_band_and_dense_solve_the_analytic_tridiagonal_system`.
     #[test]

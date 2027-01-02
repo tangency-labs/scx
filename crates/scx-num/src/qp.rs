@@ -21,7 +21,8 @@
 //! same solve within a [`Budget`], which a [`Stop`] ends.
 //!
 //! A solve charges one unit for its start, each step and each scan of the source (the
-//! [`QpWork::steps`] and the scans), and one for each [`PRODUCTS_A_UNIT`] products of them all.
+//! [`QpWork::steps`] and the scans), and one for each
+//! [`PRODUCTS_A_UNIT`](crate::budget::PRODUCTS_A_UNIT) products of them all.
 //! A charge comes before the work it pays for, so what a solve out of budget did past its charges is
 //! less than a unit. A step counts the rows that leave in it by their products only: there are no
 //! more of them than unknowns.
@@ -36,7 +37,7 @@
 
 use core::fmt;
 
-use crate::budget::{Budget, Exhausted, PRODUCTS_A_UNIT, Stop};
+use crate::budget::{Budget, Exhausted, Halted, Meter, Stop};
 use crate::dense::{CholeskyError, cholesky_factor};
 use crate::error::ErrorKind;
 use crate::fmath;
@@ -150,35 +151,12 @@ const fn products(a: usize, b: usize) -> u64 {
     (a as u64).saturating_mul(b as u64)
 }
 
-/// The limits a solve works within, and what it has charged (module docs).
-struct Meter<'a> {
-    budget: &'a mut Budget,
-    stop: &'a Stop,
-    /// The products since the last unit they filled.
-    rest: u64,
-}
-
-impl Meter<'_> {
-    /// Asks the stop alone.
-    fn poll(&self) -> Result<()> {
-        self.stop.check().map_err(|_| QpError::Stopped)
-    }
-
-    /// Asks for `products` about to be made, and for a unit of their own where they are a `step`.
-    fn charge(&mut self, step: bool, products: u64) -> Result<()> {
-        self.poll()?;
-        let sum = self.rest.saturating_add(products);
-        self.rest = sum % PRODUCTS_A_UNIT;
-        let units = sum / PRODUCTS_A_UNIT + u64::from(step);
-        self.budget.charge(units).map_err(QpError::Exhausted)
-    }
-
-    fn step(&mut self, products: u64) -> Result<()> {
-        self.charge(true, products)
-    }
-
-    fn part(&mut self, products: u64) -> Result<()> {
-        self.charge(false, products)
+impl From<Halted> for QpError {
+    fn from(e: Halted) -> Self {
+        match e {
+            Halted::Exhausted(x) => Self::Exhausted(x),
+            Halted::Stopped => Self::Stopped,
+        }
     }
 }
 
@@ -491,7 +469,7 @@ impl State {
                 let q = active.len();
                 // `d`, `z`, `r`, and `y` with its slack. No count of a step is past a `usize`: each
                 // is at most six times the length of `J`, a table of eight bytes an element
-                meter.part((n * (2 * n - q + 3) + q * q / 2) as u64)?;
+                meter.charge((n * (2 * n - q + 3) + q * q / 2) as u64)?;
                 for (c, dc) in d.iter_mut().enumerate() {
                     let mut s = 0.0;
                     for k in 0..n {
@@ -543,7 +521,7 @@ impl State {
                         return Ok(QpOutcome::Infeasible { proven: false });
                     }
                     // (a positive r_k comes here where u_k / r_k overflows: it proves nothing)
-                    meter.part(products(n + 2, q))?;
+                    meter.charge(products(n + 2, q))?;
                     let mut sound = true;
                     let (mut resid, mut scale, mut bound) = (0.0_f64, 1.0_f64, 0.0);
                     // the largest sum of sizes of the terms of an `s`, and that of `bound`
@@ -589,7 +567,7 @@ impl State {
                 if t2 != f64::INFINITY && t == t2 {
                     // p joins: d[q + 1 ..] rotated into d[q], J's columns alike
                     let mut j = n.checked_sub(1).ok_or(QpError::Defect)?;
-                    meter.part((4 * n * j.saturating_sub(q)) as u64)?;
+                    meter.charge((4 * n * j.saturating_sub(q)) as u64)?;
                     while j > q {
                         let (mut dj1, mut dj) = (at(&d, j - 1)?, at(&d, j)?);
                         let (cs, sn) = givens(&mut dj1, &mut dj);
@@ -618,7 +596,7 @@ impl State {
                     return Err(QpError::Defect);
                 }
                 let turns = q - 1 - drop;
-                meter.part((4 * n * turns + 2 * turns * turns) as u64)?;
+                meter.charge((4 * n * turns + 2 * turns * turns) as u64)?;
                 active.remove(drop);
                 u.remove(drop);
                 for i in 0..q {
@@ -681,11 +659,7 @@ pub fn dual_qp_until(
     }
     let before = rows.rows_built();
     let mut work = QpWork::default();
-    let mut meter = Meter {
-        budget,
-        stop,
-        rest: 0,
-    };
+    let mut meter = Meter::new(budget, stop);
     let outcome = solve(gm.as_slice(), g, rows, tol, &mut work, &mut meter)?;
     // the one way out for a programme without a solution, whatever ended it: a stop set by now is
     // told, and not taken for what the programme came to
@@ -744,7 +718,7 @@ fn shown(rows: &impl QpRows, y: &[f64], tol: f64, meter: &mut Meter<'_>) -> Resu
     }
     let mut row = Vec::new();
     for slot in 0..rows.slot_count() {
-        meter.part(products(SHOWN, y.len()))?;
+        meter.charge(products(SHOWN, y.len()))?;
         let Some(b) = rows.row(slot, &mut row) else {
             continue;
         };
@@ -781,7 +755,7 @@ fn solve(
     let mut row = Vec::new();
     for _ in 0..ROUNDS {
         meter.step(0)?;
-        let mut violated = rows.violated_paid(&y, tol, &taken, &mut |p| meter.part(p))?;
+        let mut violated = rows.violated_paid(&y, tol, &taken, &mut |p| Ok(meter.charge(p)?))?;
         meter.poll()?;
         if violated.is_empty() {
             // an infinite `y` can meet a row, a NaN `tol` compares with no slack, and the rounding
@@ -795,7 +769,7 @@ fn solve(
         }
         // the pairs' order (slack, then slot) is total on distinct slots
         violated.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        meter.part(products(violated.len().min(BLOCK), n))?;
+        meter.charge(products(violated.len().min(BLOCK), n))?;
         for &(_, i) in violated.iter().take(BLOCK) {
             *taken.get_mut(i).ok_or(QpError::Defect)? = true;
             held += 1;

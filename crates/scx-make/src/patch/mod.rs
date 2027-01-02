@@ -122,7 +122,7 @@ use std::sync::Arc;
 
 use scx_brep::{Document, EdgeId, FaceId};
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Exhausted, Halted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length};
@@ -1136,6 +1136,24 @@ impl From<SurfaceError> for PatchError {
             other => Self::Certificate(other),
         }
     }
+}
+
+impl From<Halted> for PatchError {
+    fn from(e: Halted) -> Self {
+        match e {
+            Halted::Exhausted(x) => Self::Exhausted(x),
+            Halted::Stopped => Self::Stopped,
+        }
+    }
+}
+
+/// What a fill's equations are paid by ([`scx_num::budget::Meter::charge`]): it takes the count of
+/// products about to be made, and its error ends the fill.
+type Pay<'a> = dyn FnMut(u64) -> Result<(), Halted> + 'a;
+
+/// `a * b` as a count of products: at the end of the count where it is past it.
+const fn products(a: usize, b: usize) -> u64 {
+    (a as u64).saturating_mul(b as u64)
 }
 
 const fn defect(why: &'static str) -> PatchError {

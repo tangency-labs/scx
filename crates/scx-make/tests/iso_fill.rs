@@ -244,6 +244,61 @@ fn a_square_held_flat_along_its_rim_through_a_point() {
     assert!(d <= TOL, "{d}");
 }
 
+/// Every limit short of a fill's work ends as `Exhausted`, through one patch and through five about a
+/// centre, and at its work the fill is the one without a limit. The work grows with the patches'
+/// equations, not only with the refinements.
+#[test]
+fn a_fill_short_of_its_work_is_exhausted() {
+    let flat = flat_square();
+    let pentagon: Vec<Point3> = (0..5)
+        .map(|k| {
+            let a = f64::from(k) * core::f64::consts::TAU / 5.0;
+            Point3::new(
+                10.0 * scx_num::fmath::cos(a),
+                10.0 * scx_num::fmath::sin(a),
+                0.0,
+            )
+        })
+        .collect();
+    for (corners, above) in [
+        (&flat[..], [5.0, 5.0, 1.0]),
+        (&pentagon[..], [0.5, -0.5, 3.0]),
+    ] {
+        let n = corners.len();
+        let sides: Vec<PatchSide> = (0..n)
+            .map(|k| line(corners[k], corners[(k + 1) % n]))
+            .collect();
+        let [x, y, z] = above;
+        let points = [Point3::new(x, y, z)];
+        let run = |limit: u64| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let spec = IsoSpec {
+                tol: TOL,
+                angle_tol: ANGLE,
+                corner_turn: 1f64.to_radians(),
+                points: &points,
+                crown: 0.0,
+                arcs: ArcForm::Exact,
+                ring: None,
+            };
+            let made = PlainCx::metered(&mut budget, &Document::default(), &stop, |cx| {
+                iso_fill(&sides, &mut plain(&sides), &spec, cx)
+            });
+            (made.map(|m| format!("{m:?}")), budget.charged())
+        };
+        let (free, cost) = run(u64::MAX);
+        assert!(free.is_ok(), "{free:?}");
+        assert_eq!(run(cost), (free, cost));
+        for limit in (0..20).map(|k| cost * k / 20).chain([cost - 1]) {
+            let made = run(limit).0;
+            assert!(
+                matches!(made, Err(PatchError::Exhausted(_))),
+                "{n}: {limit} of {cost}"
+            );
+        }
+    }
+}
+
 #[test]
 fn hostile_specs_are_refused() {
     let c = [

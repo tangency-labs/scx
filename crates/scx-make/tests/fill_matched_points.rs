@@ -149,6 +149,28 @@ fn a_tube_end_rises_through_a_point_over_its_middle() {
     assert!((over(&f, point) - point).length() <= TOL);
 }
 
+/// Every limit short of a fill's work ends as `Exhausted`, and at its work the fill is the one
+/// without a limit.
+#[test]
+fn a_fill_short_of_its_work_is_exhausted() {
+    let points = [Point3::new(1.0, -2.0, 4.0)];
+    let at = |limit: u64| {
+        let mut budget = Budget::new(limit);
+        let made = fill_matched(1, &mut tube_end, &spec(&points), &mut budget, &Stop::new());
+        (made.map(|f| format!("{f:?}")), budget.charged())
+    };
+    let (free, cost) = at(u64::MAX);
+    assert!(free.is_ok(), "{free:?}");
+    assert_eq!(at(cost), (free, cost));
+    for limit in (0..20).map(|k| cost * k / 20).chain([cost - 1]) {
+        let made = at(limit).0;
+        assert!(
+            matches!(made, Err(PatchError::Exhausted(_))),
+            "{limit} of {cost}: {made:?}"
+        );
+    }
+}
+
 #[test]
 fn hostile_specs_and_points_are_refused() {
     let refused = |s: &MatchedSpec<'_>| run(1, &mut tube_end, s).unwrap_err();
