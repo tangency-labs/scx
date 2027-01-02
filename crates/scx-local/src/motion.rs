@@ -342,6 +342,14 @@ pub enum MoveRefusal {
         /// The face they end on.
         face: FaceId,
     },
+    /// A moved face would end about the resolution off a face that borders on its new place. Such a step stays, and
+    /// the Boolean that makes the move would take the two for one face.
+    StepLost {
+        /// The face moved.
+        face: FaceId,
+        /// The face it ends beside.
+        beside: FaceId,
+    },
 }
 
 /// What a move does not do yet.
@@ -2145,6 +2153,7 @@ impl scx_brep::Located for MoveRefusal {
             | Self::PastRim { faces, .. }
             | Self::PassesAsNet { faces } => faces.loci(),
             Self::PassesThrough { faces } => faces.to_vec().loci(),
+            Self::StepLost { face, beside } => vec![*face, *beside].loci(),
             Self::WebOver { walls, face } => {
                 let mut loci = walls.loci();
                 loci.extend(face.loci());

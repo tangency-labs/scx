@@ -1001,3 +1001,94 @@ fn a_foot_not_proved_for_want_of_work_is_no_rail() {
     let enough = &mut Budget::new(work);
     assert_eq!(inner_edges(&body, pierced, &at, enough, cx).unwrap(), feet);
 }
+
+/// Which faces stand about the resolution off a moved face's new plane, and what the history joined with it, is read
+/// on the caller's grant: four times the sides cost no more than four times as much. Two faces joined a step apart are
+/// refused, and so is a Boolean's own failure beside such a step; a little nearer they are one.
+#[test]
+fn a_step_beside_a_moved_face_is_paid_for_and_not_joined_unsaid() {
+    let doc = scx_brep::Document::default();
+    let zone = doc.resolution().zone().mm();
+    let mut own = PlainCx::new();
+    let costs = [16, 64].map(|n| {
+        let cx = &mut own.cx(&doc);
+        let (body, top) = many_sided(n, cx);
+        let under = (body.faces())
+            .find(|f| f.id() != top && f.uses().all(|u| u.start().point().z < 5.0))
+            .unwrap()
+            .id();
+        let way = body.bounding_box().unwrap();
+        // The top comes down to `z` over the underside.
+        let near =
+            |z: f64, m: &mut Meter<'_>| Steps::near(&body, [(top, &level(z), way)].into_iter(), m);
+        let mut changes = scx_brep::Changes::default();
+        changes.faces.merged.push(scx_brep::Merge {
+            survivor: under,
+            absorbed: vec![top],
+            taken: vec![],
+        });
+        let joined: Done<scx_boolean::NoItems> =
+            Done::new(body.clone(), changes, scx_brep::op::Report::empty(0));
+        let (stop, mut free) = (Stop::new(), Budget::unlimited());
+        let mut free = Meter::new(&mut free, &stop);
+        let lost = Err(LocalError::from(MoveRefusal::StepLost {
+            face: top,
+            beside: under,
+        }));
+        for (z, want) in [
+            (zone, &lost),
+            (-zone, &lost),
+            (0.999 * zone, &Ok(())),
+            (0.0, &Ok(())),
+        ] {
+            let steps = near(z, &mut free).unwrap();
+            let with = [(top, Surface::Plane(level(z)))];
+            assert_eq!(&steps.kept(&body, &joined, &with, &mut free), want, "{z}");
+        }
+        let steps = near(zone, &mut Meter::new(&mut Budget::unlimited(), &stop)).unwrap();
+        let with = [(top, Surface::Plane(level(zone)))];
+        [
+            all_paid(|m| near(zone, m).map(drop)),
+            all_paid(|m| match steps.kept(&body, &joined, &with, m) {
+                Err(e) if Err(e.clone()) == lost => Ok(()),
+                other => other,
+            }),
+        ]
+    });
+    for (few, many) in costs[0].iter().zip(costs[1]) {
+        assert!(*few >= 16 && many <= 4 * few, "{costs:?}");
+    }
+}
+
+/// A failure of the Boolean is named as a lost step only where it is at a face of that step, and of the body.
+#[test]
+fn another_failure_beside_a_step_keeps_its_name() {
+    let doc = scx_brep::Document::default();
+    let mut own = PlainCx::new();
+    let (body, top) = many_sided(8, &mut own.cx(&doc));
+    let under = (body.faces())
+        .find(|f| f.id() != top && f.uses().all(|u| u.start().point().z < 5.0))
+        .unwrap()
+        .id();
+    let way = body.bounding_box().unwrap();
+    let (stop, mut free) = (Stop::new(), Budget::unlimited());
+    let at = level(doc.resolution().zone().mm());
+    let moved = [(top, &at, way)].into_iter();
+    let steps = Steps::near(&body, moved, &mut Meter::new(&mut free, &stop)).unwrap();
+    let fails = |operand: u32, face| {
+        LocalError::Boolean(BooleanError::Defect(scx_boolean::BooleanDefect::Loops {
+            operand: scx_brep::Operand::from_raw(operand),
+            face,
+            cause: "pcurve_off_surface",
+        }))
+    };
+    let lost = LocalError::from(MoveRefusal::StepLost {
+        face: top,
+        beside: under,
+    });
+    assert_eq!(steps.named(fails(0, under)), lost);
+    for (operand, face) in [(1, under), (0, top)] {
+        let e = fails(operand, face);
+        assert_eq!(steps.named(e.clone()), e);
+    }
+}

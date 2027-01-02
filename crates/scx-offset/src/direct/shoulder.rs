@@ -15,9 +15,11 @@ use core::f64::consts::TAU;
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
 use scx_bodyq::Convexity;
+use scx_boolean::BooleanError;
 use scx_brep::op::{Closure, Mm, UsedUp};
 use scx_brep::{EdgeShape, Entity, Face, FaceSide, Loop, Merge, Origin, RegionId, Use};
 use scx_curve::Curve;
+use scx_local::{LocalError, Meter, Steps};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
@@ -1172,6 +1174,23 @@ fn advance_in(
     // The cap the end becomes, by its place in the span.
     let [start, stop] = tool.caps;
     let ahead = if rise > 0. { stop } else { start };
+    // A step of the resolution beside the end's new place stays (D190): where the Boolean takes it, the move is refused.
+    // perf: the boxes of the faces and the heights of those near, once for each sweep.
+    let steps = on_grant(cx, budget, |meter| {
+        match (&plane, tool.body.bounding_box()) {
+            (Surface::Plane(to), Some(way)) => Steps::near(b, [(id, to, way)].into_iter(), meter),
+            _ => Ok(Steps::default()),
+        }
+    })?;
+    let named = |e: OffsetError| match e {
+        OffsetError::Boolean(e @ BooleanError::Defect(_)) => {
+            match steps.named(LocalError::Boolean(e)) {
+                LocalError::Boolean(e) => OffsetError::Boolean(e),
+                e => OffsetError::of_move(e),
+            }
+        }
+        e => e,
+    };
     let (mut made, caps, left) = if distance > 0. {
         let made = super::stage(
             cx,
@@ -1181,7 +1200,8 @@ fn advance_in(
                     .map_err(OffsetError::Boolean)
             },
             |d| Some(&d.report),
-        )?;
+        )
+        .map_err(named)?;
         let pits = pit_sides(b, face, (out, distance), &tool)
             .into_iter()
             .collect();
@@ -1189,7 +1209,8 @@ fn advance_in(
     } else {
         let [open, under] = open_gaps(b, id, &tool, spared);
         let marked: [&[FaceId]; 3] = [&[ahead], &open, &under];
-        let (made, [caps, open, under]) = cut(b, (id, own), &tool, marked, cx, budget)?;
+        let (made, [caps, open, under]) =
+            cut(b, (id, own), &tool, marked, cx, budget).map_err(named)?;
         // What rises from the end keeps the stock under it, but may not come loose over a void there.
         let loose = || {
             let left = own
@@ -1256,7 +1277,20 @@ fn advance_in(
     if made.body.face(id).is_some() {
         return Err(invalid());
     }
+    on_grant(cx, budget, |meter| steps.kept(b, &made, &[], meter))?;
     Ok(super::own(made))
+}
+
+/// `read` on `budget`, what it cost noted in the scratch as charged, and a refusal of it as the move's own.
+fn on_grant<T>(
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    read: impl FnOnce(&mut Meter<'_>) -> Result<T, LocalError>,
+) -> Result<T, OffsetError> {
+    let before = budget.used();
+    let out = read(&mut Meter::new(budget, cx.stop));
+    cx.scratch.note_charged(budget.used() - before);
+    out.map_err(OffsetError::of_step)
 }
 
 pub(super) fn move_end(
@@ -1299,10 +1333,13 @@ pub(super) fn move_end(
     if treads.is_empty() || travel + zone < first {
         return Ok(None);
     }
-    // A tread within the zone of the end of the travel is landed on.
+    // A tread within the zone of the end of the travel is landed on, and one a step off it is not.
     let rise = treads
         .into_iter()
-        .filter(|z| (z - travel).abs() <= zone)
+        .filter(|z| {
+            let off = z - travel;
+            off.abs() <= zone && !super::pull::a_step(b, (p, p + out * *z), out, off)
+        })
         .min_by(|a, b| (a - travel).abs().total_cmp(&(b - travel).abs()))
         .unwrap_or(travel);
     let mut made = advance(b, (id, &own_faces(b, end)), rise, cx, &mut budget)?;

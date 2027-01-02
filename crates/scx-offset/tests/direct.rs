@@ -2545,13 +2545,24 @@ fn projecting_end_leaves_the_other_foot_in_place() {
     let id = bottom(&b, -17.);
     for h in [2., 5.] {
         let start = post(&base, -12., -10. - h, cx);
-        let landed = direct::move_faces(
-            &start,
-            &[bottom(&start, -10. - h)],
-            Motion::Offset(mm(-h - d.resolution().zone().mm())),
-            cx,
-        )
-        .unwrap();
+        let foot = bottom(&start, -10. - h);
+        // Under the resolution past the underside it lands there. By all of it that would be a step, which
+        // stays and isn't made yet (D190, PF12159).
+        let mut past = |part: f64| {
+            let by = Motion::Offset(mm(-h - part * d.resolution().zone().mm()));
+            direct::move_faces(&start, &[foot], by, cx)
+        };
+        let step = past(1.).map(|m| m.body.faces().len());
+        assert!(
+            matches!(
+                &step,
+                Err(scx_offset::OffsetError::Local(scx_local::LocalError::Refused(scx_local::LocalRefusal::Move(
+                    scx_local::MoveRefusal::StepLost { face, .. }
+                )))) if *face == foot
+            ),
+            "{h}: {step:?}"
+        );
+        let landed = past(0.9).unwrap();
         assert_eq!(
             landed.changes.faces.kept(bottom(&start, -10. - h)),
             vec![bottom(&landed.body, -10.)]

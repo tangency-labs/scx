@@ -10,7 +10,7 @@
 #![allow(missing_docs, clippy::unwrap_used, clippy::panic)]
 
 use scx_brep::Brep;
-use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal, move_faces};
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, ReplaceRefusal, move_faces};
 use scx_num::fmath::atan;
 use scx_num::vector3d::{UnitVec3, Vec3};
 use scx_offset::{Join, OffsetError, OffsetFacesError, draft_faces, offset_faces};
@@ -50,10 +50,10 @@ fn step(top: f64) -> Brep {
 /// The tread of [`step`] raised to the highest double leaving a riser not under the zone
 /// (`at`, 1.4e-10 of a zone past it, a unit of `10`'s last place), one ulp lower (`over`) and
 /// one higher (`under`, 3.8e-11 of a zone short). At and over, the offset and the move both
-/// build the step (8 faces) and the full check decides every edge. Under, both land the tread
-/// on the top (6 faces, the step gone with its warning, PF3448, PF7149): the heights are
-/// compared as they are, so a riser short of the zone by less than a unit in the last place
-/// of the span is still under it.
+/// build the step (8 faces) and the full check decides every edge. Under, the offset lands the tread
+/// on the top (6 faces, the step gone with its warning, PF3448, PF7149). The move refuses it by name (PF12159):
+/// a riser short of the zone by its places' rounding alone counts as one the zone tall, which stays (D190), and
+/// the Boolean that makes the move would take it.
 #[test]
 fn a_riser_the_zone_tall_to_one_ulp_builds_decided() {
     let zone = scx_brep::Document::default().resolution().zone().mm();
@@ -85,15 +85,23 @@ fn a_riser_the_zone_tall_to_one_ulp_builds_decided() {
         );
         assert_eq!(off.report.warnings.is_empty(), stands, "offset {name}");
         let mv =
-            with_cx(|cx| move_faces(&b, &[tread], Motion::Translate(Vec3::new(0.0, d, 0.0)), cx))
-                .unwrap_or_else(|e| panic!("move {name}: {e:?}"));
+            with_cx(|cx| move_faces(&b, &[tread], Motion::Translate(Vec3::new(0.0, d, 0.0)), cx));
+        if !stands {
+            let e = mv.map(|m| m.body.faces().len());
+            assert!(
+                matches!(
+                    &e,
+                    Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::StepLost { face, .. })))
+                        if *face == tread
+                ),
+                "move {name}: {e:?}"
+            );
+            continue;
+        }
+        let mv = mv.unwrap_or_else(|e| panic!("move {name}: {e:?}"));
         decided(&format!("move {name}"), &mv.body);
-        assert_eq!(
-            mv.body.faces().len(),
-            if stands { 8 } else { 6 },
-            "move {name}"
-        );
-        assert_eq!(mv.report.warnings.is_empty(), stands, "move {name}");
+        assert_eq!(mv.body.faces().len(), 8, "move {name}");
+        assert!(mv.report.warnings.is_empty(), "move {name}");
     }
 }
 

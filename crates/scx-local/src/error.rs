@@ -806,6 +806,10 @@ impl fmt::Display for MoveRefusal {
                  resolutions wide and clear of the faces near it; move it less far, or fill the \
                  openings first",
             ),
+            Self::StepLost { .. } => f.write_str(
+                "the moved face would end about one resolution off a face beside it, a step too low to be made \
+                 here; move it level with that face, or a little farther off it",
+            ),
             Self::SweepsOverlap { .. } => f.write_str(
                 "one moved face adds material where another cuts it away, past other faces of \
                  the body; move them one at a time",

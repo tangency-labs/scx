@@ -9,8 +9,12 @@ use std::collections::BTreeSet;
 
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::WarningKind;
 use scx_brep::{Brep, FaceId, FaceSide};
-use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces, move_faces_with};
+use scx_local::{
+    GapCause, LocalError, LocalRefusal, Motion, MoveRefusal, ReplaceRefusal, move_faces,
+    move_faces_with,
+};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -97,19 +101,23 @@ fn each_past(
     out
 }
 
-/// `f` of `b`, and of `b` with every face a net, moved out by `d`: `more` is added.
-fn adds(b: &Brep, f: FaceId, d: f64, more: f64) {
+/// `f` of `b`, and of `b` with every face a net, moved out by `d`: `more` is added. The bodies made.
+fn adds(b: &Brep, f: FaceId, d: f64, more: f64) -> Vec<(String, Brep)> {
     let want = volume(b) + more;
+    let mut bodies = vec![];
     let twin = nurbs_twin(b, &[]).unwrap().body;
     for (what, b) in [("planes", b), ("nets", &twin)] {
         for (how, made) in each(b, f, d) {
-            let got = volume(&made.unwrap_or_else(|e| panic!("{what} {how} {d}: {e:?}")));
+            let made = made.unwrap_or_else(|e| panic!("{what} {how} {d}: {e:?}"));
+            let got = volume(&made);
             assert!(
                 (got - want).abs() < 1e-5,
                 "{what} {how} {d}: {got} for {want}"
             );
+            bodies.push((format!("{what} {how} {d}"), made));
         }
     }
+    bodies
 }
 
 /// A block 36 x 18 x 12 with a rib 6 wide and 4 high along its whole side, its underside at 5.
@@ -581,9 +589,9 @@ fn two_flats_of_a_bar_moved_out_give_one_answer_wherever_it_lies() {
                         ),
                         // The plain move takes no face out that ends off its neighbours: a round has no corner here.
                         Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
-                            scx_local::ReplaceRefusal::GapDoesNotClose {
+                            ReplaceRefusal::GapDoesNotClose {
                                 faces,
-                                cause: scx_local::GapCause::NoPoint { .. },
+                                cause: GapCause::NoPoint { .. },
                             },
                         )))) => {
                             assert_eq!(how, "move");
@@ -759,6 +767,364 @@ fn a_wall_out_past_a_fold_of_the_roof_is_refused_by_name() {
                         assert!(named && (d > 0.5 || at.len() == 2), "{of}: {e:?}");
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A box between two corners given in `on`.
+fn box_in(on: &Frame, from: [f64; 3], to: [f64; 3]) -> Brep {
+    let [x, y, z] = [on.x().as_vec(), on.y().as_vec(), on.z().as_vec()];
+    let o = on.origin() + x * from[0] + y * from[1] + z * from[2];
+    let size = [0, 1, 2].map(|i| mm(to[i] - from[i]));
+    run(Proofs::Prove, |cx| {
+        scx_make::block(&Frame::new(o, z, x).unwrap(), size, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The world's frame, and one that lies along no axis.
+fn places() -> [Frame; 2] {
+    let (up, along) = (
+        Vec3::new(2., -3., 6.) * (1. / 7.),
+        Vec3::new(6., -2., -3.) * (1. / 7.),
+    );
+    [
+        Frame::new(Point3::new(0., 0., 0.), Vec3::Z, Vec3::X).unwrap(),
+        Frame::new(Point3::new(11., -7., 5.), up, along).unwrap(),
+    ]
+}
+
+/// The underside of a block 40 x 20 x 10 that stands in `on`, and its top.
+fn ends(b: &Brep, on: &Frame) -> [FaceId; 2] {
+    let (up, o) = (on.z().as_vec(), on.origin());
+    let at = Vec3::new(o.x, o.y, o.z).dot(up);
+    [facing(b, -up, -at), facing(b, up, at + 10.)]
+}
+
+/// A block 40 x 20 x 10 in `on` with a rib at its back, one at its front and, where `third` is given, one at its
+/// right end: the height of each one's underside over the block's. Each is 5 high and 10 wide.
+fn with_ribs(on: &Frame, back: f64, front: f64, third: Option<f64>) -> Brep {
+    let mut ribs = vec![
+        box_in(on, [0., 20., back], [40., 30., back + 5.]),
+        box_in(on, [0., -10., front], [40., 0., front + 5.]),
+    ];
+    ribs.extend(third.map(|z| box_in(on, [40., 5., z], [50., 15., z + 5.])));
+    with(&box_in(on, [0.; 3], [40., 20., 10.]), &ribs)
+}
+
+/// The block's underside goes in past the underside of one rib and comes level with the next one's: one face with
+/// it there, and a step beside it short of it or past it. Either rib may be the one passed, and a third may be
+/// passed, be level too, or lie farther on.
+#[test]
+fn an_underside_comes_level_with_one_rib_past_another() {
+    for on in places() {
+        // The last number: the faces that go at the level, the step's wall and the underside it ended at. Under a
+        // rib narrower than its side there is no such wall, only the underside.
+        for (back, front, third, gone) in [
+            (0.5, 2., None, 2),
+            (2., 0.5, None, 2),
+            (0.5, 2., Some(1.), 2),
+            (0.5, 2., Some(2.), 3),
+            (0.5, 2., Some(3.), 2),
+        ] {
+            let b = with_ribs(&on, back, front, third);
+            let under = ends(&b, &on)[0];
+            let apart = adds(&b, under, -1.999, -800. * 1.999);
+            adds(&b, under, -2.001, -800. * 2.001);
+            let joined = adds(&b, under, -2., -1600.);
+            for ((how, one), (_, short)) in joined.iter().zip(&apart) {
+                assert_eq!(
+                    one.faces().len() + gone,
+                    short.faces().len(),
+                    "{how}: {third:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A distance off level under the resolution is level, and one over it is a step.
+#[test]
+fn an_underside_within_the_resolution_of_level_is_level() {
+    let [on, _] = places();
+    let b = with_ribs(&on, 0.5, 2., None);
+    let under = ends(&b, &on)[0];
+    for off in [-1e-6, 1e-6] {
+        for (how, made) in adds(&b, under, -2. - off, -1600.) {
+            assert_eq!(made.faces().len(), 12, "{how}");
+        }
+    }
+    for off in [-1.1e-5, 1.1e-5] {
+        for (how, made) in adds(&b, under, -2. - off, -800. * (2. + off)) {
+            assert_eq!(made.faces().len(), 14, "{how}");
+        }
+    }
+}
+
+/// The same outwards: the block's top goes up past the top of one post beside it and comes level with the next.
+#[test]
+fn a_top_comes_level_with_one_post_past_another() {
+    let [on, _] = places();
+    for heights in [[10.5, 12.], [12., 10.5]] {
+        let posts = [
+            box_in(&on, [0., 20., 4.], [40., 30., heights[0]]),
+            box_in(&on, [0., -10., 4.], [40., 0., heights[1]]),
+        ];
+        let b = with(&box_in(&on, [0.; 3], [40., 20., 10.]), &posts);
+        let top = ends(&b, &on)[1];
+        for d in [1., 1.999, 2., 2.001, 3.] {
+            adds(&b, top, d, 800. * d);
+        }
+    }
+}
+
+/// Two ribs whose ends are closer than the resolution and not level: the underside that comes to one of them joins
+/// both. Ends farther apart than that stay two faces.
+#[test]
+fn an_underside_comes_to_two_ribs_that_are_hardly_level() {
+    let [on, _] = places();
+    for (back, faces) in [
+        (2. - 1.5e-5, 12),
+        (2. - 5e-6, 10),
+        (2., 10),
+        (2. + 5e-6, 10),
+        (2. + 1.5e-5, 12),
+    ] {
+        let b = with_ribs(&on, back, 2., None);
+        let want = volume(&b) - 1600.;
+        for (how, made) in each(&b, ends(&b, &on)[0], -2.) {
+            let made = made.unwrap_or_else(|e| panic!("{how} {back}: {e:?}"));
+            // What goes or comes is 5e-6 high under the block and one rib, 40 x 30.
+            assert!((volume(&made) - want).abs() < 0.0061, "{how} {back}");
+            assert_eq!(made.faces().len(), faces, "{how} {back}");
+        }
+    }
+}
+
+/// The rib that is come level with leans: its far wall is no upright one.
+#[test]
+fn an_underside_comes_level_with_a_leaning_rib_past_another() {
+    let side = Frame::new(Point3::new(0., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+    for far in [-12., -8.] {
+        let rib = prism_on(
+            &[[far, 2.], [0., 2.], [0., 7.], [-10., 7.]],
+            &side,
+            [0., 40.],
+        );
+        let b = with(
+            &block([0.; 3], [40., 20., 10.]),
+            &[block([0., 20., 0.5], [40., 30., 5.5]), rib],
+        );
+        let under = facing(&b, -Vec3::Z, 0.);
+        for d in [1., 1.999, 2., 2.001, 3.] {
+            adds(&b, under, -d, -800. * d);
+        }
+    }
+}
+
+/// Moved by a vector that slides the face too, it is the same move.
+#[test]
+fn a_shift_that_slides_comes_level_past_a_rib() {
+    let [on, _] = places();
+    let b = with_ribs(&on, 0.5, 2., None);
+    let under = ends(&b, &on)[0];
+    let want = volume(&b) - 1600.;
+    let by = Motion::Translate(Vec3::new(7., -3., 2.));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let plain = run(proofs, |cx| {
+            move_faces(&b, &[under], by, cx).map(|m| m.body)
+        })
+        .unwrap();
+        let direct = run(proofs, |cx| {
+            direct::move_faces(&b, &[under], by, cx).map(|m| m.body)
+        })
+        .unwrap();
+        for made in [plain, direct] {
+            assert!((volume(&made) - want).abs() < 1e-5);
+            assert_eq!(made.faces().len(), 12);
+        }
+    }
+}
+
+/// [`places`], and the leaning one as far out as `s` and half of it.
+fn far(s: f64) -> Frame {
+    let [_, on] = places();
+    let p = on.origin() + Vec3::new(s, -s, s / 2.);
+    Frame::new(p, on.z().as_vec(), on.x().as_vec()).unwrap()
+}
+
+/// Every call refuses to move `f` of `b`, planes and nets, out by `d`, as it would end the resolution off a face: it
+/// names `f` and a face that lies so near its new place, and not in it.
+fn keeps_its_step(b: &Brep, f: FaceId, on: &Frame, d: f64, what: &str) {
+    let out = {
+        let face = b.face(f).unwrap();
+        let back = face.shell(FaceSide::Back).region().is_solid();
+        let up = on.z().as_vec();
+        let Surface::Plane(p) = face.surface() else {
+            panic!("{what}: no plane")
+        };
+        up * (p.frame().z().as_vec().dot(up) * if back { 1. } else { -1. }).signum()
+    };
+    let at = |g: FaceId| {
+        let first = b.face(g).unwrap().uses().next().unwrap();
+        (first.start().point() - on.origin()).dot(out)
+    };
+    let twin = nurbs_twin(b, &[]).unwrap().body;
+    for (kind, body) in [("planes", b), ("nets", &twin)] {
+        for (how, made) in each(body, f, d) {
+            let made = made.map(|m| m.faces().len());
+            // Farther out still the calls refuse a net body for reasons of their own first: none makes one.
+            if kind == "nets" && on.origin().z > 1e8 {
+                assert!(made.is_err(), "{what} {how}: {made:?}");
+                continue;
+            }
+            let Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                MoveRefusal::StepLost { face, beside },
+            )))) = made
+            else {
+                panic!("{what} {kind} {how}: {made:?}")
+            };
+            let off = (at(beside) - at(f) - d).abs();
+            assert!(
+                face == f && (off - 1e-5).abs() < 6e-6,
+                "{what} {kind} {how}: {beside:?} {off}"
+            );
+        }
+    }
+}
+
+/// A step of exactly the resolution stays (Brett's D190), and the Boolean would take it: where the underside would end
+/// so near a rib's end, no call makes the move and says nothing. Either rib is the near one, over the new place or
+/// under it, and two may be a step apart with the new place between them.
+#[test]
+fn a_step_of_the_resolution_beside_an_underside_is_not_taken_unsaid() {
+    let [o, t] = places();
+    for (place, on) in [("o", o), ("t", t), ("1e6", far(1e6)), ("1e7", far(1e7))] {
+        for (back, front, third) in [
+            (1.99999, 2., None),
+            (2., 1.99999, None),
+            (2., 1.99999, Some(2.00001)),
+            (1.99999, 2., Some(2.00001)),
+            (2.00001, 1.99999, Some(2.)),
+            (2. - 5e-6, 2. + 5e-6, None),
+            (0.5, 1.99999, None),
+            (0.5, 2.00001, None),
+        ] {
+            let b = with_ribs(&on, back, front, third);
+            let down = -on.z().as_vec();
+            let low = b
+                .faces()
+                .find(|f| {
+                    let Surface::Plane(p) = f.surface() else {
+                        return false;
+                    };
+                    let (z, o) = (p.frame().z().as_vec(), p.frame().origin());
+                    z.dot(down).abs() > 0.99 && (o - on.origin()).dot(down).abs() < 1e-3
+                })
+                .unwrap()
+                .id();
+            keeps_its_step(
+                &b,
+                low,
+                &on,
+                -2.,
+                &format!("{place} {back} {front} {third:?}"),
+            );
+        }
+    }
+}
+
+/// However far out the body lies: where the doubles still tell the two heights apart, the step is not taken unsaid. One
+/// that the Boolean keeps is made, and a rib's end that is level is joined.
+#[test]
+fn a_step_far_from_the_origin_is_not_taken_unsaid() {
+    for (z, off) in [
+        (87_900_000., 1.02e-5),
+        (88_000_000., 1.02e-5),
+        (100_000_000., 1.02e-5),
+        (150_000_000., 1e-5),
+    ] {
+        let on = Frame::new(Point3::new(0., 0., z), Vec3::Z, Vec3::X).unwrap();
+        let low = |b: &Brep| {
+            let level = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z == z);
+            b.faces().find(level).unwrap().id()
+        };
+        let b = with_ribs(&on, 0.5, 2. + off, None);
+        keeps_its_step(&b, low(&b), &on, -2., &format!("{z} {off}"));
+        for (off, faces) in [(0., 12), (1.05e-5, 14)] {
+            if z > 1e8 && off > 0. {
+                continue;
+            }
+            let b = with_ribs(&on, 0.5, 2. + off, None);
+            for (how, made) in each(&b, low(&b), -2.) {
+                let made = made.unwrap_or_else(|e| panic!("{z} {off} {how}: {e:?}"));
+                assert_eq!(made.faces().len(), faces, "{z} {off} {how}");
+            }
+        }
+    }
+}
+
+/// The same for a top that comes out to a post's: the plain move and the direct one. Offset Face reads planes as one
+/// up to the resolution there and names the strip that goes.
+#[test]
+fn a_step_of_the_resolution_beside_a_top_is_not_taken_unsaid() {
+    let [on, _] = places();
+    for heights in [
+        [11.99999, 12.],
+        [12., 11.99999],
+        [10.5, 11.99999],
+        [10.5, 12.00001],
+    ] {
+        let posts = [
+            box_in(&on, [0., 20., 4.], [40., 30., heights[0]]),
+            box_in(&on, [0., -10., 4.], [40., 0., heights[1]]),
+        ];
+        let b = with(&box_in(&on, [0.; 3], [40., 20., 10.]), &posts);
+        let top = ends(&b, &on)[1];
+        let by = Motion::Offset(mm(2.));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let plain = run(proofs, |cx| move_faces(&b, &[top], by, cx).map(|m| m.body));
+            let direct = run(proofs, |cx| {
+                direct::move_faces(&b, &[top], by, cx).map(|m| m.body)
+            });
+            for made in [plain.map_err(OffsetError::Local), direct] {
+                let made = made.map(|m| m.faces().len());
+                assert!(
+                    matches!(
+                        &made,
+                        Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                            MoveRefusal::StepLost { face, .. }
+                        )))) if *face == top
+                    ),
+                    "{heights:?} {proofs:?}: {made:?}"
+                );
+            }
+            let offset = run(proofs, |cx| {
+                offset_faces(&b, &[(top, mm(2.))], Join::Extend, cx)
+            })
+            .unwrap();
+            assert!(
+                offset
+                    .report
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. })),
+                "{heights:?} {proofs:?}"
+            );
+        }
+    }
+}
+
+/// A hair more than the resolution is a step like any other, and is made.
+#[test]
+fn a_step_over_the_resolution_is_made() {
+    for on in places() {
+        for (back, faces) in [(2., 12), (0.5, 14)] {
+            let b = with_ribs(&on, back, 2. - 1.00001e-5, None);
+            for (how, made) in adds(&b, ends(&b, &on)[0], -2., -1600.) {
+                assert_eq!(made.faces().len(), faces, "{how} {back}");
             }
         }
     }

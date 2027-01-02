@@ -83,7 +83,8 @@
 //! read at the reach at which the Boolean and the full check call two faces one place, the zone and
 //! the rounding of the coordinates (PF7544, [`least_gap`]): the Boolean closes and names one within
 //! it, and one past it is a wall. A step between two faces that face one way is no gap, and stands
-//! from the zone on. The web is a
+//! from the zone on. One that the Boolean's reach takes all the same is not given away: the move is refused by name
+//! ([`MoveRefusal::StepLost`], [`steps`]). The web is a
 //! [`WarningKind::FeatureRemoved`] and on the body's record with its area and thickness.
 //!
 //! **When.** A face not beside a moved one must reach into the slab between the plane and where
@@ -158,6 +159,7 @@ use crate::motion::{Beside, MoveRefusal, beside_round};
 use crate::replace::{loops_hold, replace_step};
 use crate::runs_on::Meter;
 use crate::wedge::tool_faces_as;
+pub use steps::{Steps, least_step};
 
 /// The least cosine between a plane and where it moves for heights over it to be read.
 const SQUARE: f64 = 1e-9;
@@ -2397,7 +2399,8 @@ fn feet(
 /// leave the body meeting itself along a line or at a point, [`MoveRefusal::SweepsOverlap`]
 /// where an added and a cut space overlap and the faces' targets do not say what is there,
 /// [`MoveRefusal::PassesEnd`] where a face would go past the floor of a hole in it or the foot of a
-/// wall at its outline that is no boss's,
+/// wall at its outline that is no boss's, [`MoveRefusal::StepLost`] where a step of the resolution beside a
+/// moved face would go unsaid,
 /// [`LocalError::Stopped`] when the stop flag was set, [`LocalError::Boolean`] where a space
 /// is made and its Boolean fails, and the defects of the body read.
 pub fn moved_through<K>(
@@ -2597,7 +2600,16 @@ fn in_turn<K>(
     let Some(order) = order(body, &spaces, cx)? else {
         return Ok(Swept::Unread);
     };
-    let Some((made, stands)) = summed(body, &spaces, order, cx)? else {
+    let to = with
+        .iter()
+        .zip(&rooms)
+        .filter_map(|((f, to), room)| match to {
+            Surface::Plane(q) => Some((*f, q, *room)),
+            _ => None,
+        });
+    let steps = Steps::near(body, to, &mut Meter::new(&mut search.budget, cx.stop))?;
+    let made = summed(body, &spaces, order, cx).map_err(|e| steps.named(e))?;
+    let Some((made, stands)) = made else {
         return Ok(Swept::Unread);
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
@@ -2617,7 +2629,8 @@ fn in_turn<K>(
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Unread);
     }
-    sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+    let steps = (&steps, &mut *search.budget);
+    sound(body, made, stands.past(), with, &spaces, steps, cx).map(|d| Swept::Made(Box::new(d)))
 }
 
 /// Puts the pieces of one plane that touch along an edge and go onto one plane next to one another in `with`: for each such
@@ -3102,7 +3115,13 @@ fn through<K>(
         }
         return Ok(Swept::Clear);
     };
-    let Some((made, stands)) = summed::<K>(body, &spaces, order, cx)? else {
+    let to = with.iter().filter_map(|(f, to)| match to {
+        Surface::Plane(q) => Some((*f, q, *ways.get(f)?)),
+        _ => None,
+    });
+    let steps = Steps::near(body, to, &mut Meter::new(&mut search.budget, cx.stop))?;
+    let made = summed::<K>(body, &spaces, order, cx).map_err(|e| steps.named(e))?;
+    let Some((made, stands)) = made else {
         return Ok(Swept::Clear);
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
@@ -3122,7 +3141,8 @@ fn through<K>(
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Clear);
     }
-    sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+    let steps = (&steps, &mut *search.budget);
+    sound(body, made, stands.past(), with, &spaces, steps, cx).map(|d| Swept::Made(Box::new(d)))
 }
 
 /// The cut ones of `spaces` without the lumps of `body` loose in the air outside that no face of
@@ -3274,10 +3294,12 @@ fn sound<K>(
     past: bool,
     with: &[(FaceId, Surface)],
     spaces: &[Space],
+    steps: (&Steps, &mut Budget),
     cx: &mut Cx<'_>,
 ) -> Result<Done<K>, LocalError> {
     let work = made.report.work;
-    held(body, made, past, with, spaces, cx).inspect_err(|_| cx.scratch.note_unreported(work))
+    held(body, made, past, with, spaces, steps, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(work))
 }
 
 /// [`sound`], what `made` cost left out of the scratch.
@@ -3287,6 +3309,7 @@ fn held<K>(
     past: bool,
     with: &[(FaceId, Surface)],
     spaces: &[Space],
+    (steps, budget): (&Steps, &mut Budget),
     cx: &mut Cx<'_>,
 ) -> Result<Done<K>, LocalError> {
     let faces = || with.iter().map(|w| w.0).collect::<BTreeSet<_>>();
@@ -3304,6 +3327,7 @@ fn held<K>(
     }
     let moved: Vec<FaceId> = with.iter().map(|w| w.0).collect();
     crate::motion::something_left(&made.body, &moved)?;
+    steps.kept(body, &made, with, &mut Meter::new(budget, cx.stop))?;
     // A wall of no thickness left between the space and a face it only reaches is no solid.
     loops_hold(body, &made.body, &changed(&made), cx)?;
     if touches_itself(&made.body, body) {
@@ -3645,5 +3669,6 @@ fn touches_itself(made: &Brep, body: &Brep) -> bool {
     !edges(made).is_subset(&edges(body)) || !corners(made).is_subset(&corners(body))
 }
 
+mod steps;
 #[cfg(test)]
 mod tests;

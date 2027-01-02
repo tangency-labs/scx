@@ -479,3 +479,80 @@ fn the_look_for_a_ring_on_nets_is_paid_for() {
     let lone = in_pieces(&patch, &asks, &mut Meter::new(&mut budget, &Stop::new()));
     assert!(!lone.unwrap());
 }
+
+/// An underside that would end a step of the resolution beside a rib's: the refusal is told on the grant it takes,
+/// one unit less is told as spent, and a stop as a stop.
+#[test]
+fn a_step_that_would_go_is_paid_for() {
+    let doc = Document::default();
+    let mut own = PlainCx::new();
+    let mut block = |at: [f64; 3], size: [f64; 3]| {
+        let at = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+        scx_make::block(&at, size.map(Length::from_mm), &mut own.cx(&doc))
+            .unwrap()
+            .body
+    };
+    let mut b = block([0.; 3], [40., 20., 10.]);
+    let ribs = [
+        block([0., 20., 0.5], [40., 10., 5.]),
+        block([0., -10., 1.99999], [40., 10., 5.]),
+    ];
+    for rib in ribs {
+        b = boolean(&b, &rib, BooleanOp::Union, &mut own.cx(&doc))
+            .unwrap()
+            .body;
+    }
+    let low = |f: &Face<'_>| f.uses().all(|u| u.start().point().z == 0.);
+    let under = b.faces().find(low).unwrap().id();
+    let asks = [(under, Length::from_mm(-2.))];
+    let run = |limit: u64, stopped: bool| {
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let trace = &scx_brep::op::NoTrace;
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, trace);
+        let made = past_flush(&b, &asks, &mut cx).map(|m| m.is_some());
+        (made.unwrap_err(), scratch.charged())
+    };
+    let lost = |e: &OffsetError| {
+        matches!(
+            e,
+            OffsetError::Local(LocalError::Refused(scx_local::LocalRefusal::Move(
+                scx_local::MoveRefusal::StepLost { face, .. }
+            ))) if *face == under
+        )
+    };
+    let (e, whole) = run(u64::MAX, false);
+    assert!(lost(&e), "{e:?}");
+    let (e, _) = run(whole, false);
+    assert!(lost(&e), "{e:?}");
+    for limit in [0, 1, whole / 4, whole / 2, whole - 1] {
+        let (e, _) = run(limit, false);
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {whole}: {e:?}");
+    }
+    let (e, _) = run(u64::MAX, true);
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+}
+
+/// What is a step is told alike on both sides of the resolution's rounding. Where the rounding is as large as the
+/// resolution, what is nearer to it than to nothing is one.
+#[test]
+fn a_step_is_told_by_the_rounding_of_its_places() {
+    let b = prism(4).0;
+    let zone = b.resolution().zone().mm();
+    let told = |far: f64, off: f64| {
+        let p = Point3::new(0., 0., far);
+        a_step(&b, (p, p + Vec3::Z * off), Vec3::Z, off)
+    };
+    for side in [1., -1.] {
+        for off in [zone, 2. - 1.99999, 12. - 11.99999, 1.1 * zone] {
+            assert!(told(12., side * off), "{off}");
+            assert!(told(1e8, side * off) && told(1e12, side * off), "{off}");
+        }
+        assert!(!told(12., side * 0.999 * zone));
+        assert!(!told(1e8, side * 0.9 * zone) && !told(1e12, side * 0.49 * zone));
+        assert!(!told(1e12, 0.));
+    }
+}

@@ -520,10 +520,16 @@ fn no_offset_reports_more_work_than_its_limit() {
             (_, "slot over a bore") => 11,
             _ => 10,
         };
+        // Before a flat is swept the faces near its new place are looked at for a step of the resolution (row PF12159).
+        let steps = match name {
+            "slot past a bore" => 84,
+            "pocket past a bore" => 82,
+            _ => 0,
+        };
         (
             name,
             entry,
-            work + shelf + look + ends + parted + faces,
+            work + shelf + look + ends + parted + faces + steps,
             extra,
         )
     });

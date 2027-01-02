@@ -183552,3 +183552,31 @@ read a radius of 0.0003 where the rulings' ends bend with 0.25.
 - **A rail ends on its joint** (`turn::joint_beside`). Such a wall has a joint at the tip, and so has the rail traced beside it. Under Sample the foot of the tip on that rail was found up to 2e-11 mm past the joint, and the edge kept the corner of the rail's fit: a `Kink` finding. The rail ends on the joint now where the whole stretch between the two is proved no longer than the rail's own bound; a cut that lies on a joint stays.
 - **A sharp crease is refused** (`CornerError::SharpCrease`, read by `scx_check::sharp_trim`). Under Prove the intersector's branch for rounds of 1.7 to 2.3 on a wall bent to a radius of 1.7 at the tip runs along the joint and back over it, and turns sharply there in the nets' parameters. The march finds no better one at any of the seven sizes tried. Under Sample the two-point trace builds all seven, and the full check finds nothing in them.
 - **Owed.** The branch cut where it crosses a joint of a net, each piece fitted by itself, would build these under Prove.
+
+## PF12159 as built (01-02): a flat face that comes level with a rib past another, and a step of the resolution beside it
+
+- **Was.** A block's underside moved exactly level with one rib's end, past the whole of another's, was refused by the plain move
+  (`FaceCloses`), and built just short of the level and just past it.
+- **Now.** `landing` (`passes.rs`) deletes a face with the wall that closes only where every wall beside it that it has come to the end of by
+  then ends at one height, as the inputs tell heights apart. Else the swept space makes the move.
+- **A step of the resolution** (D190). The Boolean with the space reads planes as one up to its reach, the zone and the rounding, so a face that
+  would end exactly 0.00001 off one beside its new place was joined with it and nothing said so, or the Boolean made no body (`Defect`). Such a
+  move is refused by name, `MoveRefusal::StepLost { face, beside }`. A `Defect` is named so only where it is at a face of that step. `Steps` (`scx-local` `swept/steps.rs`) reads the heights of the faces near the
+  new plane before the Boolean, and from its history what it joined with the moved one. The plain move asks it in `swept.rs`, the direct move and
+  Offset Face where they sweep a face themselves (`advance_in`, `direct/shoulder.rs`).
+- **Far out** (`least_step`). Where the rounding allowed for passes a sixteenth of the resolution, from about 88,000,000 along the move, a height
+  counts as a step from the resolution less that rounding, and from half the resolution at the least.
+  At 150,000,000 a net body is refused for other reasons first: the plain move over an edge between the walls with no length left (`EdgeVanishes`),
+  Offset Face over the room there is (`NoRoom`). Neither names the step.
+- **Landings.** The direct move and Offset Face take the level of a face within the resolution of the asked distance. One a step off it, as the
+  inputs tell it (`a_step`, `direct/pull.rs`), is no longer come to. That holds for faces that look the way the moved one does. The far end of a
+  wall and the foot of a round are read as before.
+- **Left.** Making the step: the Boolean would have to keep two planes exactly the resolution apart. Offset Face outwards may take the winding route
+  (`planar.rs`), which joins planes up to the resolution and names the strip (`FeatureRemoved`), as before. An underside that stops exactly 0.00001
+  past one rib's end, short of the other's, at the origin: the plain move still refuses it as `GapDoesNotClose`.
+- **Changed on purpose.** A tread moved to within the rounding of 0.00001 under the top beside it, and a post's end moved exactly 0.00001 past the
+  block's underside, landed there and are refused now. Two older tests held that (`at_zone_edges.rs`, `direct.rs`).
+- `perf:` each sweep reads the boxes of the body's faces once more and the heights of those near: 84 and 82 units of 1,842 to 2,374 on a
+  slotted block's floor swept past a bore (`flat_through.rs`), 3.5 to 4.5 %.
+- sampled: none. retries: none. splits: none.
+- Tests: `scx-offset/tests/past_a_neighbour.rs`, and unit tests in `swept/tests.rs` and `direct/pull/tests.rs`.
