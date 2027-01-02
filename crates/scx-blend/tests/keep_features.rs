@@ -975,12 +975,12 @@ fn a_blind_cut_in_a_concave_round_s_band_stays_open_through_the_fill() {
     }
 }
 
-/// A blind hole leaning along the edge goes on along the top's normal, not along its own walls
-/// (PF7800, as the pin's Offset Face): over its elliptic mouth, `1 / cos` as long along the edge as
-/// the disc, the fill is as high at each distance from the wall, so `1 / cos` of the disc's fill is
-/// open. Below the mouth the leaning cylinder is `pi r^2` times its axis's length.
+/// A blind hole leaning along the edge goes on along its own walls (scx issue 4036; straight up before, PF7800):
+/// over its elliptic mouth, `1 / cos` as long along the edge as the disc, the fill is as high at each distance
+/// from the wall however far along the edge the hole has gone, so `1 / cos` of the disc's fill is open, as
+/// straight up. Below the mouth the leaning cylinder is `pi r^2` times its axis's length.
 #[test]
-fn a_leaning_blind_hole_in_a_concave_round_s_band_goes_straight_up_from_its_mouth() {
+fn a_leaning_blind_hole_in_a_concave_round_s_band_goes_on_along_itself() {
     let (sin, cos) = (0.28, 0.96);
     let depth = 2.0;
     let foot = [20.0 - depth * sin, 12.0, 20.0 - depth * cos];
@@ -989,9 +989,8 @@ fn a_leaning_blind_hole_in_a_concave_round_s_band_goes_straight_up_from_its_mout
     println!("concave leaning blind hole: volume {v:.17}, faces {faces}");
     let want = 28000.0 + 40.0 * spandrel(3.0) - fill_over_disc() / cos - PI * 0.25 * depth;
     assert_near_closed_form(v, want);
-    // the step's 8, the round, the hole's wall and bottom, and the wall over its mouth, whose
-    // ellipse is two halves
-    assert_eq!(faces, 13);
+    // the step's 8, the round, the hole's bottom and its wall, which goes on through the fill as one face
+    assert_eq!(faces, 11);
 }
 
 /// A blind hole and a boss astride the concave round's contact line (y 13), their near sides under
@@ -1164,19 +1163,25 @@ fn a_counterbore_whose_far_mouth_is_asked_too_is_refused_by_name() {
     );
 }
 
-/// A hole through the body that leans or tapers goes straight up from its mouth through the fill,
-/// as a blind one does (PF7800, and as solidcore's Offset Face carries one): the fill over the mouth
-/// is open, whatever the walls do below it. A lean along the edge or off it by `asin 0.28`, and a cone
-/// wider or narrower towards the top. Off the edge the mouth is `1 / cos` as long across it.
+/// A hole through the body that leans goes on along its own walls through the fill, the same part as with the
+/// round made first (scx issue 4036; straight up before, PF7800). One that tapers goes straight up from its
+/// mouth, as a blind one does (PF7800, and as solidcore's Offset Face carries one): the fill over the mouth is
+/// open, whatever the walls do below it. A lean along the edge or off it by `asin 0.28`, and a cone wider or
+/// narrower towards the top. Off the edge the mouth is `1 / cos` as long across it.
 #[test]
-fn a_leaning_or_tapered_hole_through_the_body_goes_straight_up_from_its_mouth() {
+fn a_leaning_hole_through_the_body_goes_on_along_itself_and_a_tapered_one_straight_up() {
     let (sin, cos) = (0.28, 0.96);
-    // the fill over an ellipse about y = 12 with half axes `along` the edge and `off` it
-    let over = |along: f64, off: f64| {
+    // the fill in a hole whose mouth is an ellipse about y = 12 with half axes `along` the edge and `off` it, and
+    // that goes `k` from the wall for each millimetre up: over a point of the mouth, `u` from where the round (its
+    // axis 3 up and 3 from the wall) meets the floor, the hole is in the fill up to the lower `t` with
+    // (u - k t)^2 + (3 - t)^2 = 9
+    let over = |along: f64, off: f64, k: f64| {
         simpson(
             |phi| {
                 let u = 1.0 - off * fmath::sin(phi);
-                2.0 * along * off * fmath::cos(phi) * fmath::cos(phi) * (3.0 - (9.0 - u * u).sqrt())
+                let (a, b) = (1.0 + k * k, 3.0 + k * u);
+                let t = (b - (b * b - a * u * u).sqrt()) / a;
+                2.0 * along * off * fmath::cos(phi) * fmath::cos(phi) * t
             },
             -PI / 2.0,
             PI / 2.0,
@@ -1201,31 +1206,31 @@ fn a_leaning_or_tapered_hole_through_the_body_goes_straight_up_from_its_mouth() 
             "along the edge",
             lean(sin, 0.0),
             slanted,
-            over(0.5 / cos, 0.5),
+            over(0.5 / cos, 0.5, 0.0),
         ),
         (
             "away from the wall",
             lean(0.0, sin),
             slanted,
-            over(0.5, 0.5 / cos),
+            over(0.5, 0.5 / cos, sin / cos),
         ),
         (
             "to the wall",
             lean(0.0, -sin),
             slanted,
-            over(0.5, 0.5 / cos),
+            over(0.5, 0.5 / cos, -sin / cos),
         ),
         (
             "wider to the top",
             taper(0.015),
             tapered(0.015),
-            over(0.5, 0.5),
+            over(0.5, 0.5, 0.0),
         ),
         (
             "narrower to the top",
             taper(-0.03),
             tapered(-0.03),
-            over(0.5, 0.5),
+            over(0.5, 0.5, 0.0),
         ),
     ] {
         let (v, faces) = step_rounded_with(&hole, BooleanOp::Subtract)

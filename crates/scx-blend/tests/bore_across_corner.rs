@@ -12,7 +12,6 @@
 use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, KeepError, Size, blend};
-use scx_bodyq::PointClass;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -394,23 +393,15 @@ fn a_blind_hole_beside_a_slanted_bore_goes_straight_up() {
     }
 }
 
-/// A bore with its one mouth in the leaning wall is no bore across the corner: it goes on along the
-/// wall's normal, as every cut with one mouth does. Its mouth there is an ellipse, 0.25 by
-/// `0.25 sqrt 10` along the wall, `sqrt 10` from the edge, and the chamfer of 4 stands over the wall by
-/// `(4 - t) sin / (1 - cos)` at `t` along it, so the ellipse's area times the height at its middle is open.
+/// A bore with its one mouth in the leaning wall is no bore across the corner: it goes on along its own walls,
+/// straight down here (scx issue 4036), and meets the floor before it is out of the fill, which stands on the
+/// floor there. So it is refused by name.
 #[test]
-fn a_bore_in_the_wall_alone_goes_on_along_the_walls_normal() {
+fn a_bore_in_the_wall_alone_that_runs_down_to_the_floor_is_refused_by_name() {
     let b = bored(-4.0, [-1.0, 0.0], UP, [1.0, 30.0], false);
-    let r = 10f64.sqrt();
-    let (sin, cos) = (3.0 / r, 1.0 / r);
-    let open = std::f64::consts::PI * 0.25 * 0.25 * r * (4.0 - r) * sin / (1.0 - cos);
-    let (got, _) = added(
-        "wall alone",
-        &b,
-        &[ask(&b, -4.0, 4.0, false)],
-        Proofs::Sample,
-    );
-    near("wall alone", got, 0.5 * 16.0 * sin * 40.0 - open);
+    let asks = [ask(&b, -4.0, 4.0, false)];
+    let e = under(Proofs::Sample, |cx| blend(&b, &asks, cx)).unwrap_err();
+    assert!(sealed(&e), "{e:?}");
 }
 
 /// A bore that tapers from the one mouth to the other is refused by name once the fill reaches a
@@ -443,20 +434,10 @@ fn a_tapered_bore_across_the_corner_is_refused_by_name() {
     }
 }
 
-/// Whether the point is in the open.
-fn open_at(b: &Brep, p: [f64; 3]) -> bool {
-    let p = Point3::new(p[0], p[1], p[2]);
-    match scx_bodyq::classify_point(b, p, &mut Budget::unlimited(), &Stop::new()).unwrap() {
-        PointClass::In(r) => !b.regions().any(|q| q.id() == r && q.is_solid()),
-        other => panic!("{p:?} is {other:?}"),
-    }
-}
-
 /// Two blind pockets, one in each face, on the same six planes along (0, 1, 1), each an L that leaves another
 /// corner out: x 19 to 21 and `t = z - y` 1 to 3, the floor's without x > 20, t > 2 and the wall's
-/// without x > 20, t < 2. They are two cuts, not one bore, so each goes along its own face's normal, and both
-/// stay open to their bottoms. The fill of 4 stands `4 - t` over the floor and off the wall: the floor's column
-/// takes 2.5 + 2.5 + 1.5, the wall's 2.5 + 1.5 + 1.5, and they share 2 at x < 20 and 0.5 past it.
+/// without x > 20, t < 2. They are two cuts, not one bore. Each goes on along its own walls (scx issue 4036), and
+/// the corner the other leaves out stops it before it is out of the fill of 4: refused by name.
 #[test]
 fn two_pockets_on_the_same_walls_are_not_one_bore() {
     let r = std::f64::consts::SQRT_2;
@@ -496,47 +477,20 @@ fn two_pockets_on_the_same_walls_are_not_one_bore() {
         );
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let what = format!("order {order} {proofs:?}");
-            let out = under(proofs, |cx| blend(&b, &[ask(&b, 0.0, 4.0, false)], cx))
-                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
-                .done
-                .body;
-            sound(&what, &out);
-            near(&what, vol(&out) - vol(&b), 320.0 - 9.5);
-            // `s = y + z` behind each mouth, in every cell of its own, the one the other lacks too
-            for (x, t) in [(19.5, 1.5), (19.5, 2.5), (20.5, 1.5)] {
-                let s = -4.5;
-                assert!(
-                    open_at(&out, [x, (s - t) / 2.0, (s + t) / 2.0]),
-                    "{what}: floor {x} {t}"
-                );
-            }
-            for (x, t) in [(19.5, 1.5), (19.5, 2.5), (20.5, 2.5)] {
-                let s = 4.5;
-                assert!(
-                    open_at(&out, [x, (s - t) / 2.0, (s + t) / 2.0]),
-                    "{what}: wall {x} {t}"
-                );
-            }
+            let e = under(proofs, |cx| blend(&b, &[ask(&b, 0.0, 4.0, false)], cx)).unwrap_err();
+            assert!(sealed(&e), "{what}: {e:?}");
         }
     }
 }
 
-/// A boss on the wall on the very cylinder of a blind hole in the floor: no bore crosses the corner, so the
-/// hole goes straight up. Its mouth is an ellipse, 0.25 by 0.25 / cos 30 about y -1, and the chamfer of 1.1,
-/// which stays short of the boss, stands `1.1 - |y|` over it.
+/// A boss on the wall on the very cylinder of a blind hole in the floor: no bore crosses the corner. The hole goes
+/// on along its own walls (scx issue 4036), through the chamfer of 1.1, which stays short of the boss.
 #[test]
 fn a_boss_on_the_walls_of_a_hole_is_not_its_other_mouth() {
     let along = [1.0, 3f64.sqrt()];
     let hole = rod([-1.0, 0.0], along, 0.25, [-2.0, 0.5], false);
     let boss = rod([-1.0, 0.0], along, 0.25, [1.4, 4.0], false);
-    let half = 0.25 * 2.0 / 3f64.sqrt();
-    let steps = 200_000;
-    let mut taken = 0.0;
-    for i in 0..steps {
-        let v = half * (2.0 * (f64::from(i) + 0.5) / f64::from(steps) - 1.0);
-        let wide = 0.5 * (1.0 - (v / half) * (v / half)).sqrt();
-        taken += wide * (0.1 + v).max(0.0) * 2.0 * half / f64::from(steps);
-    }
+    let [all, taken] = fill(0.0, 1.1, false, [-1.0, 0.0], along, 0.25, false);
     for first in [true, false] {
         let b = if first {
             op(
@@ -553,7 +507,7 @@ fn a_boss_on_the_walls_of_a_hole_is_not_its_other_mouth() {
         };
         let what = format!("hole first {first}");
         let (got, _) = added(&what, &b, &[ask(&b, 0.0, 1.1, false)], Proofs::Sample);
-        near(&what, got, 0.5 * 1.21 * 40.0 - taken);
+        near(&what, got, all - taken);
     }
 }
 
@@ -680,6 +634,17 @@ fn not_carried(e: &InsertError) -> bool {
         e,
         InsertError::Kept {
             cause: KeepError::BoreNotCarried { .. },
+            ..
+        }
+    )
+}
+
+/// Whether `e` says that the fill closes a cut that is one by itself.
+fn sealed(e: &InsertError) -> bool {
+    matches!(
+        e,
+        InsertError::Kept {
+            cause: KeepError::SealedCut { .. },
             ..
         }
     )
@@ -878,7 +843,9 @@ fn a_slot_whose_spline_mouth_is_run_through_unevenly_is_right_or_refused() {
 }
 
 /// Two slots with a spline side each, one blind in the floor and one from the wall up, apart along the edge: proved two
-/// cuts, so each is carried as it is alone, and together they take what they take one by one.
+/// cuts. The floor's builds alone. The wall's mouth begins at 2.25, over a chamfer of 2, which is 1.9 high
+/// there; one of 3 reaches it, and the slot goes on straight down to the floor in the fill (scx issue 4036), so it
+/// is refused by name, alone and beside the other, and never as a bore that is not carried.
 #[test]
 fn two_spline_slots_apart_along_the_edge_are_two_cuts() {
     let (floor, wall) = (
@@ -891,44 +858,46 @@ fn two_spline_slots_apart_along_the_edge_are_two_cuts() {
     let turned = turned(&both);
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for d in [2.0, 3.0, 4.0] {
-            let adds = |b: &Brep, asks: BlendAsk| {
-                let what = format!("{d} {proofs:?}, {} faces", b.faces().count());
-                added(&what, b, &[asks], proofs).0
-            };
-            let alone = |b: &Brep| adds(b, ask(b, -4.0, d, false));
-            let want = alone(&below) + alone(&above) - alone(&bar(-4.0));
-            near(&format!("both, {d} {proofs:?}"), alone(&both), want);
+            let what = format!("{d} {proofs:?}");
+            let adds = |b: &Brep, asks| added(&what, b, &[asks], proofs).0;
+            let floor_alone = adds(&below, ask(&below, -4.0, d, false));
             // turned, its walls are rounded each by itself and share no line exactly
-            let what = format!("turned, {d} {proofs:?}");
-            let (got, _) = added(&what, &turned, &[ask(&both, -4.0, d, false)], proofs);
-            near(&what, got, want);
+            for (how, part, asks) in [
+                ("alone", &above, ask(&above, -4.0, d, false)),
+                ("both", &both, ask(&both, -4.0, d, false)),
+                ("turned", &turned, ask(&both, -4.0, d, false)),
+            ] {
+                if d < 2.3 {
+                    let plain = adds(&bar(-4.0), ask(&bar(-4.0), -4.0, d, false));
+                    let want = if how == "alone" { plain } else { floor_alone };
+                    near(&format!("{what}, {how}"), adds(part, asks), want);
+                    continue;
+                }
+                let made = under(proofs, |cx| blend(part, &[asks], cx));
+                let e = made.map(|_| ()).expect_err(how);
+                assert!(sealed(&e), "{what}, {how}: {e:?}");
+            }
         }
     }
 }
 
-/// The same two slots 0.01 apart along the edge, and crossing: apart they are two on the turned part too; crossing, no
-/// line across tells them apart and they are refused by name, drawn along the axes or turned.
+/// The same two slots 0.01 apart along the edge, and crossing: apart they are two on the turned part too, refused
+/// for the wall's own way down to the floor; crossing, no line across tells them apart and they are refused as a
+/// bore that is not carried, drawn along the axes or turned.
 #[test]
 fn two_spline_slots_side_by_side_are_two_cuts_and_crossing_ones_are_refused() {
     let one = |b: &Brep, x: f64, span| op(b, &spline_tool(x, span), BooleanOp::Subtract);
     let (floor, wall) = ([-6.0, 0.5], [1.0, 30.0]);
     // 0.25 and the cubic's bulge, 0.225, to one side and 0.25 to the other
     let beside = 20.0 + 0.25 + 0.225 + 0.25 + 0.01;
-    let d = 3.0;
-    let adds = |b: &Brep| added("alone", b, &[ask(b, -4.0, d, false)], Proofs::Sample).0;
     let below = one(&bar(-4.0), 20.0, floor);
-    let want = adds(&below) + adds(&one(&bar(-4.0), beside, wall)) - adds(&bar(-4.0));
     for (x, apart) in [(beside, true), (20.4, false)] {
         let b = one(&below, x, wall);
-        let asks = [ask(&b, -4.0, d, false)];
+        let asks = [ask(&b, -4.0, 3.0, false)];
         for (how, part) in [("as drawn", &b), ("turned", &turned(&b))] {
-            let what = format!("{x}, {how}");
-            if apart {
-                near(&what, added(&what, part, &asks, Proofs::Sample).0, want);
-            } else {
-                let e = under(Proofs::Sample, |cx| blend(part, &asks, cx)).unwrap_err();
-                assert!(not_carried(&e), "{what}: {e:?}");
-            }
+            let e = under(Proofs::Sample, |cx| blend(part, &asks, cx)).unwrap_err();
+            let told = if apart { sealed(&e) } else { not_carried(&e) };
+            assert!(told, "{x}, {how}: {e:?}");
         }
     }
 }
@@ -963,17 +932,15 @@ fn a_spline_slot_closed_at_both_ends_or_parted_by_another_cut_is_not_two() {
     }
 }
 
-/// Two slots with a spline side, each closed at its own end, are two, turned or not.
+/// Two slots with a spline side, each closed at its own end, are two, turned or not: the wall's is refused by name
+/// for its own way down to the floor (scx issue 4036).
 #[test]
 fn two_blind_spline_slots_are_two_cuts() {
     let one = |b: &Brep, x: f64, span| op(b, &spline_tool(x, span), BooleanOp::Subtract);
     let (floor, wall) = ([-3.0, 0.5], [1.0, 8.0]);
     let plain = bar(-4.0);
-    let (below, above) = (one(&plain, 10.0, floor), one(&plain, 30.0, wall));
-    let both = one(&below, 30.0, wall);
+    let both = one(&one(&plain, 10.0, floor), 30.0, wall);
     let d = 4.0;
-    let adds = |b: &Brep| added("alone", b, &[ask(b, -4.0, d, false)], Proofs::Sample).0;
-    let want = adds(&below) + adds(&above) - adds(&plain);
     // every slot's flat walls and floor written as nets too
     let flats: Vec<_> = both
         .faces()
@@ -989,25 +956,21 @@ fn two_blind_spline_slots_are_two_cuts() {
         ("turned", &turned(&both)),
         ("nets", &nets),
     ] {
-        let (got, _) = added(how, part, &[ask(&both, -4.0, d, false)], Proofs::Sample);
-        near(how, got, want);
+        let asks = [ask(&both, -4.0, d, false)];
+        let e = under(Proofs::Sample, |cx| blend(part, &asks, cx)).unwrap_err();
+        assert!(sealed(&e), "{how}: {e:?}");
     }
     // the nets turned: taking a blind slot of nets off the turned part is refused for one slot alone as well, so what is
     // asked here is that the two are told
     let part = turned(&nets);
-    match under(Proofs::Sample, |cx| {
-        blend(&part, &[ask(&both, -4.0, d, false)], cx)
-    }) {
-        Ok(o) => near("nets, turned", vol(&o.done.body) - vol(&part), want),
-        Err(e) => assert!(
-            matches!(
-                &e,
-                InsertError::Kept {
-                    cause: KeepError::Delete(_),
-                    ..
-                }
-            ),
-            "{e:?}"
-        ),
-    }
+    let asks = [ask(&both, -4.0, d, false)];
+    let e = under(Proofs::Sample, |cx| blend(&part, &asks, cx)).unwrap_err();
+    let taken_off = matches!(
+        &e,
+        InsertError::Kept {
+            cause: KeepError::Delete(_),
+            ..
+        }
+    );
+    assert!(taken_off || sealed(&e), "{e:?}");
 }
