@@ -2,9 +2,10 @@
 //! Flat faces offset beside rounds ([`Motion::Offset`]; #3891).
 //!
 //! An offset of flats that all go the same way is that translation. Where every round tangent to them stands in
-//! an inside corner it goes with them as it does then ([`super::foot`], [`super::s_foot`]). Any other
-//! offset would leave a round behind or tear it, and is refused by name: a round on an outside edge, or flats
-//! that go different ways. A translation steps off a round on an outside edge; an offset never does.
+//! an inside corner or is curved along an outside edge it goes with them as it does then ([`super::foot`],
+//! [`super::s_foot`]). Any other offset would leave a round behind or tear it, and is refused by name: rounds on
+//! straight outside edges alone, or flats that go different ways. A translation steps off a round on a straight
+//! outside edge; an offset never does.
 //!
 //! A round stored as a net is read as the cylinder or torus it is, for the question alone, so a part and its
 //! spline copy get one answer. So is a flat stored as a net of any degree, where rounds are looked for that an
@@ -29,8 +30,8 @@ use crate::runs_on::Meter;
 use crate::s_joint::edge_look;
 
 /// The one translation that offsets the flats `moved` by `d`, where a round beside them may go with them; `None`
-/// where nothing curved is beside them, they go different ways, one is no flat, or a round tangent to one
-/// stands on an outside edge.
+/// where nothing curved is beside them, they go different ways, one is no flat, or the rounds on
+/// outside edges beside a patch of them are all straight ([`foot::all_go`]).
 ///
 /// perf: a unit for each use of a moved face and each fin across it past the second; beside a net the whole body is read;
 /// then the tangency of each edge between a flat and a curved face.
@@ -82,8 +83,8 @@ pub(super) fn one_way(
         cx,
     )?;
     let torn: BTreeSet<FaceId> = torn.into_iter().collect();
-    let inside = foot::all_inside(at, moved, &torn, budget, cx)?;
-    Ok(way.filter(|_| inside))
+    let go = foot::all_go(at, moved, &torn, budget, cx)?;
+    Ok(way.filter(|_| go))
 }
 
 /// The rounds an offset of the flats among `moved` would tear where one stands on a net, that read as the surface

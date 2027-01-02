@@ -10,8 +10,11 @@
 //! edges ([`Carry::still`](crate::replace::Carry)).
 //!
 //! A round goes along where all of this holds:
-//! - it is on the outer side of the moved plane, in an inside corner. A round on an outside edge
-//!   stays, and the face meets it or steps off it (`beside_round`, PF1430), as the pin's stays;
+//! - it is on the outer side of the moved plane, in an inside corner, or it is on an outside edge and curved
+//!   along that edge: the round on a boss's rim or at a bore's mouth (row PF11991, #2695), and with it the
+//!   straight rounds beside the same patch of moved faces. Where the pin leaves such a round standing, with a pit inside it,
+//!   here it keeps its radius at the new height (decision D214). Where all the rounds on outside edges are
+//!   straight they stay, and the face meets them or steps off them (`beside_round`, PF1430), as the pin's stay;
 //! - it is tangent to the moved face along a rail of its own, and to another face, its wall, along
 //!   another. One that rests on a sharp edge, or whose other side is parallel to the moved
 //!   face (a slot's round end) or a curved wall along the round (a drawn profile's next arc) is no round
@@ -28,13 +31,18 @@
 //! belongs to the round, the move is refused by name, for one answer tears the round and the other
 //! moves a face nobody asked for.
 //!
-//! Where no one translation does it (walls that lean differently on both sides of the face, a wall
-//! that is a cone or a ball), the round would have to be rolled again, which this crate does not do:
+//! Where no one translation does it but each round is about one axis with its face and its wall (a cone), it is
+//! rolled on along that wall: the torus of the same tube that touches both again ([`Goes::Onto`]). What it runs into must be
+//! met at an edge, for instance the flat side of half a cone.
+//!
+//! Where that does not do it either (walls that lean differently on both sides of the face, a wall that
+//! is a ball), the round would have to be rolled again, which this crate does not do:
 //! [`MoveRefusal::TouchesBlend`](super::MoveRefusal::TouchesBlend) names it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use scx_base::union_find::Sets;
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along, tangent_as_stored};
 use scx_boolean::{BooleanError, with_rounds};
 use scx_brep::op::Cx;
@@ -42,11 +50,13 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::{Circle, Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::expansion::{Expansion, cross3, dot3, vec3};
+use scx_num::frame::Frame;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::tol::rounding_of_copies;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface, Torus};
 
 use super::TANGENT_ANGLE;
 use super::unread::pay;
@@ -64,7 +74,7 @@ const NET_ANGLE: f64 = 1.0e-4;
 /// its own: nearer than that the walls are parallel to the moved face, or say the same.
 const APART: f64 = 1.0e-6;
 
-/// The rounds in the inside corners of the faces moved, and how they go with them.
+/// The rounds beside the faces moved, and how they go with them.
 pub(super) struct Foot {
     /// The rounds, and what they run into, none of them asked for.
     pub(super) rounds: BTreeSet<FaceId>,
@@ -75,16 +85,25 @@ pub(super) struct Foot {
     pub(super) read: Option<Brep>,
 }
 
-/// The one translation that takes the faces moved and their rounds.
+/// How the faces moved take their rounds along.
 pub(super) struct Slid {
-    /// The faces beside the rounds that the translation leaves on their own surfaces.
+    /// The faces beside the rounds that stay on their own surfaces.
     pub(super) still: BTreeSet<FaceId>,
-    /// The translation: each moved plane goes where it was asked to.
-    pub(super) by: Vec3,
+    /// Where the rounds go.
+    pub(super) by: Goes,
 }
 
-/// The rounds in the inside corners of the flat faces among `moved` that go with them when they
-/// move by `t` (module docs); `None` where there is none.
+/// Where the rounds go.
+pub(super) enum Goes {
+    /// All by one translation, which puts each moved plane where it was asked to.
+    By(Vec3),
+    /// Each onto the torus of its own tube that touches the moved plane and its wall, a cone or a cylinder
+    /// about the same axis: a cone is narrower further up, and so is the round.
+    Onto(Vec<(FaceId, Surface)>),
+}
+
+/// The rounds beside the flat faces among `moved` that go with them when they move by `t` (module docs); `None`
+/// where there is none.
 ///
 /// A round is taken along only where both its rails are shown to be tangent ([`Joint::Smooth`]).
 ///
@@ -151,6 +170,12 @@ pub(super) fn foot(
     let mut rounds = BTreeSet::new();
     let mut resting = BTreeSet::new();
     let mut slides = true;
+    // The rounds on outside edges, and whether any of them goes: those beside one patch of moved faces do all
+    // or none, for a rim of arcs and straight edges is one rim ([`Reading::following`]).
+    let mut rims: Vec<(FaceId, FaceId, &BTreeSet<EdgeId>, &Plane, Vec3)> = Vec::new();
+    let mut follow = false;
+    // The rounds that go, each with the moved planes it is tangent to and its walls there.
+    let mut rings: BTreeMap<FaceId, Vec<Ring<'_>>> = BTreeMap::new();
     for (&(m, r), rails) in &beside {
         pay(at.budget, cx.stop)?;
         let Surface::Plane(p) = at.surface(m)? else {
@@ -164,7 +189,12 @@ pub(super) fn foot(
             continue;
         };
         let n = p.frame().z().as_vec() * out;
-        if goes(n, t).mag() <= zone || !at.above(r, p.frame().origin(), n)? {
+        if goes(n, t).mag() <= zone {
+            continue;
+        }
+        if !at.above(r, p.frame().origin(), n)? {
+            follow = follow || rolls_along(at.surface(r)?) && at.rail(r, rails)?.is_some();
+            rims.push((m, r, rails, p, n));
             continue;
         }
         let Some(rail) = at.rail(r, rails)? else {
@@ -173,10 +203,49 @@ pub(super) fn foot(
         let Some(across) = at.walls(r, m, n, moved)? else {
             continue;
         };
+        rings.entry(r).or_default().push(Ring {
+            plane: p,
+            shown: rail && across.shown,
+            walls: across.all.clone(),
+        });
         slides = slides && rail && across.shown && !across.rolled;
         asks.walls.extend(across.slid);
         resting.extend(across.stay);
         rounds.insert(r);
+    }
+    let mut tangent = Vec::new();
+    for (m, r, rails, p, n) in rims.into_iter().filter(|_| follow) {
+        pay(at.budget, cx.stop)?;
+        if let Some(rail) = at.rail(r, rails)? {
+            tangent.push((m, r, rail, p, n));
+        }
+    }
+    let pairs: Vec<(FaceId, FaceId)> = tangent.iter().map(|x| (x.0, x.1)).collect();
+    let follow = at.following(moved, &pairs)?;
+    for (m, r, rail, p, n) in tangent {
+        pay(at.budget, cx.stop)?;
+        if !follow.contains(&r) {
+            continue;
+        }
+        rounds.insert(r);
+        // One that is no round between two walls can't go, and is not left behind either.
+        let Some(across) = at.walls(r, m, n, moved)? else {
+            slides = false;
+            rings.entry(r).or_default().push(Ring {
+                plane: p,
+                shown: false,
+                walls: Vec::new(),
+            });
+            continue;
+        };
+        rings.entry(r).or_default().push(Ring {
+            plane: p,
+            shown: rail && across.shown,
+            walls: across.all.clone(),
+        });
+        slides = slides && rail && across.shown && !across.rolled;
+        asks.walls.extend(across.slid);
+        resting.extend(across.stay);
     }
     if rounds.is_empty() {
         return Ok(None);
@@ -191,20 +260,29 @@ pub(super) fn foot(
         }
     }
     let by = asks.translation(t, zone).filter(|_| slides);
-    let still = match by {
-        Some(by) => at.taken(moved, &mut rounds, &resting, by)?,
-        None => None,
+    let slid = match by {
+        Some(by) => {
+            let still = at.taken(moved, &mut rounds, &resting, by)?;
+            still.map(|still| Slid {
+                still,
+                by: Goes::By(by),
+            })
+        }
+        None => at.rolled(moved, &rings, &resting, t)?,
     };
-    Ok(Some(Foot {
-        rounds,
-        slid: by.zip(still).map(|(by, still)| Slid { still, by }),
-        read,
-    }))
+    Ok(Some(Foot { rounds, slid, read }))
 }
 
-/// Whether each of `rounds`, tangent to one of the flats `moved`, rises from it on its outer side: it stands in
-/// an inside corner, not on an outside edge.
-pub(super) fn all_inside(
+/// Whether a round on an outside edge, `on`, is curved along the edge, so that the moved flat could neither cut
+/// it along another rim nor step off it: it goes with the flat, and the straight ones of the same rim with it.
+const fn rolls_along(on: &Surface) -> bool {
+    matches!(on, Surface::Torus(_))
+}
+
+/// Whether each of `rounds`, tangent to one of the flats `moved`, goes with it as [`foot`] has it: those in the
+/// inside corners, which rise from it on its outer side, and those on outside edges that go with their patch
+/// of moved faces ([`Reading::following`]).
+pub(super) fn all_go(
     body: &Brep,
     moved: &BTreeSet<FaceId>,
     rounds: &BTreeSet<FaceId>,
@@ -212,6 +290,7 @@ pub(super) fn all_inside(
     cx: &Cx<'_>,
 ) -> Result<bool, LocalError> {
     let mut at = Reading::new(body, budget, cx);
+    let mut rims = Vec::new();
     for &m in moved {
         pay(at.budget, cx.stop)?;
         let (Surface::Plane(p), Some(out)) = (at.surface(m)?, out_side(body, m)?) else {
@@ -223,8 +302,15 @@ pub(super) fn all_inside(
         for &r in outline.sides.iter().flat_map(|s| &s.fins) {
             pay(at.budget, cx.stop)?;
             if rounds.contains(&r) && asked.insert(r) && !at.above(r, p.frame().origin(), n)? {
-                return Ok(false);
+                rims.push((m, r));
             }
+        }
+    }
+    let follow = at.following(moved, &rims)?;
+    for (_, r) in &rims {
+        pay(at.budget, cx.stop)?;
+        if !follow.contains(r) {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -364,10 +450,22 @@ struct Across<'a> {
     slid: Vec<&'a Surface>,
     /// The faces it is tangent to along it that are not moved: they stay where they are.
     stay: Vec<FaceId>,
+    /// Their surfaces.
+    all: Vec<&'a Surface>,
     /// One of them is no plane and no cylinder: the round can't slide along it.
     rolled: bool,
     /// A wall is shown to be tangent, not only not told.
     shown: bool,
+}
+
+/// A round that goes, beside one moved plane.
+struct Ring<'a> {
+    /// The plane.
+    plane: &'a Plane,
+    /// It is shown to be tangent to that and to a wall.
+    shown: bool,
+    /// The surfaces it rests on that stay.
+    walls: Vec<&'a Surface>,
 }
 
 /// How two faces meet across an edge.
@@ -562,6 +660,58 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
         Ok(None)
     }
 
+    /// Which rounds of `rims`, each a moved flat and a round on an outside edge beside it, go with their flats:
+    /// all beside one patch of moved faces where one of them is curved along its edge ([`rolls_along`]), and no
+    /// others. A patch is what hangs together by an edge between two moved faces, by a round beside both, or by
+    /// an edge between two such rounds: a top elsewhere on the body, moved in the same call, has no say.
+    ///
+    /// perf: where one of them is curved, a unit for each edge of a moved face and of a round and each fin there.
+    fn following(
+        &mut self,
+        moved: &BTreeSet<FaceId>,
+        rims: &[(FaceId, FaceId)],
+    ) -> Result<BTreeSet<FaceId>, LocalError> {
+        let mut rolling = Vec::new();
+        for &(_, r) in rims {
+            pay(self.budget, self.cx.stop)?;
+            if rolls_along(self.surface(r)?) {
+                rolling.push(r);
+            }
+        }
+        let mut go = BTreeSet::new();
+        if rolling.is_empty() {
+            return Ok(go);
+        }
+        let mut patch = Sets::default();
+        for &(m, r) in rims {
+            pay(self.budget, self.cx.stop)?;
+            patch.join(m, r);
+        }
+        let rounds: BTreeSet<FaceId> = rims.iter().map(|x| x.1).collect();
+        for all in [moved, &rounds] {
+            for &f in all {
+                let outline = self.outline(f)?;
+                for side in &outline.sides {
+                    pay(self.budget, self.cx.stop)?;
+                    for &g in &side.fins {
+                        pay(self.budget, self.cx.stop)?;
+                        if g != f && all.contains(&g) {
+                            patch.join(f, g);
+                        }
+                    }
+                }
+            }
+        }
+        let rolling: BTreeSet<FaceId> = rolling.into_iter().map(|r| patch.root(r)).collect();
+        for &r in &rounds {
+            pay(self.budget, self.cx.stop)?;
+            if rolling.contains(&patch.root(r)) {
+                go.insert(r);
+            }
+        }
+        Ok(go)
+    }
+
     /// Whether one of `rails`, the edges between round `r` and a moved plane, runs along the round and is
     /// tangent: `Some(true)` where that is shown, `Some(false)` where it is open.
     fn rail(&mut self, r: FaceId, rails: &BTreeSet<EdgeId>) -> Result<Option<bool>, LocalError> {
@@ -626,12 +776,67 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
                 continue;
             }
             across.stay.push(s);
+            across.all.push(wall);
             match wall {
                 Surface::Plane(_) | Surface::Cylinder(_) if corner => across.slid.push(wall),
                 _ => across.rolled = across.rolled || corner,
             }
         }
         Ok((across.shown || open).then_some(across))
+    }
+
+    /// The rounds `rings` rolled on along their walls, where each is about one axis with its plane and its walls
+    /// and runs into nothing that is tangent to it. `None` where one is not.
+    fn rolled(
+        &mut self,
+        moved: &BTreeSet<FaceId>,
+        rings: &BTreeMap<FaceId, Vec<Ring<'a>>>,
+        resting: &BTreeSet<FaceId>,
+        t: Vec3,
+    ) -> Result<Option<Slid>, LocalError> {
+        let zone = self.body.resolution().zone().mm();
+        for &m in moved {
+            pay(self.budget, self.cx.stop)?;
+            if !matches!(self.surface(m)?, Surface::Plane(_)) {
+                return Ok(None);
+            }
+        }
+        let mut still = resting.clone();
+        let mut onto = Vec::with_capacity(rings.len());
+        for (&r, beside) in rings {
+            pay(self.budget, self.cx.stop)?;
+            // Between two moved planes it has two places.
+            let ([ring], Surface::Torus(on)) = (&beside[..], self.surface(r)?) else {
+                return Ok(None);
+            };
+            let [wall] = ring.walls[..] else {
+                return Ok(None);
+            };
+            if !ring.shown {
+                return Ok(None);
+            }
+            let Some(to) = rolled_on(on, ring.plane, wall, t, zone) else {
+                return Ok(None);
+            };
+            let outline = self.outline(r)?;
+            for side in &outline.sides {
+                for &g in &side.fins {
+                    pay(self.budget, self.cx.stop)?;
+                    if g == r || moved.contains(&g) || resting.contains(&g) {
+                        continue;
+                    }
+                    if rings.contains_key(&g) || self.joint(side.edge.id())? != Joint::Sharp {
+                        return Ok(None);
+                    }
+                    still.insert(g);
+                }
+            }
+            onto.push((r, Surface::Torus(to)));
+        }
+        Ok(Some(Slid {
+            still,
+            by: Goes::Onto(onto),
+        }))
     }
 
     /// Adds to `rounds`, moved by `by`, what they run into. Gives the faces beside them, across an edge or
@@ -720,6 +925,34 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
         }
         Ok(Some(still))
     }
+}
+
+/// `on`, a tube tangent to the plane `p` and to `wall`, rolled on to where `p` is moved by `t`: its centre circle
+/// keeps its distance from the wall, so it goes along the wall's own ruling as far as the plane rises. `None`
+/// where the three are not about one axis, or the tube would reach the axis.
+fn rolled_on(on: &Torus, p: &Plane, wall: &Surface, t: Vec3, zone: f64) -> Option<Torus> {
+    let (o, z) = (on.frame().origin(), on.frame().z().as_vec());
+    let size = on.major().mm() + on.minor().mm();
+    let (w, slope) = match wall {
+        Surface::Cylinder(c) => (c.frame(), 0.0),
+        Surface::Cone(c) => (c.frame(), c.slope_along_z()),
+        _ => return None,
+    };
+    let (q, a) = (w.origin(), w.z().as_vec());
+    let n = p.frame().z().as_vec();
+    let apart = (o - q).cross(a).length();
+    if apart > zone || z.cross(a).length() * size > zone || z.cross(n).length() * size > zone {
+        return None;
+    }
+    // (the plane is square to the axis: as far along the one as along the other)
+    let up = goes(n, t).mid() * n.dot(z).signum();
+    let major = on.major().mm() + slope * a.dot(z).signum() * up;
+    if major - on.minor().mm() <= zone {
+        return None;
+    }
+    let f = on.frame();
+    let frame = Frame::from_axes(o + z * up, f.x().as_vec(), z).ok()?;
+    Torus::new(frame, Length::from_mm(major), on.minor(), on.sense()).ok()
 }
 
 /// Whether `e` runs along the round `on`. A net that is no plane, cylinder, cone or ball: any of its

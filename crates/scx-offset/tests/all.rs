@@ -277,6 +277,7 @@ mod rib_in_a_hole;
 mod ridge_ends;
 mod ridge_frame_shell;
 mod rim_beside_upright;
+mod rim_goes_along;
 mod rim_tangent_chamfer;
 mod rim_through_holes;
 mod rims_stop_at_uprights;
