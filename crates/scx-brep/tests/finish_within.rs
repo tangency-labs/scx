@@ -10,16 +10,19 @@ use std::sync::Arc;
 use scx_brep::op::{Removal, Removed};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EntityKind, FaceId, FaceRecord, Fin,
-    FinishCause, LinePiece, LoopRecord, RegionId, ShellRecord, StructureCause, Unfinished, UseGeom,
-    VertexId,
+    FinishCause, LinePiece, LoopRecord, OrientationCause, RegionId, ShellRecord, StructureCause,
+    Unfinished, UseGeom, VertexId,
 };
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_testkit::bodies::{Kind, generate};
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::Surface;
+use scx_testkit::bodies::{Kind, bowed_prism, generate};
 
 type Finished = Result<(Brep, Changes), Box<Unfinished>>;
 /// A finish within a budget, and the one it must agree with.
@@ -444,6 +447,58 @@ fn the_points_of_a_written_boundary_are_paid_for() {
     let (few, many) = (of(16), of(4096));
     // Its points and knots in the compare, and both of them twice over in the region it keeps.
     assert!(many >= few + 4 * (4096 - 16) / 16, "{few}, {many}");
+}
+
+/// An upright prism with every face a spline one: no plane to hold the shell on one side of, and no
+/// point of a net inside a face, so its side shows in its volume alone.
+fn all_splines() -> Draft {
+    let outline = [[1.0, 2.0], [7.0, 1.0], [6.0, 5.0], [3.0, 3.5]];
+    let mut d = bowed_prism(&outline, 2.0, (0.25, [0.0, 2.0]), &doc()).unwrap();
+    let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
+    for id in faces {
+        let rec = d.face_mut(id).unwrap();
+        if !matches!(rec.surface, Surface::Plane(_)) {
+            continue;
+        }
+        let e = rec.uv_extent().unwrap();
+        let (u, v) = ([e.x_min(), e.x_max()], [e.y_min(), e.y_max()]);
+        let knots = |[a, b]: [f64; 2]| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let points = u.iter().flat_map(|&u| v.map(|v| (u, v))).map(|(u, v)| {
+            let p = rec.surface.point(Point2::new(u, v));
+            [p.x, p.y, p.z]
+        });
+        let net = Net::new(2, 2, points.collect()).unwrap();
+        let net = NurbsSurface::new(knots(u), knots(v), net, None).unwrap();
+        rec.surface = Surface::Nurbs(Arc::new(net));
+    }
+    d
+}
+
+/// The last of the checks, which side of each closed shell is outside, by a support plane and by the
+/// volume: found, and a body inside out refused, within a budget as without.
+#[test]
+fn the_side_of_a_shell_is_found_within_a_budget() {
+    for (d, label) in [
+        (generate(Kind::Block, 1, 2).unwrap().draft, "block"),
+        (all_splines(), "all splines"),
+    ] {
+        assert!(d.clone().finish(&doc()).is_ok(), "{label}");
+        let used = |k: usize| within(&WAYS[k], &d, u64::MAX).1;
+        let (whole, unoriented) = (used(0), used(1));
+        assert!(whole > unoriented, "{label}");
+        // every limit that ends in the check of the sides, which comes last but for what follows
+        holds(&d, |used| (unoriented.min(used)..used).collect(), label);
+        let mut inside_out = d.clone();
+        for id in d.faces().map(scx_brep::Face::id) {
+            inside_out.face_mut(id).unwrap().sides.reverse();
+        }
+        let cause = inside_out.clone().finish(&doc()).unwrap_err().cause;
+        let FinishCause::Orientation(OrientationCause::Inward { volume, .. }) = cause else {
+            panic!("{label}: {cause:?}");
+        };
+        assert!(volume > 0.0, "{label}: {volume}");
+        holds(&inside_out, spread, &format!("{label} inside out"));
+    }
 }
 
 /// What a finish costs grows as the body does: four times the faces, no more than some five times the
