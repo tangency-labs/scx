@@ -91,3 +91,85 @@ fn a_geodesic_s_steps_are_paid_for_after_its_foot() {
     assert_eq!(way(foot + 10).unwrap_err(), out(foot + 10));
     assert!((way(u64::MAX).unwrap().ran - 6.0).abs() < 1e-9);
 }
+
+/// A box longer across than the limit by less than a rounding, in its diagonal or in one side, whose
+/// length reads as the limit itself: it is not proved within it. One shorter by 1e-14 of it is.
+#[test]
+fn a_box_a_rounding_longer_than_the_limit_is_not_within_it() {
+    let most = 1e-6;
+    let over = |lo: [f64; 3], hi: [f64; 3]| {
+        Extent3d::from_bounds(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]).unwrap()
+    };
+    for b in [
+        over([0.0; 3], [most, 1e-20, 0.0]),
+        over([0.0, -1e-30, 0.0], [0.0, most, 0.0]),
+    ] {
+        assert_eq!(b.size().length().to_bits(), most.to_bits());
+        assert!(!is_within(&b, most), "{b:?}");
+    }
+    let near = most * (1.0 - 1e-14);
+    assert!(is_within(&over([0.0; 3], [near, 0.0, 0.0]), most));
+    assert!(is_within(
+        &over([0.0; 3], [0.6 * near, 0.0, 0.8 * near]),
+        most
+    ));
+    assert!(is_within(&over([1.0; 3], [1.0; 3]), most));
+}
+
+/// The stop a test wants set (its address), and the units paid at which [`paid`] sets it.
+static STOP_AT: std::sync::Mutex<Vec<(usize, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// A step is tried and paid for, `used` units in all.
+pub(super) fn paid(used: u64, stop: &Stop) {
+    let wanted = (std::ptr::from_ref(stop).addr(), used);
+    if STOP_AT.lock().unwrap().contains(&wanted) {
+        stop.set();
+    }
+}
+
+/// Issue #5061: from where a sheet's speed is least, the first step is halved over and over
+/// ([`STAGE_BENDS`]). Each try is a unit of the caller's budget, and the stop is read before the next:
+/// a budget that runs out at any of the first ten tries refuses there, and a stop set at one ends it
+/// with nothing more paid.
+#[test]
+fn a_step_halved_over_and_over_is_paid_for_and_can_be_stopped() {
+    let k = scx_nurbs::KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+    let across = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    // x = 0.00005 (u - 0.5) + 20 (u - 0.5)^3
+    let (end, slope) = (2.500025, 15.00005 / 3.0);
+    let xs = [-end, slope - end, end - slope, end];
+    let pts = (xs.iter().flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])).collect();
+    let net = scx_nurbs_surface::Net::new(4, 2, pts).unwrap();
+    let net = scx_nurbs_surface::NurbsSurface::new(k, across, net, None).unwrap();
+    let dom = net.domain();
+    let s = Surface::Nurbs(net.into());
+    let d = 1.6;
+    let run = |limit: Option<u64>, stop_at: Option<u64>| {
+        let stop = Stop::new();
+        let mut budget = limit.map_or_else(Budget::unlimited, Budget::new);
+        let mut shoot = Shoot::new(&s, &dom, None, d, Side::Left, 1e-5, &mut budget, &stop);
+        let (from, along) = (Point3::new(0.0, 0.5, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let (start, _, _) = shoot.leaving_point(from, along).unwrap();
+        let foot = shoot.budget.used();
+        let key = std::ptr::from_ref(&stop).addr();
+        STOP_AT.lock().unwrap().extend(stop_at.map(|at| (key, at)));
+        let end = shoot.integrate_over(start, FIRST_STEPS, d);
+        STOP_AT.lock().unwrap().retain(|(of, _)| *of != key);
+        (end, foot, shoot.budget.used())
+    };
+    let (end, foot, used) = run(None, None);
+    assert_eq!(end.unwrap().2, None);
+    assert!(used > foot + 11, "{foot} {used}");
+    // the first step is 0.1 long and the parameter runs 20000 a unit of length there, so even after
+    // ten halvings it is longer than the box: every try below is one of the first step
+    for tries in 1..=10 {
+        let limit = foot + tries;
+        let out = scx_num::budget::Exhausted { limit };
+        let (end, _, used) = run(Some(limit), None);
+        let refused = GeodesicOffsetError::Surface(SurfaceError::Exhausted(out));
+        assert_eq!((end.unwrap_err(), used), (refused, limit + 1), "{tries}");
+        let (end, _, used) = run(None, Some(limit));
+        let refused = GeodesicOffsetError::Surface(SurfaceError::Stopped);
+        assert_eq!((end.unwrap_err(), used), (refused, limit), "{tries}");
+    }
+}

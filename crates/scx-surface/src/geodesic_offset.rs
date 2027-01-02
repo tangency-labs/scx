@@ -20,7 +20,7 @@
 //!   one piece, where the equation is smooth (a rational circle's second derivatives jump at
 //!   its quarters). The steps are equal but where the parameter lines bend much over the
 //!   distance, near where a net's parameter runs out or close by a pole: shorter there, by the
-//!   bend at the step's start (`BENDS`; the pin's are all equal). The step count doubles from 16 until two
+//!   bend at the step's start (`BENDS`; the pin's are all equal) and along it (`STAGE_BENDS`). The step count doubles from 16 until two
 //!   successive end points lie within a tenth of the tolerance of each other (at most
 //!   [`MAX_STEPS`]). A geodesic crosses a periodic surface's seam; one leaving the parameter
 //!   box elsewhere is refused, and so is one whose way runs round a periodic surface more
@@ -60,6 +60,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -92,11 +93,23 @@ const MAX_CUTS: usize = 8;
 /// settle at 0.999 of the way. The two rules meet where `g` is half the distance, and the choice
 /// is the state's alone, so doubling the steps halves every one of them.
 const BENDS: f64 = 4.0;
+/// The bend is read where a step starts, and there it can be nothing where the speed along a
+/// parameter is least: the step is then far too long. One whose stages bend more than this is halved
+/// until they do not. Twice what a step may start with, so a step along which the bend grows as it
+/// does where a net's parameter runs out keeps its length. At a stage each parameter's line is read
+/// by that parameter's own speed as well: [`BENDS`] goes by the whole speed, of which a geodesic that
+/// crosses the slow place at a slant has only a part across it. That reading is how much the
+/// parameter's own line bends times its speed, with nothing divided by the speed: along the other
+/// parameter's line it is nothing, and a hair off next to nothing, so no step is shortened for it.
+const STAGE_BENDS: f64 = 2.0 * BENDS;
 /// The Newton corrections of a step's length to land on a break (the pin's `NEWTON_CUTS`).
 const NEWTON_CUTS: usize = 3;
 /// A break this small a fraction of a step from either end is not cut at (the pin's
 /// `CUT_MARGIN`).
 const CUT_MARGIN: f64 = 1e-9;
+/// How far past a side of the box, in the parameter, the surface is still read on a geodesic's
+/// way: a stage of a step lies past the step's end by the step's own error.
+const STAGE_PAST: f64 = 1e-4;
 
 /// Which side of a curve on a surface the offset lies on, about the surface's own normal
 /// (`S_u x S_v`): to the left of the curve's direction of travel (`n x t`), or to the right.
@@ -106,6 +119,18 @@ pub enum Side {
     Left,
     /// `-(n x t)`.
     Right,
+}
+
+/// How far past a side of the surface's box that is not a periodic seam a geodesic of an offset
+/// may end ([`geodesic_offset`], [`geodesic_end`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PastSide {
+    /// A tenth of the tolerance, square to the side: how near the end is known. A geodesic along a
+    /// side ends a rounding to either side of it.
+    Settled,
+    /// As far as the steps read the surface, `1e-4` of the parameter whatever its length: for a
+    /// caller that holds what it makes of the offset to the surface itself.
+    Read,
 }
 
 /// A curve offset along a surface ([`geodesic_offset`]).
@@ -140,7 +165,8 @@ pub enum GeodesicOffsetError {
     Singular,
     /// The curve has no tangent along the surface at a station.
     NoTangent,
-    /// A geodesic runs out of the surface's parameter box (not across a periodic seam).
+    /// A geodesic runs out of the surface's parameter box (not across a periodic seam). An
+    /// offset's may end past it as far as its [`PastSide`] says.
     LeavesSurface,
     /// A geodesic's end did not settle within [`MAX_STEPS`] steps, or one count of them ran to its
     /// cap (`MAX_CUTS`) before the geodesic's end.
@@ -168,6 +194,7 @@ impl From<SurfaceError> for GeodesicOffsetError {
 }
 /// `curve` over `interval` offset `distance` along `surface` (over its parameter box
 /// `domain`) to `side`, within `tolerance` where the measure allows (module notes).
+/// Its geodesics end no farther past the box than `past`.
 ///
 /// # Errors
 ///
@@ -184,6 +211,7 @@ pub fn geodesic_offset(
     interval: Extent1d,
     distance: Length,
     side: Side,
+    past: PastSide,
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
@@ -203,6 +231,7 @@ pub fn geodesic_offset(
         budget,
         stop,
     );
+    shoot.past = past;
     // Past the curve's radius of curvature on the surface the geodesics cross and the ends run
     // back against the curve's direction carried to them: the offset folds over itself. Each
     // chord is tested against the carried tangents at its own ends, in the tangent planes
@@ -235,8 +264,9 @@ pub fn geodesic_offset(
 /// unit tangent carried along the geodesic to that end: the point of `curve`'s offset along
 /// the surface at `t` ([`geodesic_offset`]) and the offset's own direction there, each to the
 /// integration's settling (a tenth of `tolerance`), not through the offset's fit (the pin's
-/// `curve::geodesic_offset::geodesic_end`). At a corner of `curve` the tangent is that of the piece
-/// `approach` names: [`Approach::Below`] where a stretch of the curve ends at `t`.
+/// `curve::geodesic_offset::geodesic_end`). It ends no farther past the box than `past`. At a corner
+/// of `curve` the tangent is that of the piece `approach` names: [`Approach::Below`] where a stretch
+/// of the curve ends at `t`.
 ///
 /// # Errors
 ///
@@ -251,6 +281,7 @@ pub fn geodesic_end(
     approach: Approach,
     distance: Length,
     side: Side,
+    past: PastSide,
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
@@ -259,7 +290,7 @@ pub fn geodesic_end(
     if !t.is_finite() {
         return Err(GeodesicOffsetError::Interval);
     }
-    Shoot::new(
+    let mut shoot = Shoot::new(
         surface,
         domain,
         Some(curve),
@@ -268,8 +299,9 @@ pub fn geodesic_end(
         tolerance,
         budget,
         stop,
-    )
-    .end_at(t, approach)
+    );
+    shoot.past = past;
+    shoot.end_at(t, approach)
 }
 
 /// The farthest `offset` (built by [`geodesic_offset`] for `curve` over `interval`) lies from
@@ -277,7 +309,8 @@ pub fn geodesic_end(
 /// pin's `curve::geodesic_offset::geodesic_offset_between`, `gap_at_quarters` and
 /// `station_params`): an interpolating cubic can pass through the middles and still stray
 /// between them. [`geodesic_offset`] now reads the quarters too while it fits (the pin reads
-/// only the middles), so this re-reads what it measured. Measured, not proved.
+/// only the middles), so this re-reads what it measured. Measured, not proved. Its geodesics end as
+/// [`PastSide::Settled`] says.
 ///
 /// # Errors
 ///
@@ -666,6 +699,11 @@ fn within(ivl: Extent1d, t: f64) -> Approach {
     }
 }
 
+/// Whether `b` is proved no longer across than `most`: its diagonal, rounded outward.
+fn is_within(b: &Extent3d, most: f64) -> bool {
+    b.radius_upper(b.min()) <= most
+}
+
 /// A distance and a tolerance in mm, each refused unless finite and positive.
 fn checked(distance: Length, tolerance: Length) -> Result<(f64, f64), GeodesicOffsetError> {
     let (distance, tolerance) = (distance.mm(), tolerance.mm());
@@ -789,6 +827,8 @@ struct Shoot<'a> {
     curve: Option<&'a Curve>,
     distance: f64,
     side: Side,
+    /// How far past the box an offset's geodesic may end.
+    past: PastSide,
     /// How close two successive end points must lie for the integration to have settled.
     settle: f64,
     budget: &'a mut Budget,
@@ -836,12 +876,14 @@ pub fn spans_period(side: Extent1d, period: f64) -> bool {
 /// direction there, and the length it ran where it stopped at a side of the box.
 type Ran = (Point2, (f64, f64), Option<f64>);
 
-/// A state's step: `None` where one of its stages lies outside the box.
-type Stepped = Result<Option<[f64; 4]>, GeodesicOffsetError>;
+/// A state's step and the most the parameter lines bend at its stages ([`STAGE_BENDS`]): `None`
+/// where one of them lies outside the box.
+type Stepped = Result<Option<([f64; 4], f64)>, GeodesicOffsetError>;
 
 /// A state's rates `(u', v', u'', v'')` along its geodesic, and how much the parameter lines
-/// bend there ([`BENDS`]); `None` outside the box.
-type Rates = Result<Option<([f64; 4], f64)>, GeodesicOffsetError>;
+/// bend there, where a step starts ([`BENDS`]) and at its stages ([`STAGE_BENDS`]); `None` outside
+/// the box.
+type Rates = Result<Option<([f64; 4], [f64; 2])>, GeodesicOffsetError>;
 
 impl<'a> Shoot<'a> {
     #[allow(clippy::too_many_arguments)] // the shot's inputs
@@ -870,6 +912,7 @@ impl<'a> Shoot<'a> {
             curve,
             distance,
             side,
+            past: PastSide::Settled,
             settle: tolerance * 0.1,
             budget,
             stop,
@@ -879,12 +922,60 @@ impl<'a> Shoot<'a> {
 
 impl Shoot<'_> {
     /// `uv` taken into the parameter box, across a periodic surface's seam where it runs over
-    /// one; `None` where it lies outside the box.
+    /// one; `None` where it lies outside the box by more than [`STAGE_PAST`].
     fn inside(&self, uv: Point2) -> Option<Point2> {
         let (inside, at) =
             self.domain
-                .contains_periodic_point(uv, self.periods.0, self.periods.1, 0.0);
+                .contains_periodic_point(uv, self.periods.0, self.periods.1, STAGE_PAST);
         inside.then_some(at)
+    }
+
+    /// Whether an offset's geodesic may end at `uv`, taken into the box ([`Shoot::inside`]): no
+    /// farther past a side than [`Shoot::past`] says. Settled, the surface is proved to run no
+    /// farther than that from `uv` back to the side ([`Shoot::runs_to`]): to the side's point at the
+    /// same other parameter, or on a sheet slanted to the side to the one square to it. The speed
+    /// across the side at `uv` alone does not tell: it may fall to nothing on the way out.
+    // perf: a point, a jet and up to four enclosures more, only for an end outside the box.
+    fn may_end(&self, uv: Point2) -> bool {
+        if self.past == PastSide::Read {
+            return true;
+        }
+        let (u, v) = (self.domain.x_interval(), self.domain.y_interval());
+        // a seam is no side
+        let held = |x: f64, side: Extent1d, period: f64| {
+            if period > 0.0 { x } else { side.clamp_value(x) }
+        };
+        let in_box =
+            |p: Point2| Point2::new(held(p.x, u, self.periods.0), held(p.y, v, self.periods.1));
+        let at = in_box(uv);
+        if at == uv || self.runs_to(uv, at) {
+            return true;
+        }
+        let jet = self.surface.jet::<1>(at, [Approach::Above; 2]);
+        let out = self.surface.point(uv) - self.surface.point(at);
+        let along = |i: usize, j: usize| {
+            (jet.get(i, j).map(|d| out.dot(d) / d.dot(d)))
+                .filter(|x| x.is_finite())
+                .unwrap_or(0.0)
+        };
+        // past both, the nearest is taken to be the corner
+        let square = match (at.x == uv.x, at.y == uv.y) {
+            (true, false) => Point2::new(at.x + along(1, 0), at.y),
+            (false, true) => Point2::new(at.x, at.y + along(0, 1)),
+            _ => return false,
+        };
+        self.runs_to(uv, in_box(square))
+    }
+
+    /// Whether the surface is proved to run no farther than the settling distance from `from` to
+    /// `to`: the straight way between them by the partials over the box it crosses
+    /// ([`Surface::displacement`]), or all of the surface over that box lies in one no longer
+    /// across (a procedural surface, whose partials that does not read).
+    fn runs_to(&self, from: Point2, to: Point2) -> bool {
+        let surface = self.surface.exact();
+        let over = || surface.box_over(Extent2d::hull([from, to])?);
+        (surface.displacement(from, to)).is_some_and(|far| far <= self.settle)
+            || over().is_some_and(|b| is_within(&b, self.settle))
     }
 
     /// Whether the geodesics stop where they leave the box, across a side that is not a
@@ -1134,16 +1225,39 @@ impl Shoot<'_> {
         let (da, db) = ((g * ru - f * rv) / det, (e * rv - f * ru) / det);
         // |S_u a' + S_v b'|, by the equations a' and b' solve; a rounding may leave it below 0
         let bend = (da * ru + db * rv).max(0.0).sqrt();
-        Ok(Some(([a, b, da, db], bend)))
+        // how fast each parameter's own line changes that parameter's rate, by the rate itself
+        let own_u = (g * d.su.dot(d.suu) - f * d.sv.dot(d.suu)) / det * a;
+        let own_v = (e * d.sv.dot(d.svv) - f * d.su.dot(d.svv)) / det * b;
+        let at_stage = bend.max(own_u.abs()).max(own_v.abs());
+        Ok(Some(([a, b, da, db], [bend, at_stage])))
+    }
+
+    /// Refused once the caller has set the stop.
+    fn go_on(&self) -> Result<(), GeodesicOffsetError> {
+        (self.stop.check()).map_err(|_| GeodesicOffsetError::Surface(SurfaceError::Stopped))
+    }
+
+    /// How much the parameter lines bend where the straight way in the parameters from state `s` to
+    /// `next` meets the box's side, for a step that ran out of it; nothing where that is not read.
+    fn bend_at_side(&self, s: [f64; 4], next: [f64; 4]) -> f64 {
+        let f = self.side_on_way(s, next).map_or(1.0, |(f, _, _)| f);
+        let mut at = s;
+        for (x, to) in at.iter_mut().zip(next) {
+            *x += f * (to - *x);
+        }
+        let read = self.rate(at, s).ok().flatten();
+        read.map_or(0.0, |(_, [_, bend])| bend)
     }
 
     /// One Runge-Kutta step of length `h` from state `s`, whose rates are `k1` (`None`: outside
-    /// the box), its stages and end holding the parameters [`Shoot::held`] names; `None` where a
-    /// stage lies outside the box. Each step tried is one unit of the budget, kept or not.
+    /// the box), its stages and end holding the parameters [`Shoot::held`] names, and the most the parameter
+    /// lines bend at its stages; `None` where a stage lies outside the box. Each step tried is one unit of the budget, kept or not.
     fn step(&mut self, s: [f64; 4], k1: Option<[f64; 4]>, h: f64) -> Stepped {
         self.budget
             .charge(1)
             .map_err(|e| GeodesicOffsetError::Surface(SurfaceError::Exhausted(e)))?;
+        #[cfg(test)]
+        tests::paid(self.budget.used(), self.stop);
         let add = |s: [f64; 4], r: [f64; 4], f: f64| {
             let mut out = s;
             for (x, r) in out.iter_mut().zip(r) {
@@ -1163,20 +1277,20 @@ impl Shoot<'_> {
         let Some(k1) = k1 else {
             return Ok(None);
         };
-        let Some((k2, _)) = self.rate(pin(add(s, k1, 0.5 * h)), s)? else {
+        let Some((k2, [_, b2])) = self.rate(pin(add(s, k1, 0.5 * h)), s)? else {
             return Ok(None);
         };
-        let Some((k3, _)) = self.rate(pin(add(s, k2, 0.5 * h)), s)? else {
+        let Some((k3, [_, b3])) = self.rate(pin(add(s, k2, 0.5 * h)), s)? else {
             return Ok(None);
         };
-        let Some((k4, _)) = self.rate(pin(add(s, k3, h)), s)? else {
+        let Some((k4, [_, b4])) = self.rate(pin(add(s, k3, h)), s)? else {
             return Ok(None);
         };
         let mut next = s;
         for (((x, a), (b, c)), d) in next.iter_mut().zip(k1).zip(k2.into_iter().zip(k3)).zip(k4) {
             *x += h / 6.0 * (a + 2.0 * b + 2.0 * c + d);
         }
-        Ok(Some(pin(next)))
+        Ok(Some((pin(next), b2.max(b3).max(b4))))
     }
 
     /// The end of the geodesic of length `distance` from state `start` in `steps` steps of the
@@ -1225,9 +1339,7 @@ impl Shoot<'_> {
             if !(left > CUT_MARGIN * h) {
                 break;
             }
-            self.stop
-                .check()
-                .map_err(|_| GeodesicOffsetError::Surface(SurfaceError::Stopped))?;
+            self.go_on()?;
             // on a side of the box, moving out: a geodesic from a point leaves the surface
             // here (moving out slower, its step holds it on the side)
             if self.stops_at_sides() && self.leaving(s, left)? {
@@ -1236,15 +1348,15 @@ impl Shoot<'_> {
             // the state's rates, once for every step tried from it, and the step they allow
             let (k1, bend) = self.rate(s, s)?.unzip();
             #[allow(clippy::cast_precision_loss)] // at most MAX_STEPS
-            let bends = bend.unwrap_or(0.0) * steps as f64;
-            let hh = if bends * h > BENDS { BENDS / bends } else { h }.min(left);
+            let bends = bend.map_or(0.0, |[bend, _]| bend) * steps as f64;
+            let mut hh = if bends * h > BENDS { BENDS / bends } else { h }.min(left);
             // a step one of whose stages runs out of the box: an offset's geodesic leaves the
             // surface (refused); one from a point is cut where the state's own direction meets
             // the box's side, or a break before it
-            let (next, out) = match self.step(s, k1, hh)? {
-                Some(next) => (next, false),
-                None if !self.stops_at_sides() => return Err(leaves()),
-                None => {
+            let (next, out) = loop {
+                let (next, out, bend) = if let Some((next, bend)) = self.step(s, k1, hh)? {
+                    (next, false, bend)
+                } else {
                     let [u, v, a, b] = s;
                     let mut next = [u + hh * a, v + hh * b, a, b];
                     for (x, at) in next.iter_mut().zip(self.held(s)) {
@@ -1252,7 +1364,19 @@ impl Shoot<'_> {
                             *x = at;
                         }
                     }
-                    (next, true)
+                    (next, true, self.bend_at_side(s, next))
+                };
+                // far too long for how the parameter lines bend on its way, whether it ran out of
+                // the box or not ([`STAGE_BENDS`]); by the step count, so more steps are shorter
+                #[allow(clippy::cast_precision_loss)] // at most MAX_STEPS
+                let bends = bend * steps as f64 * hh;
+                if bends > STAGE_BENDS && bends.is_finite() {
+                    self.go_on()?;
+                    hh *= 0.5;
+                } else if out && !self.stops_at_sides() {
+                    return Err(leaves());
+                } else {
+                    break (next, out);
                 }
             };
             let mut cut_at = self.first_break(s, next, (left / hh).min(1.5))?;
@@ -1266,7 +1390,7 @@ impl Shoot<'_> {
                 // where the step meets the break: Newton's rule on the parameter along the
                 // geodesic, its rate the state's own (du/ds, dv/ds)
                 let mut cut = (f * hh).min(left);
-                let mut part = self.step(s, k1, cut)?.ok_or_else(leaves)?;
+                let (mut part, _) = self.step(s, k1, cut)?.ok_or_else(leaves)?;
                 for _ in 0..NEWTON_CUTS {
                     let (Some(x), Some(rate)) = (part.get(axis), part.get(axis + 2)) else {
                         break;
@@ -1276,7 +1400,7 @@ impl Shoot<'_> {
                         break;
                     }
                     cut = (cut + fix).max(0.0).min(left);
-                    part = self.step(s, k1, cut)?.ok_or_else(leaves)?;
+                    (part, _) = self.step(s, k1, cut)?.ok_or_else(leaves)?;
                 }
                 s = part;
                 if let Some(x) = s.get_mut(axis) {
@@ -1320,30 +1444,60 @@ impl Shoot<'_> {
     }
 
     /// The foot `uv` of a station, put on a break of the surface it lies within the settling
-    /// distance of (a tenth of the tolerance, across the break): a curve along a joint of the
+    /// distance of (a tenth of the tolerance): a curve along a joint of the
     /// surface (the edge a surface was continued past) has its feet a rounding to either side of
     /// it, and a geodesic started a rounding short of the break would read its first stage's
     /// second derivatives behind it, an error of the first order in the step that no halving
     /// brings to a tenth of the tolerance and that differs from station to station. On the break
     /// the piece is read by the geodesic's own direction ([`Shoot::derivs`]).
-    // perf: one break query per parameter per station.
+    ///
+    /// The speed at `uv` only says where to look: it may grow on the way, so the foot is moved only
+    /// where the surface is proved to run no farther than that, both parameters' moves together
+    /// ([`Shoot::runs_to`]), and never to where no geodesic leaves. The nearest break comes first,
+    /// whichever parameter it is across.
+    // perf: one break query per parameter per station, and for each break beside the foot (the
+    // nearest on either side, so at most four) up to two enclosures and a jet.
     fn on_break(&self, uv: Point2) -> Result<Point2, GeodesicOffsetError> {
         let d = self.derivs(uv, (0.0, 0.0))?;
-        let put = |axis: ParamAxis, x: f64, speed: f64| -> Result<f64, GeodesicOffsetError> {
-            let near = self.settle / speed;
-            if !near.is_finite() {
-                return Ok(x);
+        let mut near = Vec::new();
+        for (axis, x, speed) in [
+            (ParamAxis::U, uv.x, d.su.length()),
+            (ParamAxis::V, uv.y, d.sv.length()),
+        ] {
+            let reach = self.settle / speed;
+            if !reach.is_finite() {
+                continue;
             }
-            Ok(breaks_of(self.surface, axis, x - near, x + near)
-                .ok_or(GeodesicOffsetError::Winds)?
-                .into_iter()
-                .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
-                .unwrap_or(x))
-        };
-        Ok(Point2::new(
-            put(ParamAxis::U, uv.x, d.su.length())?,
-            put(ParamAxis::V, uv.y, d.sv.length())?,
-        ))
+            let breaks = breaks_of(self.surface, axis, x - reach, x + reach)
+                .ok_or(GeodesicOffsetError::Winds)?;
+            // one behind another is farther along the surface too
+            let below = breaks.iter().rfind(|&&at| at <= x);
+            let above = breaks.iter().find(|&&at| at > x);
+            near.extend(
+                (below.into_iter().chain(above)).map(|&at| ((at - x).abs() * speed, axis, at)),
+            );
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut u, mut v) = (None, None);
+        for (_, axis, at) in near {
+            let (to_u, to_v) = match axis {
+                ParamAxis::U if u.is_none() => (Some(at), v),
+                ParamAxis::V if v.is_none() => (u, Some(at)),
+                _ => continue,
+            };
+            let to = Point2::new(to_u.unwrap_or(uv.x), to_v.unwrap_or(uv.y));
+            if to == uv || (self.runs_to(uv, to) && self.leaves_from(to)) {
+                (u, v) = (to_u, to_v);
+            }
+        }
+        Ok(Point2::new(u.unwrap_or(uv.x), v.unwrap_or(uv.y)))
+    }
+
+    /// Whether the surface has a normal at `uv` and a parameter direction for each tangent there,
+    /// as a geodesic's start needs.
+    fn leaves_from(&self, uv: Point2) -> bool {
+        self.derivs(uv, (0.0, 0.0))
+            .is_ok_and(|d| d.det().is_ok() && d.su.cross(d.sv).normalized().is_some())
     }
 
     /// The foot of `p` in the box. One past a side of the box is the side's own point where that lies
@@ -1498,6 +1652,9 @@ impl Shoot<'_> {
             let d = self.derivs(end, (-a, -b))?;
             let next = d.p;
             if next.distance(last) <= self.settle {
+                if !self.may_end(end) {
+                    return Err(GeodesicOffsetError::LeavesSurface);
+                }
                 let n: Vec3 =
                     d.su.cross(d.sv)
                         .normalized()
