@@ -1315,8 +1315,8 @@ fn shared(
 }
 
 /// Whether `c` and `d`, found to share a stretch, are that stretch whole: the same ends
-/// (or both a whole turn with none), and each shown to lie within `coin` of the other between them
-/// ([`keeps_to`]), or of the ends they share, which each cut's own may be `coin` from.
+/// (or both a whole turn with none), and each shown to lie within `coin` of the other between its ends
+/// ([`keeps_to`], else [`Curve::proved_near`]). The answer is the same whichever comes first.
 fn same_stretch(
     c: &Cut,
     d: &Cut,
@@ -1348,10 +1348,16 @@ fn same_stretch(
     if keeps_to(c, c.t, d, coin, budget, stop)? && keeps_to(d, d.t, c, coin, budget, stop)? {
         return Ok(true);
     }
-    let balls = [c.t.min(), c.t.max()].map(|t| (c.curve.point(t), coin));
-    (c.curve)
-        .proved_together(&c.t, &d.curve, &d.t, coin, &balls, budget, stop)
-        .map_err(|e| of_curve(&e))
+    // Each way with the balls round the other's ends, which are places of the other: in a ball round
+    // its own end a cut is near itself, and may be farther than `coin` from the other.
+    for (x, y) in [(c, d), (d, c)] {
+        let balls = [y.t.min(), y.t.max()].map(|t| (y.curve.point(t), coin));
+        let near = (x.curve).proved_near(&x.t, &y.curve, &y.t, coin, &balls, budget, stop);
+        if !near.map_err(|e| of_curve(&e))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether two pieces of one curve (two arcs of one circle, two stretches of one line, two
@@ -2735,6 +2741,34 @@ mod tests {
         Curve::Nurbs(Arc::new(
             NurbsCurve::new(knots, net.collect(), None).unwrap(),
         ))
+    }
+
+    /// The cut that runs from the origin out to 9.5e-6 and back to the x axis at `d`, then along it to 3, and the line from
+    /// half of `d` on: at t = 0.45 the cut is 1.032e-5 from the line's start, its nearest place, though
+    /// within 1e-5 of its own start. They are not one cut, whichever comes first and runs which way.
+    #[test]
+    fn a_cut_near_its_own_start_alone_is_not_beside_the_other() {
+        let (d, h) = (9.99e-6, 12.8e-6);
+        let out = [[0.0, 0.0], [0.005 * d, h], [0.010 * d, h]];
+        let on = [[d, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]];
+        let net = out.into_iter().chain(on).map(|[x, y]| [x, y, 0.0]);
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 5.0, 5.0, 5.0, 5.0];
+        let knots = KnotVector::new(3, knots).unwrap();
+        let bent = NurbsCurve::new(knots, net.collect(), None).unwrap();
+        let bent = Curve::Nurbs(Arc::new(bent));
+        let (from, to) = (Point3::new(0.5 * d, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0));
+        let out = bent.point(0.45);
+        assert!(out.distance(Point3::ORIGIN) < 1e-5 && out.distance(from) > 1.03e-5);
+        let face = FaceId::from_raw(0);
+        let bent = a_cut(0, face, bent, Extent1d::new(0.0, 5.0).unwrap(), [0, 1]);
+        for (a, b, ends) in [(from, to, [0, 1]), (to, from, [1, 0])] {
+            let line = Curve::Line(scx_curve::Line::new(a, b - a).unwrap());
+            let line = a_cut(1, face, line, Extent1d::new(0.0, 1.0).unwrap(), ends);
+            for (c, d) in [(&bent, &line), (&line, &bent)] {
+                let one = same_stretch(c, d, 1e-5, &mut Budget::unlimited(), &Stop::new());
+                assert!(!one.unwrap());
+            }
+        }
     }
 
     /// A stretch whose start, middle and end are beside each other can leave them between: the cut out by 2.9e-4 and back

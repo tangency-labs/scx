@@ -2448,11 +2448,11 @@ fn sheets_from_a_hole_to_the_side_part_the_face_together() {
 /// it the spline stays within 1e-5 of the sheet's start, level or out by 5.8e-6 and back: the block's top and a rod's
 /// side are parted once, in either order, by one edge of both. Where it runs out by 2.9e-4 there, to one side
 /// and back to the other in less than 1e-5 of x, it is not the sheet's cut: what lies between is too thin to
-/// keep, so the two pieces by hand or a refusal by name, and no other count.
+/// keep, so the two pieces by hand or a refusal by name, and no other count. So where it runs out by 9.5e-6,
+/// within 1e-5 of its own start and not of the sheet. Either order gives the same of the two.
 #[test]
 fn a_hairpin_before_a_sheets_cut_parts_the_face_once() {
     let doc = Document::default();
-    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
     let n = [0.0, -1.0, 0.0];
     let body = cuboid([0.0, -5.0, 0.0], [3.0, 5.0, 10.0], doc);
     let top = (face_at(&body, 2, 10.0), body, [15.0, 15.0]);
@@ -2473,18 +2473,22 @@ fn a_hairpin_before_a_sheets_cut_parts_the_face_once() {
         ("rod", on_x(PI / 2.0)),
         ("seam", on_x(0.6131)),
     ] {
-        for (d, h) in [
-            (5e-6, 0.0),
-            (9e-6, 0.0),
-            (5e-6, 2e-5),
-            (5e-6, 0.001),
-            (9e-6, 0.001),
+        let there_and_back = |d: f64, h: f64| (d, h, [[d / 3.0, h], [2.0 * d / 3.0, -h]], 2.0);
+        let (d, h) = (9.99e-6, 12.8e-6);
+        for (d, h, [p, q], last) in [
+            there_and_back(5e-6, 0.0),
+            there_and_back(9e-6, 0.0),
+            there_and_back(5e-6, 2e-5),
+            there_and_back(5e-6, 0.001),
+            there_and_back(9e-6, 0.001),
+            (d, h, [[0.005 * d, h], [0.010 * d, h]], 5.0),
         ] {
-            let xy = [[0.0, 0.0], [d / 3.0, h], [2.0 * d / 3.0, -h], [d, 0.0]];
+            let xy = [[0.0, 0.0], p, q, [d, 0.0]];
+            let knots = [[0.0; 4].as_slice(), &[1.0; 3], &[last; 4]].concat();
             let xy = xy.into_iter().chain([[1.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
             let net = xy.flat_map(|[x, y]| [[x, y, 9.0], [x, y, 11.0]]);
             let net = scx_nurbs_surface::Net::new(7, 2, net.collect()).unwrap();
-            let along = scx_nurbs::KnotVector::new(3, knots.clone()).unwrap();
+            let along = scx_nurbs::KnotVector::new(3, knots).unwrap();
             let up = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
             let bent = scx_nurbs_surface::NurbsSurface::new(along, up, net, None).unwrap();
             let bent = Surface::Nurbs(std::sync::Arc::new(bent));
@@ -2499,10 +2503,12 @@ fn a_hairpin_before_a_sheets_cut_parts_the_face_once() {
                 sheet: &strip,
                 facing: sf[0],
             };
-            for tools in [[Tool::Surface(&bent), flat], [flat, Tool::Surface(&bent)]] {
-                let told = cut(&body, &[face], &tools);
+            let bent = Tool::Surface(&bent);
+            let told = [[bent, flat], [flat, bent]].map(|tools| cut(&body, &[face], &tools));
+            assert_eq!(told[0].is_ok(), told[1].is_ok(), "{name} {d} {h}: {told:?}");
+            for told in told {
                 if let (true, Err(BooleanError::Unsupported(_) | BooleanError::Refused(_))) =
-                    (h > 1e-4, &told)
+                    (h > 1e-4 || last > 2.0, &told)
                 {
                     continue;
                 }
