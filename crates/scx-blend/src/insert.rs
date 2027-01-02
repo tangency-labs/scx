@@ -7600,7 +7600,7 @@ pub(crate) fn picked_whole(
     }
     // on one allowance with that search and the readings before it, whose work is in the report too
     let read = cx.scratch.charged().saturating_sub(since);
-    let mut left = cx.settings.budget();
+    let mut left = cx.budget();
     left.record(read);
     let mut made = cx.metered(&mut left, |cx| {
         past_touching_rims(body, asks, opts, earlier, cx)
