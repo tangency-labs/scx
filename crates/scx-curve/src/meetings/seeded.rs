@@ -932,9 +932,10 @@ impl Search<'_, '_> {
     /// touch or overlap become one, a point at or inside a range is taken into it, and
     /// duplicates (parameters within a ten-thousandth of the curves' natural intervals) are
     /// given once; and more work needed unless the leading run of ranges covers all of either
-    /// range of `ivl`. The pin skips a point named at the wrong end of a closed seam; here a
-    /// point that is one meeting with a point already taken is skipped ([`Search::same`]
-    /// names seams both ways).
+    /// range of `ivl`, the second with no hole between them (the pin takes the least and the
+    /// greatest parameter there, and so loses a crossing in a hole). The pin skips a point named
+    /// at the wrong end of a closed seam; here a point that is one meeting with a point already
+    /// taken is skipped ([`Search::same`] names seams both ways).
     ///
     /// The budget pays for the walks over the points taken and the answers held ([`Looks`]), and
     /// the stop is asked in them.
@@ -981,7 +982,13 @@ impl Search<'_, '_> {
                 _ => out.points.push(pair(s.start())),
             }
         }
-        let mut run: Option<[[f64; 2]; 2]> = None;
+        // The list is in order to within its sort's band only: of a range split at a point a hair from
+        // its start, the part from the point can stand first.
+        looks.take::<CurveError>(out.ranges.len(), self.budget, self.stop)?;
+        (out.ranges).sort_by(|[x, _], [y, _]| x.t[0].total_cmp(&y.t[0]));
+        // The run's stretch of the first curve, and of the second while its ranges leave no hole there:
+        // what lies in a hole is in no range, and can still cross the first curve.
+        let mut run: Option<([f64; 2], Option<[f64; 2]>)> = None;
         for [s, e] in &out.ranges {
             let (lo, hi) = (s.t[1].min(e.t[1]), s.t[1].max(e.t[1]));
             match run {
@@ -991,20 +998,23 @@ impl Search<'_, '_> {
                     if !are_same(s.t[0], ivl[0].min()) && !on_end {
                         break;
                     }
-                    run = Some([[s.t[0], e.t[0]], [lo, hi]]);
+                    run = Some(([s.t[0], e.t[0]], Some([lo, hi])));
                 }
-                Some([r1, r2]) => {
+                Some((r1, r2)) => {
                     if !are_same(s.t[0], r1[1]) {
                         break;
                     }
-                    run = Some([[r1[0], e.t[0]], [r2[0].min(lo), r2[1].max(hi)]]);
+                    let meets = |r: &[f64; 2]| {
+                        (lo <= r[1] || are_same(lo, r[1])) && (r[0] <= hi || are_same(r[0], hi))
+                    };
+                    let on_second = r2.filter(meets).map(|r| [r[0].min(lo), r[1].max(hi)]);
+                    run = Some(([r1[0], e.t[0]], on_second));
                 }
             }
         }
-        out.more = !run.is_some_and(|[r1, r2]| {
-            ((r1[1] - r1[0]) - ivl[0].length()).abs() < EFF_ZERO
-                || ((r2[1] - r2[0]) - ivl[1].length()).abs() < EFF_ZERO
-        });
+        let covers = |r: [f64; 2], over: Extent1d| ((r[1] - r[0]) - over.length()).abs() < EFF_ZERO;
+        out.more = !run
+            .is_some_and(|(r1, r2)| covers(r1, ivl[0]) || r2.is_some_and(|r2| covers(r2, ivl[1])));
         Ok(out)
     }
 
@@ -1157,6 +1167,111 @@ mod tests {
         assert_eq!(split.points.len(), 1, "{split:?}");
         assert_eq!(split.points[0].t, [0.5, 0.5]);
         assert!(split.more);
+    }
+
+    /// The second curve runs against the first from its end at 0, a thousand times as fast in its
+    /// parameter. A tight point half a millionth from the start ties with the range's start in the first
+    /// parameter and is lower in the second, so the part from the point stands first in the sorted list. The two parts cover both
+    /// curves all the same, whichever of the two is added last: nothing is left to solve.
+    #[test]
+    fn a_range_split_near_its_start_still_covers_the_curves() {
+        let line = |from: f64, to: f64| {
+            let knots = vec![from, from, to, to];
+            let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+            let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let (a, b) = (line(0.0, 1.0), line(-1000.0, 0.0));
+        let whole = [e(0.0, 1.0), e(-1000.0, 0.0)];
+        let at = |t: f64, gap: f64| Pair {
+            t: [t, -1000.0 * t],
+            gap,
+        };
+        let part = |points: Vec<Pair>, ranges: Vec<[Pair; 2]>| Coincidence {
+            points,
+            ranges,
+            more: true,
+        };
+        for point_last in [true, false] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut search = Search {
+                c: whole.map(|x| Ranged::new(if x == whole[0] { &a } else { &b }, x, 1e-5)),
+                reach: 1e-5,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let mut parts = vec![
+                part(vec![], vec![[at(0.0, 5e-6), at(1.0, 5e-6)]]),
+                part(vec![at(5e-7, 1e-9)], vec![]),
+            ];
+            if !point_last {
+                parts.reverse();
+            }
+            let out = search.merged(parts, whole).unwrap();
+            assert!(!out.more, "{point_last}");
+            let ends: Vec<_> = out.ranges.iter().map(|r| r.map(|p| p.t[0])).collect();
+            assert_eq!(ends, [[0.0, 5e-7], [5e-7, 1.0]], "{point_last}");
+        }
+    }
+
+    /// Two ranges that follow each other on the first curve cover the second only where they leave no
+    /// part of it out: with a hole between them, or a part at its end, there is more to solve. Both
+    /// ways along the second curve, and both orders of adding.
+    #[test]
+    fn ranges_with_a_hole_on_the_second_curve_do_not_cover_it() {
+        let line = |to: f64| {
+            let knots = vec![0.0, 0.0, to, to];
+            let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+            let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let (a, b) = (line(3.0), line(1.0));
+        let whole = [e(0.0, 3.0), e(0.0, 1.0)];
+        // the two ranges on the second curve, and whether they cover it
+        let cases = [
+            ([[0.625, 1.0], [0.0, 0.375]], false),
+            ([[0.625, 1.0], [0.0, 0.625]], true),
+            ([[0.0, 0.5], [0.5, 1.0]], true),
+            ([[0.0, 0.5], [0.5, 0.9]], false),
+            ([[0.0, 0.5], [0.5 + 1e-9, 1.0]], false),
+        ];
+        for (k, (on_b, covers)) in cases.into_iter().enumerate() {
+            for mirrored in [false, true] {
+                for swapped in [false, true] {
+                    let at = |t: f64, s: f64| Pair {
+                        t: [t, if mirrored { 1.0 - s } else { s }],
+                        gap: 5e-6,
+                    };
+                    let [x, y] = on_b;
+                    let mut parts: Vec<_> = [
+                        [at(1.0, x[0]), at(1.5, x[1])],
+                        [at(1.5, y[0]), at(2.0, y[1])],
+                    ]
+                    .into_iter()
+                    .map(|r| Coincidence {
+                        points: vec![],
+                        ranges: vec![r],
+                        more: true,
+                    })
+                    .collect();
+                    if swapped {
+                        parts.reverse();
+                    }
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let mut search = Search {
+                        c: [
+                            Ranged::new(&a, whole[0], 1e-5),
+                            Ranged::new(&b, whole[1], 1e-5),
+                        ],
+                        reach: 1e-5,
+                        budget: &mut budget,
+                        stop: &stop,
+                    };
+                    let out = search.merged(parts, whole).unwrap();
+                    assert_eq!(out.more, !covers, "{k} {mirrored} {swapped}: {out:?}");
+                }
+            }
+        }
     }
 
     /// Many ranges in three parts: 4,096 apart, one of them 65 times more, and one new. The repeats

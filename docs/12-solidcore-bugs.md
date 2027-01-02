@@ -50,6 +50,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-beside-a-split-face-keeps-its-axis`](#round-beside-a-split-face-keeps-its-axis): a round moved by itself beside a face split in two turns about its old axis and leaves the faces it rolls on, with no word.
 - [`wall-at-a-fold-s-corner-moved-loses-a-wedge`](#wall-at-a-fold-s-corner-moved-loses-a-wedge): a wall moved beside an inside corner where the top or the floor folds comes out short of a small wedge at the corner.
 - [`post-a-hair-through-a-small-ball-negative-cut`](#post-a-hair-through-a-small-ball-negative-cut): a post that comes 1e-6 through the wall of a ball of radius 0.1, cut out of it, leaves a negative volume, and the two joined weigh too little.
+- [`tight-point-ahead-of-its-range-is-lost`](#tight-point-ahead-of-its-range-is-lost): in the sorted list of an intersection's answers, an exact point inside a looser stretch splits it or vanishes in it, by which of the two stands first.
 - [`twisted-flute-on-the-bar-s-wall-refused-one-way-round`](#twisted-flute-on-the-bar-s-wall-refused-one-way-round): a twisted flute cut from a bar whose wall it touches is refused for one direction of the twist and built for the other.
 - [`blind-hole-closed-by-growing-keeps-its-place-empty`](#blind-hole-closed-by-growing-keeps-its-place-empty): a plate grown on every side by its blind round hole's radius or more comes out as much as 94 mm3 of 9375 short, with no word.
 - [`round-ends-that-pass-each-other-kept`](#round-ends-that-pass-each-other-kept): an inside corner's upright edge rounded so wide that its two ends, on chamfers at the bottom and the top, pass each other gives a body said to be sound, a little too light.
@@ -10662,8 +10663,28 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: two solutions with the first parameter -2 and the second parameters 1 and 3, added by the first two or by all parameters.
 - Truth: the first parameters are equal, so the second ones decide: 1, then 3, in whatever order they are added.
 - solidcore (58b1877ee3, by reading, not run): `SolutionArray::add_sorted_solution` compares within `(1 + held) * 1e-6`, which is negative below -1. Neither number ties with the other, and the one added last goes first. `GlobalSolve::add_sorted_solution` has the same band.
-- scx: `solution::add_sorted` compares within `(1 + |held|) * 1e-6`. `Accumulator::add_sorted`, which the solves use, keeps solidcore's band.
-- Row: PF10569. Evidence: `equal_numbers_below_minus_one_tie` in crates/scx-algo/src/solution.rs.
+- scx: `solution::add_sorted` and `Accumulator::add_sorted`, which the solves use, compare within `(1 + the larger size of the two) * 1e-6`, so the band is also the same whichever of the two is held; solidcore's grows with the held one alone. `solution::add_sorted` compares the difference of the two with the band, not one of them moved by it, since that sum is rounded and came out differently in the two orders.
+- Row: PF10569. Evidence: `equal_numbers_below_minus_one_tie` and `the_edge_of_a_tie_is_the_same_whichever_is_added_first` in crates/scx-algo/src/solution.rs, `parameters_below_minus_one_are_sorted_as_those_above` in crates/scx-algo/tests/global_solve_truth.rs.
+
+### `tight-point-ahead-of-its-range-is-lost`
+
+**In the sorted list of an intersection's answers, an exact point inside a looser stretch splits it or vanishes in it, by which of the two stands first.**
+
+- Input: a stretch from (0.5, 2) to (0.51, 1) with a gap of 5e-6 at both ends, and a point at (0.500001, 1.9999) with a gap of 1e-9, sorted by all parameters.
+- Truth: the point is the tighter answer, so the stretch is split there, as it is where the stretch stands first.
+- solidcore (b30d8bc706, by reading, not run): `combine_min_max` splits a stretch only where it is the first of the two. Here the first parameters tie and the point's second one is lower, so the point is first, and the stretch takes it in.
+- scx: two stretches that meet at the point, whichever of the two stands first.
+- Row: PF14341. Evidence: `a_tight_point_near_a_falling_range_s_start_splits_it` in crates/scx-algo/tests/global_solve_truth.rs.
+
+### `crossing-between-two-stretches-is-lost`
+
+**Two curves that run together twice and cross once in between are told to run together only; the crossing is missing.**
+
+- Input: a straight line from (-1, 0) to (9, 0), parameters 0 to 5e-5, and a polyline through (2, 1e-6), (1, 1e-6), (0.8, 1), (4, 2), (4, -2), (1, -1e-6), (0, -1e-6) at the parameters 0, 0.375, 0.4, 0.44, 0.56, 0.625 and 1, met within 1e-5.
+- Truth: two stretches, and a crossing at right angles at (4, 0).
+- solidcore (b30d8bc706, by reading, not run): `merge_split_solutions` holds the second curve to be covered when the least and the greatest parameter of its stretches are its ends. Here the stretches are [0.625, 1] and [0, 0.375], which follow each other on the line. What lies between them is not searched.
+- scx: both stretches and the crossing. The stretches have to cover the second curve without a hole.
+- Row: PF14341. Evidence: `a_crossing_between_two_stretches_that_follow_each_other_is_found` in crates/scx-curve/src/meetings.rs, `ranges_with_a_hole_on_the_second_curve_do_not_cover_it` in crates/scx-curve/src/meetings/seeded.rs.
 
 ### `twisted-flute-on-the-bar-s-wall-refused-one-way-round`
 

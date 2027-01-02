@@ -113,6 +113,212 @@ fn an_intersection_point_inside_a_range_splits_it_in_two() {
     }
 }
 
+/// A solution of two parameters, from `from` to `to`.
+fn range2(v0: f64, from: [f64; 2], v1: f64, to: [f64; 2], contact: Contact) -> Sol {
+    let mut s: Sol = Solution::range((v0, from), (v1, to)).with_objects([Some(Obj)]);
+    s.contact = contact;
+    s
+}
+
+/// A tight point inside a range splits it whichever of the two is added first and whichever
+/// stands first in the list, below zero and above. The first parameters tie, so the second ones
+/// decide the order: the point is first where the second parameter falls along the range. The two
+/// parts are in that order too. A point that is not tight, a point at an end of the range, and
+/// any other search leave one range.
+#[test]
+fn a_tight_point_splits_a_range_wherever_it_stands_in_the_list() {
+    let (u, both) = (Contact::Unclassified, Contact::Undecided);
+    let key = SortKey::ByAllParameters;
+    let added = |op, pair: [Sol; 2]| {
+        let mut acc = Accumulator::new(SolveOptions::new(op, 1e-6));
+        for s in &pair {
+            acc.add_sorted(s, key, Join::Overlapping);
+        }
+        acc.into_solutions()
+    };
+    for (from, to) in [(-2.0, -1.0), (2.0, 3.0)] {
+        for (side, point_first) in [(1.0, true), (-1.0, false)] {
+            let (start, mid, end) = ([from, side], [from + 1e-6, 0.0], [to, -side]);
+            let whole = range2(1e-3, start, 1e-3, end, Contact::Crossing);
+            let at = |value: f64, p: [f64; 2]| -> Sol {
+                Solution::point(value, p).with_objects([Some(Obj)])
+            };
+            let to_point = range2(1e-3, start, 0.0, mid, both);
+            let from_point = range2(0.0, mid, 1e-3, end, both);
+            let parts = if point_first {
+                [from_point, to_point]
+            } else {
+                [to_point, from_point]
+            };
+            let one = [range2(1e-3, start, 1e-3, end, both)];
+            let (tight, slack) = (at(0.0, mid), at(0.2, mid));
+            let ends = [at(1e-3, start), at(1e-3, end)];
+            for swapped in [false, true] {
+                let pair = |p: Sol| if swapped { [p, whole] } else { [whole, p] };
+                let name = format!("from {from}, point first {point_first}, swapped {swapped}");
+                assert_eq!(added(Operation::Intersect, pair(tight)), parts, "{name}");
+                assert_eq!(added(Operation::Find, pair(tight)), one, "{name}");
+                for p in [slack, ends[0], ends[1]] {
+                    assert_eq!(added(Operation::Intersect, pair(p)), one, "{name}");
+                }
+            }
+        }
+    }
+    // the same by the first parameter, for a range that runs down
+    let down = [range(0.0, 1.0, 1e-3, 0.0, u), range(1e-3, 3.0, 0.0, 1.0, u)];
+    for swapped in [false, true] {
+        let mut pair = [range(1e-3, 3.0, 1e-3, 0.0, u), point(0.0, 1.0, u)];
+        if swapped {
+            pair.reverse();
+        }
+        assert_eq!(added(Operation::Intersect, pair), down, "{swapped}");
+    }
+}
+
+/// A tight point a ten-thousandth of the way along a range splits it on both sides of zero, in both
+/// orders of adding and for both joins, on a tolerance of 0. Its first parameter ties with the
+/// range's start and its second is the lower one, so the point stands first.
+#[test]
+fn a_tight_point_near_a_falling_range_s_start_splits_it() {
+    let u = Contact::Unclassified;
+    for from in [-2.0, -0.5, 0.5] {
+        let (start, mid, end) = ([from, 2.0], [from + 1e-6, 1.9999], [from + 0.01, 1.0]);
+        let whole = range2(5e-6, start, 5e-6, end, u);
+        let tight: Sol = Solution::point(1e-9, mid).with_objects([Some(Obj)]);
+        let parts = [
+            range2(1e-9, mid, 5e-6, end, u),
+            range2(5e-6, start, 1e-9, mid, u),
+        ];
+        for join in [Join::Touching, Join::Overlapping] {
+            for pair in [[whole, tight], [tight, whole]] {
+                let mut acc = Accumulator::new(SolveOptions::new(Operation::Intersect, 0.0));
+                for s in &pair {
+                    acc.add_sorted(s, SortKey::ByAllParameters, join);
+                }
+                assert_eq!(
+                    acc.solutions(),
+                    parts,
+                    "{from} {join:?} {:?}",
+                    pair[0].kind()
+                );
+            }
+        }
+    }
+}
+
+/// By the first parameter, a point that starts within the tie's band of a range's start goes before
+/// it, whichever of the two is added first. Their values differ, so they stay two solutions.
+#[test]
+fn a_point_ties_with_a_range_s_start_in_both_orders_of_adding() {
+    let u = Contact::Unclassified;
+    for from in [-2.0, -0.5, 0.5, 2.0] {
+        let long = range(1e-6, from, 3e-6, from + 0.01, u);
+        for off in [1.3e-12, -1.3e-12] {
+            let at = point(0.5, from + off, u);
+            for pair in [[long, at], [at, long]] {
+                let mut acc = Accumulator::new(SolveOptions::new(Operation::Intersect, 0.0));
+                for s in &pair {
+                    acc.add_sorted(s, SortKey::ByFirstParameter, Join::Touching);
+                }
+                assert_eq!(
+                    acc.solutions(),
+                    [at, long],
+                    "{from} {off} {:?}",
+                    pair[0].kind()
+                );
+            }
+        }
+    }
+}
+
+/// Two parameters whose difference is at the edge of the tie's band, inside it by the scale of the
+/// one and outside by the scale of the other, tie in both orders of adding: the point stands first,
+/// by its second parameter or as a point. So it is for the first parameter, for the next one that
+/// settles a tie, and on both sides of zero.
+#[test]
+fn the_band_of_a_tie_is_the_same_whichever_is_added_first() {
+    use SortKey::{ByAllParameters, ByFirstParameter};
+    let u = Contact::Unclassified;
+    let lone = |p: [f64; 2]| -> Sol { Solution::point(1e-9, p).with_objects([Some(Obj)]) };
+    let long = |s: [f64; 2], e: [f64; 2]| range2(5e-6, s, 5e-6, e, u);
+    let off = 1.499_999_25e-6;
+    let cases = [
+        // (key, range, point, whether the point stands first)
+        (
+            ByAllParameters,
+            long([-0.5, 2.0], [-0.49, 1.0]),
+            lone([-0.499_998_500_000_75, 0.0]),
+            true,
+        ),
+        (
+            ByFirstParameter,
+            long([0.0, 2.0], [0.01, 1.0]),
+            lone([1e-12, 0.0]),
+            true,
+        ),
+        // the second parameters tie as well, so the first that differs at all decides
+        (
+            ByAllParameters,
+            long([0.0, -0.5], [0.01, -1.0]),
+            lone([-1e-9, -0.5 + off]),
+            true,
+        ),
+        (
+            ByAllParameters,
+            long([0.0, 0.5], [0.01, 1.0]),
+            lone([1e-9, 0.5 - off]),
+            false,
+        ),
+    ];
+    for (k, (key, long, lone, point_first)) in cases.into_iter().enumerate() {
+        for pair in [[long, lone], [lone, long]] {
+            let mut acc = Accumulator::new(SolveOptions::new(Operation::Intersect, 0.0));
+            for s in &pair {
+                acc.add_sorted(s, key, Join::Touching);
+            }
+            let want = if point_first {
+                [lone, long]
+            } else {
+                [long, lone]
+            };
+            assert_eq!(acc.solutions(), want, "{k} {:?}", pair[0].kind());
+        }
+    }
+}
+
+/// Two tight points in one range make three parts in every order of adding, also where both
+/// points stand before the range: the part that the first point becomes holds the second.
+#[test]
+fn two_tight_points_split_a_range_in_three_in_every_order() {
+    let u = Contact::Unclassified;
+    let (p, q) = (point(1e-9, 1.0, u), point(2e-9, 2.0, u));
+    let up = [
+        range(1e-9, 1.0, 2e-9, 2.0, u),
+        range(2e-9, 2.0, 1e-3, 3.0, u),
+        range(1e-3, 0.0, 1e-9, 1.0, u),
+    ];
+    let down = [
+        range(1e-9, 1.0, 1e-3, 0.0, u),
+        range(2e-9, 2.0, 1e-9, 1.0, u),
+        range(1e-3, 3.0, 2e-9, 2.0, u),
+    ];
+    let cases = [
+        (SortKey::BySolutionValue, [0.0, 3.0], up),
+        (SortKey::BySolutionValue, [3.0, 0.0], down),
+        (SortKey::ByFirstParameter, [3.0, 0.0], down),
+    ];
+    for (key, [from, to], parts) in cases {
+        let all = [p, q, range(1e-3, from, 1e-3, to, u)];
+        for order in ORDERS {
+            let mut acc = Accumulator::new(SolveOptions::new(Operation::Intersect, 1e-6));
+            for i in order {
+                acc.add_sorted(&all[i], key, Join::Overlapping);
+            }
+            assert_eq!(acc.solutions(), parts, "{key:?} {from} {order:?}");
+        }
+    }
+}
+
 /// Any other search takes a point inside a range into the range: one range, the original, its
 /// contact combined with the point's.
 #[test]
@@ -184,6 +390,62 @@ fn points_are_sorted_and_a_range_over_them_absorbs_them() {
         ),
         (0.0, 9.0)
     );
+}
+
+/// Every order in which three things can be added.
+const ORDERS: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
+
+/// Where the first parameters tie (equal, or within a millionth), the next one that differs
+/// decides the order, whatever the sign of the parameters and the order added. The same lists
+/// are sorted around `at` and around `-at`.
+#[test]
+fn parameters_below_minus_one_are_sorted_as_those_above() {
+    // each list in its order, as steps from `at`
+    let lists = [
+        [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 2.0, 0.0]],
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]],
+        [[2e-7, 0.0, 0.0], [0.0, 1.0, 0.0], [1e-7, 2.0, 0.0]],
+        [[0.0, 2e-7, 0.0], [0.0, 0.0, 1.0], [0.0, 1e-7, 2.0]],
+        [[0.0, 2.0, 0.0], [3.0, 1.0, 0.0], [8.0, 0.0, 0.0]],
+    ];
+    for at in [-10.0, -5.5, -2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 5.5, 10.0] {
+        for key in [SortKey::ByAllParameters, SortKey::ByValueWithParameter] {
+            for list in lists {
+                let sorted: [Sol; 3] = list.map(|p| Solution::point(0.0, p.map(|x| at + x)));
+                for order in ORDERS {
+                    let mut acc = Accumulator::new(SolveOptions::new(Operation::Find, 1e-6));
+                    for i in order {
+                        acc.add_sorted(&sorted[i], key, Join::Overlapping);
+                    }
+                    assert_eq!(acc.solutions(), sorted, "{at} {key:?} {order:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A point goes before a range with the same start, whatever the sign of the start and whichever
+/// is added first. Their values differ, so the range does not take the point in.
+#[test]
+fn a_point_goes_before_a_range_with_its_start_below_minus_one_too() {
+    for at in [-10.0, -2.0, -1.0, -0.5, 0.0, 1.0, 10.0] {
+        let u = Contact::Unclassified;
+        let sorted = [point(1.0, at, u), range(0.0, at, 0.0, at + 0.5, u)];
+        for order in [[0, 1], [1, 0]] {
+            let mut acc = Accumulator::new(SolveOptions::new(Operation::Find, 1e-6));
+            for i in order {
+                acc.add_sorted(&sorted[i], SortKey::ByFirstParameter, Join::Overlapping);
+            }
+            assert_eq!(acc.solutions(), sorted, "{at} {order:?}");
+        }
+    }
 }
 
 /// `n` points at the parameters 0, 2, 4, ...
@@ -285,7 +547,12 @@ fn joins_that_skip_the_compared_pairs_give_the_answer_of_all_pairs() {
             let mut number = |n: u64| f64::from(u32::try_from(draw(n)).unwrap());
             let (from, long, tight) = (number(400), number(3), number(2));
             let new = if number(3) == 0.0 {
-                range(1e-3, from, 1e-3, from + long + 1.0, Contact::Unclassified)
+                // a range that runs down stands after the points in it
+                let mut ends = [from, from + long + 1.0];
+                if number(2) == 0.0 {
+                    ends.reverse();
+                }
+                range(1e-3, ends[0], 1e-3, ends[1], Contact::Unclassified)
             } else {
                 point(1e-3 * tight, from + 0.5 * long, Contact::Unclassified)
             };
