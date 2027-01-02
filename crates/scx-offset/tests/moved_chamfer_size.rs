@@ -549,6 +549,53 @@ fn a_hexagonal_bar_is_named_only_where_a_side_moves() {
     }
 }
 
+/// A square bar 10 wide, 40 long, cut by `c` along all four edges. The narrower of its two kinds of faces are the chamfers:
+/// the cuts at 2.92, and at 2.94 the lands between them. One face moved 0.1 out takes the two strips beside it along where those are the
+/// chamfers; else they keep their planes and are named. Read as a bar square to its cuts, it is `(10 - c) sqrt 2` wide
+/// and its lands are cuts by `(10 - 2 c) / sqrt 2`. Volumes by hand: the section times 40.
+#[test]
+fn of_a_square_bar_the_narrower_faces_keep_their_size() {
+    let root = 2.0_f64.sqrt();
+    for c in [2.92, 2.94] {
+        let b = along_x(&[
+            [c, 0.0],
+            [10.0 - c, 0.0],
+            [10.0, c],
+            [10.0, 10.0 - c],
+            [10.0 - c, 10.0],
+            [c, 10.0],
+            [0.0, 10.0 - c],
+            [0.0, c],
+        ]);
+        let cuts_go = c < 2.93;
+        for (at, wide, cut, goes) in [
+            ([20.0, 5.0, 10.0], 10.0, c, cuts_go),
+            (
+                [20.0, 0.5 * c, 0.5 * c],
+                (10.0 - c) * root,
+                (10.0 - 2.0 * c) / root,
+                !cuts_go,
+            ),
+        ] {
+            let d = 0.1;
+            let beside = if goes { cut } else { cut + d };
+            let want = 40.0 * (wide * (wide + d) - cut * cut - beside * beside);
+            for call in CALLS {
+                let by = Motion::Offset(mm(d));
+                let pick = [face_at(&b, at)];
+                let (got, said) = moved(&b, &pick, by, MoveOptions::default(), call).unwrap();
+                let case = format!("{c}, {at:?}, {call}");
+                assert!((vol(&got) - want).abs() < 1e-6, "{case}: {}", vol(&got));
+                let named = (said.iter())
+                    .filter(|w| matches!(w.kind, WarningKind::StripKeptPlane { .. }))
+                    .count();
+                assert_eq!(named, if goes { 0 } else { 2 }, "{case}: {said:?}");
+                sound(&case, &got);
+            }
+        }
+    }
+}
+
 /// The top turned about a line along x through its middle, by 3 degrees either way: the strip stands at 1.5 from
 /// the new edge on both faces.
 #[test]
@@ -823,96 +870,6 @@ fn the_look_is_paid_for_and_stopped() {
     let mut budget = scx_num::budget::Budget::unlimited();
     let out = scx_local::kept_strips(&b, &asks, &mut budget, &cx).unwrap_err();
     assert_eq!(out.kind(), scx_num::error::ErrorKind::Cancelled);
-}
-
-/// What the look costs beside the whole move, on ordinary parts.
-#[test]
-#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
-fn cost_table() {
-    let holes = |n: usize| {
-        let mut b = block([0.0; 3], [200.0, 100.0, 10.0]);
-        for k in 0..n {
-            let (i, j) = (k % 16, k / 16);
-            let at = [8.0 + 12.0 * i as f64, 8.0 + 9.0 * j as f64, -1.0];
-            b = cut(&b, &cylinder(at, [0.0, 0.0, 1.0], 2.0, 20.0));
-        }
-        b
-    };
-    let rod = |n: usize, d: f64| {
-        let ring: Vec<[f64; 2]> = (0..n)
-            .map(|k| k as f64 * 2.0 * PI / n as f64)
-            .map(|a| [50.0 * fmath::cos(a), 50.0 * fmath::sin(a)])
-            .collect();
-        let b = extrude_in(&at([0.0; 3]), polygon(&ring), Vec::new(), 0.0, 30.0);
-        if d == 0.0 {
-            return b;
-        }
-        let top = b.face(face_at(&b, [0.0, 0.0, 30.0])).unwrap();
-        let rim = top.uses().map(|u| u.edge().id()).collect();
-        blended(
-            &b,
-            rim,
-            Size::Chamfer(Chamfer::Equal(mm(d))),
-            Section::Chord,
-        )
-    };
-    let mut all: Vec<(String, Brep, [f64; 3])> = vec![
-        ("box".into(), boxed(0.0), TOP),
-        (
-            "box, one chamfer".into(),
-            chamfer(&boxed(0.0), &[[20.0, 0.0, 20.0]], 1.5),
-            TOP,
-        ),
-        ("box, rim cut".into(), rim(0.0, 1.5), TOP),
-        ("foot 4".into(), foot(4.0, false, 0.0), [0.0; 3]),
-    ];
-    for n in [10, 40, 160] {
-        all.push((format!("plate, {n} holes"), holes(n), [2.0, 2.0, 10.0]));
-    }
-    for n in [24, 96] {
-        all.push((format!("{n} sides"), rod(n, 0.0), [0.0, 0.0, 30.0]));
-        all.push((format!("{n} sides, rim cut"), rod(n, 0.5), [0.0, 0.0, 30.0]));
-    }
-    let nets: Vec<_> = all
-        .iter()
-        .take(4)
-        .map(|(n, b, p)| {
-            (
-                format!("{n}, spline"),
-                scx_bodyq::nurbs_twin(b, &[]).unwrap().body,
-                *p,
-            )
-        })
-        .collect();
-    all.extend(nets);
-    for (name, b, at) in &all {
-        let pick = [face_at(b, *at)];
-        for call in ["local", "offset"] {
-            let run = |o: MoveOptions| {
-                with_cx(|cx| {
-                    let from = std::time::Instant::now();
-                    let asks = [(pick[0], mm(1.0))];
-                    let work = if call == "local" {
-                        scx_local::move_faces_with(b, &pick, Motion::Offset(mm(1.0)), o, cx)
-                            .map(|d| d.report.work)
-                            .map_err(|e| format!("{e:?}"))
-                    } else {
-                        scx_offset::offset_faces_with(b, &asks, Join::Extend, o, cx)
-                            .map(|d| d.report.work)
-                            .map_err(|e| format!("{e:?}"))
-                    };
-                    (work, from.elapsed().as_secs_f64() * 1e3)
-                })
-            };
-            let keep = MoveOptions::default();
-            let plain = keep.chamfers(MovedChamfers::KeepPlane);
-            let ((w, t), (v, u)) = (run(keep), run(plain));
-            println!(
-                "COST | {name} | {} faces | {call} | {w:?} {t:.2} ms | plain {v:?} {u:.2} ms",
-                b.faces().len()
-            );
-        }
-    }
 }
 
 /// A pocket that the top passes stays as the post it leaves without the choice, and the strip keeps its size.

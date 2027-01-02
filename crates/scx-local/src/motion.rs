@@ -520,6 +520,13 @@ fn moved_and_said(
     } else {
         Ok(KeptStrips::default())
     };
+    let kept = kept.and_then(|kept| {
+        let beside = kept.strips.iter().map(|s| s.face);
+        if kept.way.is_some() && !kept.strips.is_empty() && matches!(by, Motion::Offset(_)) {
+            no_round_torn(body, (faces, beside.collect()), by, &mut budget, cx)?;
+        }
+        Ok(kept)
+    });
     let looked = budget.used();
     if kept.is_err() {
         cx.scratch.note_unreported(looked);
@@ -602,6 +609,55 @@ fn moved_and_said(
         cx.scratch.note_unreported(work);
     }
     said
+}
+
+/// Refuses the offset `by` of `faces` with the strips `beside` them where a round beside one of them would be torn, as
+/// the offset of the faces alone is refused. It is made as a translation of them all, and that one cuts a round
+/// straight.
+///
+/// # Errors
+///
+/// [`MoveRefusal::TouchesBlend`]; the budget's end and a stop.
+fn no_round_torn(
+    body: &Brep,
+    (faces, beside): (&[FaceId], Vec<FaceId>),
+    by: Motion,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), LocalError> {
+    let mut all = BTreeSet::new();
+    let mut asks = Vec::with_capacity(faces.len());
+    for &f in faces {
+        pay(budget, cx.stop)?;
+        all.insert(f);
+        let goes = body.face(f).map_or(Goes::Somewhere, |f| Goes::of(f, by));
+        asks.push((f, goes));
+    }
+    for f in beside {
+        pay(budget, cx.stop)?;
+        all.insert(f);
+    }
+    let torn = torn_by_offset(body, &all, budget, cx)?;
+    // (those of an inside corner go along)
+    if torn.is_empty() || rounds_go_along(body, &asks, budget, cx)? {
+        return Ok(());
+    }
+    Err(MoveRefusal::TouchesBlend { faces: torn }.into())
+}
+
+/// The rounds, on nets too, that the faces `moved` would tear, each put on its offset.
+fn torn_by_offset(
+    body: &Brep,
+    moved: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<FaceId>, LocalError> {
+    let none = BTreeSet::new();
+    let torn = touches_blend(body, (moved, &none, &none), (&[], false), budget, cx)?;
+    if torn.is_empty() {
+        return offset_foot::torn_on_nets(body, moved, budget, cx);
+    }
+    Ok(torn)
 }
 
 /// Refuses a move in which one of `strips` didn't keep its size ([`kept_their_size`]); the look is the move's work.
@@ -742,7 +798,7 @@ fn moved_beside_on(
         return Ok(pre.map_or_else(|| same.clone(), |pre| pre.then(same.clone())));
     }
     let none = BTreeSet::new();
-    let torn = touches_blend(on, (&changed, &none, &none), (&with, false), budget, cx)?;
+    let torn = torn_by_offset(on, &changed, budget, cx)?;
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
     }

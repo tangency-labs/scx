@@ -185,7 +185,7 @@ fn moved_alike(corners: [Corner; 4], chamfers: MovedChamfers) {
     let plain = plate(corners);
     let blends: Vec<_> = (0..4).map(|i| blend_at(&plain, corners, i)).collect();
     let mut turn = 0;
-    for sides in [&[0][..], &[0, 1], &[0, 2]] {
+    for sides in [&[0][..], &[2], &[0, 1], &[0, 2]] {
         let picks: Vec<_> = sides
             .iter()
             .map(|&i| face_at(&plain, on_side(corners, i)))
