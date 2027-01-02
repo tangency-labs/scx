@@ -134,7 +134,18 @@ fn judged(
 /// All that `report` leaves open is whether two moved pieces of the chamfer meet anywhere but at
 /// the edge they share, asked within the resolution of that edge: they are tangent along it as far
 /// as the chamfer went, and turn apart from there on.
-fn run_on_pairs(case: &str, (body, made): (&Brep, &Brep), report: &Findings) {
+fn run_on_pairs(case: &str, bodies: (&Brep, &Brep), report: &Findings) {
+    pairs_within(1e-3, case, bodies, report);
+}
+
+/// [`run_on_pairs`] on the plate under a wall of 1.2: asked 4.03e-3 beside the edge, at the same eight
+/// places as on the plate without the round.
+fn run_on_pairs_of_the_plate(case: &str, bodies: (&Brep, &Brep), report: &Findings) {
+    pairs_within(5e-3, case, bodies, report);
+}
+
+/// What [`run_on_pairs`] says, each spot no farther than `near` from the shared edge.
+fn pairs_within(near: f64, case: &str, (body, made): (&Brep, &Brep), report: &Findings) {
     let piece = |f: FaceId| {
         body.face(f).is_none() && matches!(made.face(f).unwrap().surface(), Surface::Nurbs(_))
     };
@@ -151,13 +162,13 @@ fn run_on_pairs(case: &str, (body, made): (&Brep, &Brep), report: &Findings) {
             piece(*a) && piece(*b) && size.mm() < 1e-5,
             "{case}: {open:?}"
         );
-        let beside = share_edge_at(made, [*a, *b], *at);
+        let beside = share_edge_at(made, [*a, *b], (*at, near));
         assert!(beside, "{case}: {open:?}");
     }
 }
 
-/// Whether the faces `pair` of `made` share an edge that passes `at`.
-fn share_edge_at(made: &Brep, mut pair: [FaceId; 2], at: Point3) -> bool {
+/// Whether the faces `pair` of `made` share an edge that passes `at` nearer than `near`.
+fn share_edge_at(made: &Brep, mut pair: [FaceId; 2], (at, near): (Point3, f64)) -> bool {
     pair.sort_unstable();
     made.edges().any(|e| {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -168,7 +179,7 @@ fn share_edge_at(made: &Brep, mut pair: [FaceId; 2], at: Point3) -> bool {
         faces == pair
             && (0..=4096).any(|k| {
                 let t = interval.min() + interval.length() * f64::from(k) / 4096.0;
-                (curve.point(t) - at).length() < 1e-3
+                (curve.point(t) - at).length() < near
             })
     })
 }
@@ -196,7 +207,7 @@ fn round_on_piece(case: &str, (body, made): (&Brep, &Brep), report: &Findings) {
             _ => panic!("{case}: {open:?}"),
         };
         let pair = (round(*a) && piece(*b)) || (piece(*a) && round(*b));
-        let beside = share_edge_at(made, [*a, *b], *at);
+        let beside = share_edge_at(made, [*a, *b], (*at, 1e-3));
         assert!(pair && beside, "{case}: {open:?}");
     }
 }
@@ -322,6 +333,43 @@ fn a_round_under_a_foot_chamfer_is_moved_with_it() {
     let body = fillet(&made(&SMALL, 2.0), &[[0.0, 1.5 - 15.0, 0.0]], 0.5);
     judged(&body, 14.0, (2.0, 0.3, true), &both, 942.190_50, leave);
     judged(&body, 14.0, (2.0, 0.3, false), &both, 1_020.300_50, leave);
+}
+
+/// The same round of 0.5 under a chamfer of 1 on a plate, a wall as thick as the round or thicker:
+/// the round comes off first. With the walls leaning in, the box of a leaning upright reaches down
+/// past its foot, and the closed gap's box reached up to it, as the chamfer's corner edges were
+/// taken to gain a rounding at their upper ends, which stay (#4787).
+/// Open at the foot the chamfer's pieces run on past it, as without the round.
+#[test]
+fn a_round_comes_off_beside_uprights_that_lean_in() {
+    let of = Tapered {
+        half: [25.0, 18.0],
+        height: 10.0,
+        round: 4.0,
+        chamfer: 1.0,
+    };
+    let both = [Proofs::Prove, Proofs::Sample];
+    let plate = |degrees: f64| fillet(&made(&of, degrees), &[[0.0, 1.0 - 18.0, 0.0]], 0.5);
+    let inward = plate(-2.0);
+    for (wall, top, foot) in [
+        (0.5, 1_619.129_22, 1_666.513_85),
+        (1.2, 3_751.023_67, 3_852.088_00),
+    ] {
+        judged(&inward, 10.0, (-2.0, wall, true), &both, top, None);
+        let leave = Some(run_on_pairs_of_the_plate as MayLeave);
+        judged(&inward, 10.0, (-2.0, wall, false), &both, foot, leave);
+    }
+    let outward = plate(2.0);
+    judged(&outward, 10.0, (2.0, 0.5, true), &both, 1_637.586_15, None);
+    let leave = Some(run_on_pairs as MayLeave);
+    judged(
+        &outward,
+        10.0,
+        (2.0, 0.5, false),
+        &both,
+        1_742.744_45,
+        leave,
+    );
 }
 
 /// The step by which a wall and an upright's round part at the chamfer (row `PF12044`): one so long that

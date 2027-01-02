@@ -183022,3 +183022,15 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - sampled: no new site. retries: none new; these shells no longer carry `ScxRetry`. splits: none.
 - `perf:` every inward sharp shell pays a look at each face, and at the edges of each hollow cylinder.
 - Tests: `shell_cross_hole.rs`; the volumes wanted are integrals over the sizes.
+
+## Issue #4787, first part, as built (2027-01-01): an edge's end that stays adds nothing to a ring closure's box
+
+- **Before:** a round all round a chamfered foot is deleted as a ring. Its spokes, the corner edges between the chamfer's pieces, gain
+  a little at their lower ends. Their upper ends stay, but read back a rounding past the old parameter, and `spoke_growth` took that
+  for a gain: the heal's box reached up the whole chamfer. Beside uprights that lean in, whose boxes reach down past their feet, the
+  deletion was refused (`MeetsOtherFaces`), and with it the shell of a wall as thick as the round or thicker.
+- **Now:** `spoke_growth` reads the gain by `growth`, which leaves out a part within the tolerance. One rule for both.
+- **Who else changes:** every closure that reads a spoke's gain so (rings, `foot`, `interrupted`, `lens`, `mouths`, `rebuild`): a box can
+  only get smaller, by an end that gains no more than the tolerance.
+- **Still refused:** a wall thinner than the round on such a plate (`Kind`), and some thicker ones on other tapered blocks.
+- Tests: scx-offset `drafted_foot_chamfer.rs`, against an integral of a program apart. sampled, retries, slow-downs: none new.

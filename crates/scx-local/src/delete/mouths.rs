@@ -1117,7 +1117,7 @@ fn heal(
     let held = work.held;
     let mut patch = held.curve(&ring.curve, whole.min(), whole.max())?;
     for (e, (c, i)) in extended {
-        if let Some(grown) = spoke_growth(body, held, e, &c, i, None)? {
+        if let Some(grown) = spoke_growth(work, e, &c, i, None)? {
             patch = patch.union(grown);
         }
         plan.spokes.insert(e, (c, i));
