@@ -350,6 +350,16 @@ pub(crate) fn trim_bound_until<'r>(
     })
 }
 
+/// The certified upper bound on use `u`'s lift over its whole edge, searched on `budget` until `stop` is
+/// set, and nothing else: `None` where the search ends without one, where [`trim_bound_until`] takes
+/// the allowance, which is made of records.
+pub(crate) fn lift_until(u: Use<'_>, zone: f64, budget: &mut Budget, stop: &Stop) -> Option<f64> {
+    let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
+    let found = lift_in(u, JOINT_WIDTH * zone, &mut own, stop);
+    budget.record(own.used().max(1));
+    found
+}
+
 /// The share of the zone the lift of a use [`left_to_samples`] is searched to where a face's room
 /// is what is left of it ([`searched_gap`]): a choice of method, as [`LIFT_WIDTH`]. A screw wall
 /// `3.181e-6` off its edges, whose net takes `6.361e-6` of an allowance of `1e-5`, has `4.6e-7`
