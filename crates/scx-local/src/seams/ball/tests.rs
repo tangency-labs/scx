@@ -606,7 +606,8 @@ fn a_ball_is_blamed_for_its_seam_alone() {
     };
     let again = BTreeMap::from([(dome, laid)]);
     assert!(!named(dome, &winds, Some(&again)));
-    let open = PcurveWriteError::PoleNeedsEdge { lp, at };
+    let line = None;
+    let open = PcurveWriteError::PoleNeedsEdge { lp, at, line };
     assert!(named(dome, &LocalDefect::Pcurves(open), given));
     for (edge, right) in [(seam, true), (rim, false)] {
         let length = Length::from_mm(0.0);

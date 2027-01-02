@@ -75,6 +75,7 @@ mod lunes;
 mod near;
 mod outside;
 mod round_slit;
+mod short_of_pole;
 mod slit;
 mod sphere_run;
 mod spline_outside;
@@ -542,6 +543,8 @@ enum Walk {
     Mine,
     /// The same uses, asked for their count.
     Counted,
+    /// The ends of edges run on to a pole.
+    Moves,
 }
 
 /// The most uses of a loop that are gone through between two looks at the stop.
@@ -714,10 +717,12 @@ impl Assembler<'_> {
         self.draft.vertex(v).map(scx_brep::Vertex::point)
     }
 
-    /// Splits each edge of a face on a sphere, a cone or a horn torus where it crosses a pole.
-    pub(super) fn split_at_poles(&mut self) -> Result<()> {
+    /// Splits each edge of a face on a sphere, a cone or a horn torus where it crosses a pole, once
+    /// the edges of every face that stop short of one end on it ([`Self::reach_poles`]).
+    pub(super) fn split_at_poles(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let res = self.doc.resolution();
         for fi in 0..self.faces.len() {
+            self.reach_poles(fi, &mut Work::new(budget, stop))?;
             let Some(f) = self.faces.get(fi) else {
                 continue;
             };

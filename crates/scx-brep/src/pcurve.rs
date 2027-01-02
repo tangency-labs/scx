@@ -173,6 +173,10 @@ pub enum PcurveWriteError {
         lp: usize,
         /// The use.
         at: usize,
+        /// Where the joint runs along a net's line that is one point within the joint's reach
+        /// and has no period along it: that line, from where the use before ends to beside
+        /// where this one starts ([`line_reach`] is how far an edge there stands off).
+        line: Option<IsoLine>,
     },
     /// Use `at` of loop `lp` meets the use before across a pole, after a collapsed edge
     /// that is there already but whose vertex stands off the pole past its reach (the zone,
@@ -335,7 +339,7 @@ impl fmt::Display for PcurveWriteError {
                 f,
                 "loop {lp}: use {at} starts {gap} in uv from where the use before ends"
             ),
-            Self::PoleNeedsEdge { lp, at } => write!(
+            Self::PoleNeedsEdge { lp, at, .. } => write!(
                 f,
                 "loop {lp}: use {at} meets the use before across a pole: add a collapsed edge"
             ),
@@ -4449,6 +4453,66 @@ pub fn pole_reach(surface: &Surface, p: Point3) -> Option<f64> {
         .reduce(f64::min)
 }
 
+/// A piece of a surface's line along `axis`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IsoLine {
+    /// The parameter that runs along it.
+    pub axis: ParamAxis,
+    /// The other parameter.
+    pub at: f64,
+    /// Where it starts and ends along `axis`, in the order it is run.
+    pub range: [f64; 2],
+}
+
+/// The line of `surface` along `axis` from `end` to beside `start`, where it has no period that way.
+fn open_line(surface: &Surface, axis: ParamAxis, end: Point2, start: Point2) -> Option<IsoLine> {
+    let own = surface.domain();
+    let (period, at, range) = match axis {
+        ParamAxis::U => (own.u.period(), end.y, [end.x, start.x]),
+        ParamAxis::V => (own.v.period(), end.x, [end.y, start.y]),
+    };
+    period.is_none().then_some(IsoLine { axis, at, range })
+}
+
+/// The accuracy a collapsed edge at a vertex at `p` needs for its use to run along `line`, a net's
+/// iso line that is nearly one point ([`PcurveWriteError::PoleNeedsEdge`]): every point of the line
+/// is within it of `p`, and it is no less than the line is across, both certified
+/// ([`scx_surface::point_patch_reach`], [`NurbsSurface::collapsed`]). The line need not be the net's
+/// pole: a face trimmed a little short of the pole ends on one beside it, whose own length is what
+/// the edge leaves out. `own`, the reach the edge has already, is the least answer: it is given where
+/// both hold within it. `None` for another surface, or where either is not bounded.
+#[must_use]
+pub fn line_reach(surface: &Surface, line: IsoLine, p: Point3, own: f64) -> Option<f64> {
+    let Surface::Nurbs(n) = surface else {
+        return None;
+    };
+    if !p.is_finite() {
+        return None;
+    }
+    let dom = surface.domain();
+    let held = |d: &ParamDomain, x: f64| match d {
+        ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
+        _ => x,
+    };
+    let IsoLine { axis, at, range } = line;
+    let (along, across) = match axis {
+        ParamAxis::U => (&dom.u, &dom.v),
+        ParamAxis::V => (&dom.v, &dom.u),
+    };
+    let (at, range) = (held(across, at), range.map(|x| held(along, x)));
+    let (lo, hi) = (range[0].min(range[1]), range[0].max(range[1]));
+    let (from, flat) = match axis {
+        ParamAxis::U => ([range[0], at], Extent2d::from_bounds(lo, at, hi, at)?),
+        ParamAxis::V => ([at, range[0]], Extent2d::from_bounds(at, lo, at, hi)?),
+    };
+    let one = |reach: f64| n.collapsed(axis, from, reach, Some(range)) == Ok(true);
+    let far = scx_surface::point_patch_reach(surface, flat, p)
+        .ok()?
+        .max(own);
+    // No two points within `far` of `p` are more than twice that apart.
+    [far, 2.0 * far].into_iter().find(|&r| one(r))
+}
+
 /// The axis along which a side of the net `n` is the one point `p` within `reach` (mm), where
 /// the net has its period along that axis: the pole of a turned net. A side is the control
 /// line at a clamped end of the knots, and lies in the hull of its control points. A net with
@@ -5064,10 +5128,11 @@ fn joint(
     let at_pole = poles(surface)
         .into_iter()
         .flatten()
-        .any(|pole| (pole.point - p).length() <= budget)
-        || crate::check::along_collapsed(surface, end, start, budget);
-    Err(if at_pole {
-        PcurveWriteError::PoleNeedsEdge { lp, at }
+        .any(|pole| (pole.point - p).length() <= budget);
+    let along = crate::check::along_collapsed(surface, end, start, budget);
+    Err(if at_pole || along.is_some() {
+        let line = along.and_then(|axis| open_line(surface, axis, end, start));
+        PcurveWriteError::PoleNeedsEdge { lp, at, line }
     } else {
         PcurveWriteError::LoopOpen { lp, at, gap }
     })
@@ -5078,7 +5143,7 @@ fn joint(
 /// it would need being there already.
 const fn off_pole(e: PcurveWriteError, after_point: bool) -> PcurveWriteError {
     match e {
-        PcurveWriteError::PoleNeedsEdge { lp, at } if after_point => {
+        PcurveWriteError::PoleNeedsEdge { lp, at, .. } if after_point => {
             PcurveWriteError::PoleEdgeOffPole { lp, at }
         }
         e => e,
@@ -7746,6 +7811,63 @@ mod side_runs {
                     None => assert!(!stated, "{what}"),
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod line_reach_tests {
+    use std::sync::Arc;
+
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_surface::Surface;
+
+    use super::{IsoLine, line_reach};
+
+    /// A net whose side `v = 0` bows away from the origin: no two of its points are 1e-5 apart, its
+    /// ends are 8.06e-6 from the origin and its middle 1.2e-5.
+    fn bowed() -> Surface {
+        let points = [
+            [-1e-6, 0.0, 8e-6],
+            [-1.0, 1.0, 0.0],
+            [0.0, 0.0, 16e-6],
+            [0.0, 1.0, 0.0],
+            [1e-6, 0.0, 8e-6],
+            [1.0, 1.0, 0.0],
+        ];
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 2, points.to_vec()).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+    }
+
+    /// The accuracy reaches every point of the line, not its ends or its length alone, whichever way the
+    /// line is run.
+    #[test]
+    fn a_short_line_that_bows_away_from_its_corner_needs_more_than_its_length() {
+        let s = bowed();
+        for range in [[0.0, 1.0], [1.0, 0.0]] {
+            let line = |at| IsoLine {
+                axis: ParamAxis::U,
+                at,
+                range,
+            };
+            let reach = |p, own| line_reach(&s, line(0.0), p, own);
+            let got = reach(Point3::ORIGIN, 1e-5).unwrap();
+            assert!((1.2e-5..=3.3e-5).contains(&got), "{range:?}: {got}");
+            // What the edge has reaches the line already: no more is asked.
+            assert_eq!(reach(Point3::ORIGIN, 1e-4), Some(1e-4));
+            // From the middle of it, the line is within 1e-5 all along.
+            let middle = Point3::new(0.0, 0.0, 12e-6);
+            assert_eq!(reach(middle, 1e-5), Some(1e-5), "{range:?}");
+            // A corner far off the line is as far off as it is, however short the line.
+            let off = reach(Point3::new(0.0, 0.0, -0.01), 1e-5).unwrap();
+            assert!((0.010_012..0.010_02).contains(&off), "{range:?}: {off}");
+            // Nothing is proved of a corner at no place.
+            let nowhere = Point3::new(f64::NAN, 0.0, 0.0);
+            assert_eq!(reach(nowhere, 1e-5), None, "{range:?}");
         }
     }
 }

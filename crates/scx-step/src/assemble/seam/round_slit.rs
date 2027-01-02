@@ -905,7 +905,7 @@ impl Assembler<'_> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -1152,7 +1152,7 @@ mod tests {
     }
 
     /// `run` on what holds the face of [`left_out`], its net with `more` knots each way.
-    fn with_slits<R>(
+    pub(in crate::assemble::seam) fn with_slits<R>(
         round_v: bool,
         more: u32,
         slits: &[(i32, [i32; 2])],
