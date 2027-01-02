@@ -42,7 +42,11 @@ fn tool(at: &Frame, off: f64, mirrored: bool) -> Brep {
         line([42.0, -12.0], [42.0, end]),
         line([42.0, end], start),
         (q(start), q([36.0, middle]), Some((q([35.0, 15.0]), false))),
-        (q([36.0, middle]), q([32.0, back()]), Some((q([37.0, back()]), true))),
+        (
+            q([36.0, middle]),
+            q([32.0, back()]),
+            Some((q([37.0, back()]), true)),
+        ),
         line([32.0, back()], [32.0, -12.0]),
     ];
     let mut outline: Vec<Segment> = pieces
@@ -72,13 +76,14 @@ fn plate(at: &Frame) -> Brep {
 fn volumes(off: f64) -> [f64; 3] {
     let (end, middle) = (15.0 - off, 0.5 * (15.0 + back()));
     // how far the tool reaches in from the side at `y`
+    let half = |up: f64| (25.0 - up * up).sqrt();
     let depth = |y: f64| {
         if y < back() {
             8.0
         } else if y < middle {
-            3.0 + (25.0 - (y - back()).powi(2)).sqrt()
+            3.0 + half(y - back())
         } else {
-            5.0 - (25.0 - (y - 15.0).powi(2)).sqrt()
+            5.0 - half(y - 15.0)
         }
     };
     let common = 7.0 * quad(depth, &[-12.0, back(), middle, end], 400);
@@ -145,7 +150,12 @@ fn a_notch_with_an_arc_beside_its_touch_builds_on_spline_copies() {
 fn so_it_does_turned_and_from_the_other_side() {
     for (at, mirrored) in [(upright(), true), (turned(), false), (turned(), true)] {
         let (a, b) = (plate(&at), tool(&at, 1.15e-4, mirrored));
-        all_build(&nets(&a), &nets(&b), 1.15e-4, &format!("mirrored {mirrored}"));
+        all_build(
+            &nets(&a),
+            &nets(&b),
+            1.15e-4,
+            &format!("mirrored {mirrored}"),
+        );
     }
 }
 
@@ -164,7 +174,10 @@ fn so_it_does_with_a_stated_tolerance() {
         done.unwrap().0
     };
     for off in [1.6e-5, 1.15e-4] {
-        let (a, b) = (stated(&plate(&upright())), stated(&tool(&upright(), off, false)));
+        let (a, b) = (
+            stated(&plate(&upright())),
+            stated(&tool(&upright(), off, false)),
+        );
         all_build(&nets(&a), &nets(&b), off, "stated");
     }
 }
