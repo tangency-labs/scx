@@ -10,9 +10,10 @@
 //! is not shown.
 //!
 //! Everything is read by enclosures, a surface's in a frame along the flat, where the height is one
-//! coordinate and does not change along a rim round that axis. A face that touches the flat along its rim, as a round that
-//! ends at its top does, stands still on the rim itself. There a strip no wider than [`STRIP`] of the
-//! resolution is not asked, as no number tells a top on the rim from one a rounding away.
+//! coordinate and does not change along a rim round that axis. A face that touches the flat along its
+//! rim, as a round that ends at its top does, stands still on the rim itself. There a strip no wider
+//! than [`STRIP`] of the resolution is not asked, as no number tells a top on the rim from one a
+//! rounding away.
 
 use std::collections::BTreeSet;
 
