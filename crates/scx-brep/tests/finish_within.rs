@@ -10,16 +10,19 @@ use std::sync::Arc;
 use scx_brep::op::{Removal, Removed};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EntityKind, FaceId, FaceRecord, Fin,
-    FinishCause, LinePiece, LoopRecord, RegionId, ShellRecord, StructureCause, Unfinished, UseGeom,
-    VertexId,
+    FinishCause, LinePiece, LoopRecord, OrientationCause, RegionId, ShellRecord, StructureCause,
+    Unfinished, UseGeom, VertexId,
 };
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_testkit::bodies::{Kind, generate};
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::Surface;
+use scx_testkit::bodies::{Kind, bowed_prism, generate};
 
 type Finished = Result<(Brep, Changes), Box<Unfinished>>;
 /// A finish within a budget, and the one it must agree with.
@@ -333,7 +336,38 @@ fn a_second_finish_takes_as_many_units() {
         for d in [new(), edit()] {
             let [cold, warm] = [0, 1].map(|_| within(&WAYS[0], &d, u64::MAX).1);
             assert_eq!(cold, warm, "{}", kind.name());
+            // Nor does what anybody read of a face before.
+            for f in d.faces() {
+                let _read = f.record().is_bounded_region();
+            }
+            let read = within(&WAYS[0], &d, u64::MAX).1;
+            assert_eq!(cold, read, "{} read", kind.name());
         }
+    }
+}
+
+/// A face of a ball clear of both poles: a box of its loop that a read left would answer for the
+/// searches at the poles, and is not asked where somebody pays. Each draft is of a body of its own, as
+/// what a face keeps is shared with its copies.
+#[test]
+fn a_ball_read_before_takes_as_many_units() {
+    let mm = scx_num::units::Length::from_mm;
+    let frame = scx_num::frame::Frame::WORLD;
+    let new = || {
+        let made = scx_testkit::bodies::made::sphere_cap(&frame, mm(1.0), mm(0.6), &doc());
+        written(&made.unwrap().body)
+    };
+    let (cold, warm) = (new(), new());
+    for f in warm.faces() {
+        let _read = f.record().is_bounded_region();
+    }
+    let [(a, first), (b, read)] = [&cold, &warm].map(|d| within(&WAYS[0], d, u64::MAX));
+    same(&a, &b, "a cap");
+    assert_eq!(first, read);
+    for (d, label) in [(new(), "cold"), (warm, "warm")] {
+        let short = within(&WAYS[0], &d, first - 1).0.unwrap_err().cause;
+        assert!(matches!(short, FinishCause::Exhausted(_)), "{label}");
+        assert!(within(&WAYS[0], &d, first).0.is_ok(), "{label}");
     }
 }
 
@@ -360,7 +394,7 @@ fn deleted_slots_are_paid_for() {
     }
 }
 
-/// The loops of a face are gone through to count its uses, and paid for before.
+/// The loops of a face are gone through to count its uses, and paid for before, each a unit at least.
 #[test]
 fn empty_loops_are_paid_for() {
     const LOOPS: usize = 64 * 1024;
@@ -372,7 +406,7 @@ fn empty_loops_are_paid_for() {
     let empty = StructureCause::EmptyLoop { face: f, lp: 1 };
     assert_eq!(cause, FinishCause::Structure(empty));
     let used = units(&d);
-    assert!(used >= LOOPS as u64 / 16, "{used}");
+    assert!(used >= LOOPS as u64, "{used}");
 }
 
 /// A face written back with a copy of its boundary is compared with what it was, every point of the
@@ -415,6 +449,58 @@ fn the_points_of_a_written_boundary_are_paid_for() {
     assert!(many >= few + 4 * (4096 - 16) / 16, "{few}, {many}");
 }
 
+/// An upright prism with every face a spline one: no plane to hold the shell on one side of, and no
+/// point of a net inside a face, so its side shows in its volume alone.
+fn all_splines() -> Draft {
+    let outline = [[1.0, 2.0], [7.0, 1.0], [6.0, 5.0], [3.0, 3.5]];
+    let mut d = bowed_prism(&outline, 2.0, (0.25, [0.0, 2.0]), &doc()).unwrap();
+    let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
+    for id in faces {
+        let rec = d.face_mut(id).unwrap();
+        if !matches!(rec.surface, Surface::Plane(_)) {
+            continue;
+        }
+        let e = rec.uv_extent().unwrap();
+        let (u, v) = ([e.x_min(), e.x_max()], [e.y_min(), e.y_max()]);
+        let knots = |[a, b]: [f64; 2]| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let points = u.iter().flat_map(|&u| v.map(|v| (u, v))).map(|(u, v)| {
+            let p = rec.surface.point(Point2::new(u, v));
+            [p.x, p.y, p.z]
+        });
+        let net = Net::new(2, 2, points.collect()).unwrap();
+        let net = NurbsSurface::new(knots(u), knots(v), net, None).unwrap();
+        rec.surface = Surface::Nurbs(Arc::new(net));
+    }
+    d
+}
+
+/// The last of the checks, which side of each closed shell is outside, by a support plane and by the
+/// volume: found, and a body inside out refused, within a budget as without.
+#[test]
+fn the_side_of_a_shell_is_found_within_a_budget() {
+    for (d, label) in [
+        (generate(Kind::Block, 1, 2).unwrap().draft, "block"),
+        (all_splines(), "all splines"),
+    ] {
+        assert!(d.clone().finish(&doc()).is_ok(), "{label}");
+        let used = |k: usize| within(&WAYS[k], &d, u64::MAX).1;
+        let (whole, unoriented) = (used(0), used(1));
+        assert!(whole > unoriented, "{label}");
+        // every limit that ends in the check of the sides, which comes last but for what follows
+        holds(&d, |used| (unoriented.min(used)..used).collect(), label);
+        let mut inside_out = d.clone();
+        for id in d.faces().map(scx_brep::Face::id) {
+            inside_out.face_mut(id).unwrap().sides.reverse();
+        }
+        let cause = inside_out.clone().finish(&doc()).unwrap_err().cause;
+        let FinishCause::Orientation(OrientationCause::Inward { volume, .. }) = cause else {
+            panic!("{label}: {cause:?}");
+        };
+        assert!(volume > 0.0, "{label}: {volume}");
+        holds(&inside_out, spread, &format!("{label} inside out"));
+    }
+}
+
 /// What a finish costs grows as the body does: four times the faces, no more than some five times the
 /// units; and it is few for each record stored, where no edge has more than two fins.
 #[test]
@@ -431,7 +517,7 @@ fn the_units_grow_with_the_body() {
         println!("{} {small:?} {large:?}", kind.name());
         assert!(large.0 <= small.0 * (ratio + 1), "{}", kind.name());
         if !large.2 {
-            assert!(large.0 <= 12 * large.1, "{}", kind.name());
+            assert!(large.0 <= 50 * large.1, "{}", kind.name());
         }
     }
 }

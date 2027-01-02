@@ -4154,7 +4154,11 @@ fn ruled_strip(s: &Points, surface: &Surface) -> Option<Vec<[u32; 3]>> {
 /// where `rims`), then, when `s` is shaped, the points of
 /// [`crate::shape`] until every triangle holds the angle or its rounds end, and writes the
 /// triangles onto `mesh`.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one triangulation refined in rounds that share its points and its triangles"
+)]
 pub(crate) fn refine(
     mesh: &mut Mesh,
     face: Face<'_>,

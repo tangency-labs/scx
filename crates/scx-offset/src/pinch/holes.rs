@@ -140,7 +140,6 @@ fn hole_cylinder(body: &Brep, f: FaceId) -> Option<(Point3, Vec3, f64)> {
 
 /// The hole whose wall has the cylinder face `w`, where the outset by `d` pinches its rims
 /// (module notes); `None` otherwise.
-#[allow(clippy::too_many_lines)] // one decision, read in order
 fn pinched_hole(body: &Brep, w: FaceId, d: f64, tol: f64) -> Option<Hole> {
     let cyl = scx_bodyq::cylinder_face(body, w).ok()?;
     let (origin, axis, rho) = (
@@ -578,7 +577,6 @@ fn floored(draft: &mut Draft, ring: &Ring, u: f64, faces: &Faces<'_>, doc: Docum
 /// `o` (the outset of the filled body) with each of `holes`' rims' dimples cut out of the
 /// moved plane over it (module notes); `None` where the moved plane is not found or the body
 /// does not finish.
-#[allow(clippy::too_many_lines)] // one construction, in order
 pub(crate) fn dimpled(
     o: &Brep,
     holes: &[Hole],

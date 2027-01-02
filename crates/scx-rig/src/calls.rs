@@ -598,7 +598,6 @@ impl Loaded {
         Ok(spec)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn blend_args(&self, o: &Value) -> Read<(Vec<scx_blend::BlendAsk>, scx_blend::BlendOptions)> {
         use scx_blend::{
             BlendAsk, BlendOptions, Chamfer, ChamferCorner, ChamfersMeet, EdgeOverflow, EdgeTurn,
@@ -876,7 +875,6 @@ impl Loaded {
     /// # Errors
     ///
     /// [`InputError`] where an argument cannot be read or rebuilds otherwise than captured.
-    #[allow(clippy::too_many_lines)]
     pub fn call(&self) -> Read<Result<Answer, Refusal>> {
         let o = get(&self.case, "options");
         let stop = Stop::new();

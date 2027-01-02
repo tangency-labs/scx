@@ -130,6 +130,12 @@ fn mul0(a: Ivl, b: Ivl) -> Ivl {
     }
 }
 
+/// `x`, or the whole line where its ends are out of order: no interval, as a remainder given so
+/// makes it, but its ends can pass a test of a range one by one.
+fn in_order(x: Ivl) -> Ivl {
+    if x.lo <= x.hi { x } else { Ivl::whole() }
+}
+
 /// A Taylor model in t on `[-1, 1]` with `N` coefficients, `N <= TM_MAX` (see the
 /// [module](self) for what it encloses). Past [`TM_MAX`] a product is the whole line.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,14 +150,14 @@ pub struct TmN<const N: usize> {
 pub type Tm = TmN<{ TM_DEG + 1 }>;
 
 impl<const N: usize> TmN<N> {
-    /// The constant `x`.
+    /// The constant `x` (the remainder where there is no coefficient, `N = 0`).
     #[must_use]
     pub fn constant(x: Ivl) -> Self {
-        let mut c = [ZERO; N];
-        if let Some(c0) = c.first_mut() {
-            *c0 = x;
-        }
-        Self { c, rem: ZERO }
+        let none = Self {
+            c: [ZERO; N],
+            rem: ZERO,
+        };
+        none.add_ivl(x)
     }
 
     /// Any function at all (the remainder is the whole line).
@@ -252,14 +258,13 @@ impl<const N: usize> TmN<N> {
         }
     }
 
-    /// This plus the number range `x` (on the constant coefficient).
+    /// This plus the number range `x`: on the constant coefficient, or on the remainder where
+    /// there is none (`N = 0`).
     #[must_use]
-    pub fn add_ivl(self, x: Ivl) -> Self {
-        let mut c = self.c;
-        if let Some(c0) = c.first_mut() {
-            *c0 = add0(*c0, x);
-        }
-        Self { c, rem: self.rem }
+    pub fn add_ivl(mut self, x: Ivl) -> Self {
+        let at = self.c.first_mut().unwrap_or(&mut self.rem);
+        *at = add0(*at, x);
+        self
     }
 
     /// The polynomial's range over `[-1, 1]`, bounded term by term.
@@ -305,13 +310,18 @@ impl<const N: usize> TmN<N> {
         m
     }
 
-    /// `1 / f`: the whole line where f's range over `[-1, 1]` holds 0.
+    /// `1 / f`: the whole line where f's range over `[-1, 1]` holds 0, and the constant `1 / range`
+    /// where that has no end on one side or a coefficient of the expansion is past the largest
+    /// double: no polynomial's remainder is bounded there, and its coefficients need be no numbers.
     #[must_use]
     pub fn recip(self) -> Self {
         let r = self.range();
         let excludes_zero = r.lo > 0.0 || r.hi < 0.0;
         if !excludes_zero {
             return Self::whole();
+        }
+        if !(r.lo.is_finite() && r.hi.is_finite()) {
+            return Self::constant(Ivl::from(1.0) / r);
         }
         // q: the Taylor polynomial of 1 / p at t = 0, p the coefficients' middles
         let m = self.middles(r.mid(), |x| x != 0.0 && x.is_finite());
@@ -329,6 +339,9 @@ impl<const N: usize> TmN<N> {
                 *qn = s / m0;
             }
         }
+        if !q.iter().all(|x| x.is_finite()) {
+            return Self::constant(Ivl::from(1.0) / r);
+        }
         let qt = Self::points(&q);
         // 1 / f - q = (1 - f q) / f for every t
         let e = (Self::constant(Ivl::from(1.0)) - self * qt).range();
@@ -342,12 +355,12 @@ impl<const N: usize> TmN<N> {
     /// that range's non-negative part (as [`Ivl::sqrt`], the whole line if it has none), a
     /// constant. The constant stands for a positive range too where the root's Taylor
     /// polynomial, bounded term by term, goes too far below 0 to bound the remainder: for
-    /// example for a [`Tm`] of `0.01 + t^2`.
+    /// example for a [`Tm`] of `0.01 + t^2`. And where [`Self::recip`] takes one.
     #[must_use]
     pub fn sqrt_tm(self) -> Self {
         let r = self.range();
         let plain = Self::constant(r.sqrt());
-        if !r.is_positive() {
+        if !(r.is_positive() && r.lo.is_finite() && r.hi.is_finite()) {
             return plain;
         }
         // S: the Taylor polynomial of sqrt(p) at t = 0
@@ -370,6 +383,9 @@ impl<const N: usize> TmN<N> {
             if let Some(x) = sq.get_mut(n) {
                 *x = v;
             }
+        }
+        if !sq.iter().all(|x| x.is_finite()) {
+            return plain;
         }
         let st = Self::points(&sq);
         // sqrt(f) - S = (f - S^2) / (sqrt(f) + S) for every t
@@ -468,13 +484,15 @@ impl<const N: usize> TayScalar for TmN<N> {
     fn sqrt_s(self) -> Self {
         self.sqrt_tm()
     }
-    /// The range's arc cosine, a constant (the certificate's rows take none).
+    /// The range's arc cosine, a constant (the certificate's rows take none); the whole line for
+    /// a range out of order.
     fn acos_s(self) -> Self {
-        Self::constant(self.range().acos_s())
+        Self::constant(in_order(self.range()).acos_s())
     }
-    /// The range's sine and cosine, constants (the certificate's rows take none).
+    /// The range's sine and cosine, constants (the certificate's rows take none); the whole line
+    /// for a range out of order.
     fn sin_cos_s(self) -> (Self, Self) {
-        let (s, c) = self.range().sin_cos_s();
+        let (s, c) = in_order(self.range()).sin_cos_s();
         (Self::constant(s), Self::constant(c))
     }
 }
@@ -512,6 +530,126 @@ mod tests {
 
     fn contains(i: Ivl, x: f64) -> bool {
         i.lo <= x && x <= i.hi
+    }
+
+    /// The reciprocal and the root of a model whose range has no end on one side, or starts past the
+    /// largest double: each holds the exact values, on the range's own bound, and has no NaN in it.
+    #[test]
+    fn a_model_past_the_largest_double_keeps_its_bounds_through_recip_and_sqrt() {
+        let past = Ivl::new(f64::MAX, f64::INFINITY);
+        let open = Ivl::new(4.0, f64::INFINITY);
+        let numbers = |m: Tm| {
+            m.c.iter()
+                .chain([&m.rem])
+                .all(|x| !(x.lo.is_nan() || x.hi.is_nan()))
+        };
+        for (x, least) in [(past, f64::MAX), (open, 4.0)] {
+            let whole_slope = Tm::constant(x) + Tm::from_poly(&[ZERO, Ivl::from(0.5)], ZERO);
+            for m in [Tm::constant(x), Tm::constant(ZERO).with_rem(x), whole_slope] {
+                let low = if m == whole_slope { least - 0.5 } else { least };
+                let (r, s) = (m.recip(), m.sqrt_tm());
+                assert!(numbers(r) && numbers(s), "{r:?} {s:?}");
+                let (r, s) = (r.range(), s.range());
+                assert!(contains(r, 0.0) && contains(r, 1.0 / low), "{r:?}");
+                assert!(r.hi <= 1.0 / low * (1.0 + 1e-14) + 1e-299, "{r:?}");
+                let root = low.sqrt();
+                assert!(s.lo <= root && s.lo >= root * (1.0 - 1e-14), "{s:?}");
+                assert_eq!(s.hi, f64::INFINITY);
+                let below = m.scale(Ivl::from(-1.0)).recip();
+                assert!(numbers(below) && below.range().lo >= -r.hi * (1.0 + 1e-14) - 1e-299);
+            }
+        }
+    }
+
+    /// A model with no coefficient has all it holds in its remainder: a constant, a sum with a
+    /// range, the reciprocal and the root enclose there too, past the largest double as well.
+    #[test]
+    fn a_model_with_no_coefficient_encloses() {
+        let point = TmN::<0>::from_points(&[f64::MAX]);
+        let given = |lo, hi| TmN::<0>::constant(ZERO).with_rem(Ivl::new(lo, hi));
+        let inf = f64::INFINITY;
+        for (m, lo, hi) in [
+            (point, f64::MAX, f64::MAX),
+            (given(1.0, inf), 1.0, inf),
+            (given(1.0, 4.0), 1.0, 4.0),
+            (TmN::constant(Ivl::new(1.0, 4.0)), 1.0, 4.0),
+            (given(0.5, 1.0).add_ivl(Ivl::new(0.5, 3.0)), 1.0, 4.0),
+        ] {
+            let (f, r, s) = (m.range(), m.recip().range(), m.sqrt_tm().range());
+            assert!(f.lo <= lo && f.hi >= hi, "{f:?}");
+            assert!(r.lo <= 1.0 / hi && r.hi >= 1.0 / lo, "{f:?}: {r:?}");
+            assert!(s.lo <= lo.sqrt() && s.hi >= hi.sqrt(), "{f:?}: {s:?}");
+            assert!(r.lo > -1e-299 && s.lo > 0.0, "{f:?}: {r:?} {s:?}");
+        }
+        assert!(contains(TmN::<0>::lift(3.0).range(), 3.0));
+    }
+
+    /// A remainder out of order is no interval: the sine, the cosine and the arc cosine are the
+    /// whole line, though each end alone lies in their domain.
+    #[test]
+    fn trig_of_a_range_out_of_order_is_the_whole_line() {
+        for (lo, hi) in [(1.0, 0.5), (f64::INFINITY, 1e-5)] {
+            let m = Tm::constant(ZERO).with_rem(Ivl::new(lo, hi));
+            let (s, c) = m.sin_cos_s();
+            for x in [s, c, m.acos_s()] {
+                assert_eq!(x.range(), Ivl::whole(), "[{lo}, {hi}]");
+            }
+        }
+        let (s, _) = Tm::constant(Ivl::new(0.5, 1.0)).sin_cos_s();
+        assert!(s.range().lo > 0.4 && s.range().hi < 0.9);
+    }
+
+    /// Models with coefficients of any size, many with an expansion or a range past the largest
+    /// double: the reciprocal and the root are numbers and hold the exact values at each `t`.
+    #[test]
+    fn recip_and_sqrt_enclose_at_any_size_of_the_coefficients() {
+        let mut next = rng(0x4802);
+        let (mut constants, mut expansions) = (0, 0);
+        for _ in 0..20_000 {
+            let terms = 1 + (next() * 5.0) as usize;
+            let spread = [1.0, 30.0, 300.0][(next() * 3.0) as usize];
+            let mut p: Vec<f64> = (0..terms)
+                .map(|_| (next() - 0.5) * crate::fmath::powf(10.0, (next() * 2.0 - 1.0) * spread))
+                .collect();
+            // the constant outweighs the odd terms, and the even ones are positive
+            let odd: f64 = p.iter().skip(1).step_by(2).map(|x| x.abs()).sum();
+            for x in p.iter_mut().step_by(2) {
+                *x = x.abs();
+            }
+            p[0] += odd * 1.5;
+            let m = Tm::from_points(&p);
+            if !m.range().is_positive() {
+                continue;
+            }
+            let (r, s) = (m.recip(), m.sqrt_tm());
+            for x in r.c.iter().chain(&s.c).chain([&r.rem, &s.rem]) {
+                assert!(!x.lo.is_nan() && !x.hi.is_nan(), "{p:?}: {r:?} {s:?}");
+            }
+            if r.rem == ZERO {
+                constants += 1;
+            } else {
+                expansions += 1;
+            }
+            for t in [-1.0, -0.3, 0.0, 0.7, 1.0] {
+                // f(t) lies in `f`, so an enclosure of its image reaches both ends' images
+                let (f, r, s) = (m.at(t), r.at(t), s.at(t));
+                if f.lo <= 0.0 {
+                    continue;
+                }
+                assert!(
+                    r.lo <= 1.0 / f.lo && r.hi >= 1.0 / f.hi,
+                    "{p:?} at {t}: {r:?}"
+                );
+                assert!(
+                    s.lo <= f.hi.sqrt() && s.hi >= f.lo.sqrt(),
+                    "{p:?} at {t}: {s:?}"
+                );
+            }
+        }
+        assert!(
+            constants > 100 && expansions > 1000,
+            "{constants} {expansions}"
+        );
     }
 
     /// A model of the polynomial `p` (point coefficients) and its value at t.

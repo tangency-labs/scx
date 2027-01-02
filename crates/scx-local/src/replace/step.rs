@@ -2004,7 +2004,7 @@ impl Work<'_, '_> {
     }
 
     /// Whether the planes `a` and `b` are one plane over the edge `at`.
-    fn one_plane(&self, a: (Point3, Vec3), b: (Point3, Vec3), at: [Point3; 2]) -> bool {
+    pub(super) fn one_plane(&self, a: (Point3, Vec3), b: (Point3, Vec3), at: [Point3; 2]) -> bool {
         self.planes_line(a, b, at).is_none()
             && at.iter().all(|p| {
                 (*p - a.0).dot(a.1).abs() <= self.tol && (*p - b.0).dot(b.1).abs() <= self.tol

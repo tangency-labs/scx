@@ -1211,7 +1211,6 @@ pub fn read(ex: &Exchange) -> Result<ProductStructure> {
 ///
 /// # Errors
 /// As [`read`].
-#[allow(clippy::too_many_lines)]
 pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStructure> {
     let all = ex.in_id_order();
     let mut out = ProductStructure::default();

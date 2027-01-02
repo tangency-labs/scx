@@ -32,7 +32,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 
-use super::matched::{LoopFrame, MAX_LOOP_POINTS, check_projectable, inside, loop_frame};
+use super::matched::{LoopFrame, MAX_LOOP_POINTS, check_projectable, inside, sided_frame};
 use super::{PatchError, PatchRefusal, PatchUnsupported, defect};
 
 /// The highest order of contact with the loop's plane a dome is made for.
@@ -90,6 +90,13 @@ const NEARLY: f64 = 3.0;
 const MAX_SPANS: usize = 128;
 /// The weight of `phi = 0` along the loop against its Poisson residual inside.
 const EDGE_WEIGHT: f64 = 30.0;
+/// The weight of `phi`'s second derivatives past the loop against its Poisson residual inside (the
+/// pin's `PAST`). A loop can leave much of its box empty, half of it for a triangle, and the penalty
+/// on the jumps alone leaves `phi` so loose there that rounding decides whether its equations have an
+/// answer: the finest grid was then lost from some of the loop's lines and not from others.
+const PAST: f64 = 1e-4;
+/// The second derivatives held to zero past the loop.
+const SECOND: [[usize; 2]; 3] = [[2, 0], [1, 1], [0, 2]];
 /// The weights of the fifth derivative's jumps for `phi` and for the dome.
 const JUMPS: [f64; 2] = [1e-6, 1e-10];
 /// The weight of the points past the loop against those inside.
@@ -97,9 +104,17 @@ const OUTSIDE: f64 = 1e-5;
 /// How far the dome may be from `phi`'s power inside the loop, in parts of its height, before a
 /// finer grid is tried.
 const CLOSE: f64 = 1e-4;
+/// How far a dome may be from `phi`'s power inside the loop, in parts of its height, to be this
+/// loop's dome at all. Over a strip 200 times as long as it is wide the finest grid, its cells far
+/// longer than wide, keeps to the loop and yet rises and falls along the strip, by three tenths.
+const ASTRAY: f64 = 0.1;
 /// The cosine of the sharpest turn between two steps along the control net (160 degrees) before
 /// a finer grid is tried: an offset adds to a turn.
 const SHARPEST: f64 = -0.94;
+
+/// Counts of cells and of points that come out at a limit but for this much go one way: rounding,
+/// which follows the line the loop starts with, must not choose between two grids.
+const SAME: f64 = 1e-9;
 
 /// A dome over a loop ([`dome_loop`]).
 #[derive(Clone, Debug)]
@@ -110,7 +125,9 @@ pub struct LoopDome {
     pub origin: Point3,
     /// The surface's parameter directions, unit and square to each other.
     pub axes: [Vec3; 2],
-    /// The plane's normal, its largest component positive.
+    /// The plane's normal, its largest component positive. Components within a billionth of the
+    /// largest, relative, count as equal to it, and the first of them in the order x, y, z
+    /// decides: a plane tilted past that from 45 degrees can have its dome on the other side.
     pub normal: Vec3,
     /// Whether the loop runs counter-clockwise about the normal.
     pub counter_clockwise: bool,
@@ -134,7 +151,8 @@ pub type LoopPointFn<'a> = dyn Fn(usize, f64) -> Option<Point3> + 'a;
 /// its curvature; clamped to 1 to [`MAX_CONTACT`]).
 ///
 /// The box is the smallest one with a side along the loop, so a rectangle's sides run along the
-/// grid. Grids are tried from coarse to fine until every loop point read is within `tol` of the
+/// grid; of several as small, the one turned least from the direction of the loop's farthest
+/// point. Grids are tried from coarse to fine until every loop point read is within `tol` of the
 /// surface and the inside is close to the dome's own shape; each is one unit of `budget`.
 ///
 /// # Errors
@@ -142,7 +160,8 @@ pub type LoopPointFn<'a> = dyn Fn(usize, f64) -> Option<Point3> + 'a;
 /// [`PatchRefusal::Count`] for no side or too many; [`PatchRefusal::MatchSpec`] for a crown out of
 /// range or a tolerance not positive; [`PatchRefusal::Neighbour`] for a side with a point not
 /// finite; [`PatchUnsupported::NotHeightField`] for a loop that encloses no area or crosses
-/// itself; [`PatchUnsupported::MatchShort`] for a loop no grid follows within `tol`;
+/// itself; [`PatchUnsupported::MatchShort`] for a loop no grid follows within `tol`, or
+/// whose every dome that does is more than a tenth of its height off the shape inside;
 /// [`PatchError::Exhausted`], [`PatchError::Stopped`].
 pub fn dome_loop(
     sides: usize,
@@ -173,8 +192,8 @@ pub fn dome_loop(
     let coarse = LEVELS.len() - 2;
     for (index, &level) in LEVELS.iter().enumerate() {
         let Some(made) = fit(level)? else { continue };
-        off = off.min(made.dome.deviation);
-        let keeps = made.dome.deviation <= tol;
+        off = off.min(made.short());
+        let keeps = made.stands(tol);
         if index < coarse {
             if keeps && !made.folds {
                 if made.miss <= CLOSE {
@@ -187,8 +206,8 @@ pub fn dome_loop(
         if (!keeps || (made.miss > CLOSE && made.miss <= NEARLY * CLOSE))
             && let Some(lighter) = fit(level.lighter())?
         {
-            off = off.min(lighter.dome.deviation);
-            if lighter.dome.deviation <= tol && (!keeps || lighter.miss <= CLOSE) {
+            off = off.min(lighter.short());
+            if lighter.stands(tol) && (!keeps || lighter.miss <= CLOSE) {
                 return Ok(lighter.dome);
             }
         }
@@ -199,8 +218,8 @@ pub fn dome_loop(
     if kept.is_none()
         && let Some(made) = fit(Level::new(32, 1e3).lighter())?
     {
-        off = off.min(made.dome.deviation);
-        if made.dome.deviation <= tol && !made.folds {
+        off = off.min(made.short());
+        if made.stands(tol) && !made.folds {
             kept = Some(made.dome);
         }
     }
@@ -211,11 +230,32 @@ pub fn dome_loop(
     }))
 }
 
+impl Fit {
+    /// Whether it is this loop's dome: on the loop within `tol`, and not [`ASTRAY`] inside.
+    fn stands(&self, tol: f64) -> bool {
+        self.dome.deviation <= tol && self.astray <= ASTRAY
+    }
+
+    /// How far it falls short, for a refusal: off the loop, or off its own shape where that is
+    /// what turns it away.
+    fn short(&self) -> f64 {
+        if self.astray <= ASTRAY {
+            self.dome.deviation
+        } else {
+            self.dome
+                .deviation
+                .max(self.astray * self.dome.height.abs())
+        }
+    }
+}
+
 /// A dome one grid makes.
 struct Fit {
     dome: LoopDome,
     /// How far it is from `phi`'s power inside, in parts of its height.
     miss: f64,
+    /// The same for the dome as it is handed out, its net brought to a height of 1.
+    astray: f64,
     /// Whether its control net turns back on itself ([`SHARPEST`]).
     folds: bool,
 }
@@ -239,7 +279,12 @@ fn fit(
     let all = sample(&doubled, point)?;
     let read: Vec<([f64; 2], f64)> = all.iter().map(|&p| plan.project(p)).collect();
     let rim: Vec<[f64; 2]> = read.iter().step_by(2).map(|(q, _)| *q).collect();
-    let Some((net, miss)) = grid.dome(&rim, contact, level) else {
+    let Some(Raised {
+        heights: net,
+        miss,
+        astray,
+    }) = grid.dome(&rim, contact, level)
+    else {
         return Ok(None);
     };
     let deviation = read
@@ -266,6 +311,7 @@ fn fit(
             stations: all.len(),
         },
         miss,
+        astray,
     }))
 }
 
@@ -305,13 +351,14 @@ struct Plan {
 impl Plan {
     fn new(points: &[Point3]) -> Result<Self, PatchError> {
         let every_other: Vec<Point3> = points.iter().step_by(2).copied().collect();
+        let between: Vec<Point3> = points.iter().skip(1).step_by(2).copied().collect();
         let LoopFrame {
             o,
             x,
             y,
             n,
             counter_clockwise,
-        } = loop_frame(&every_other)?;
+        } = sided_frame(&every_other, &between)?;
         let flat: Vec<[f64; 2]> = points
             .iter()
             .map(|p| [(*p - o).dot(x), (*p - o).dot(y)])
@@ -324,6 +371,14 @@ impl Plan {
             )
         };
         let area = |[lo, hi]: [[f64; 2]; 2]| (hi[0] - lo[0]) * (hi[1] - lo[1]);
+        // A triangle with no obtuse angle has three boxes of one size. The one turned least from
+        // the frame's first axis is taken, and of two turned as far the one turned towards its
+        // second: not the first along the loop.
+        let lies = |[c, s]: [f64; 2]| (c.abs(), c * s);
+        let nearer = |a: [f64; 2], b: [f64; 2]| {
+            let ((ca, sa), (cb, sb)) = (lies(a), lies(b));
+            ca > cb + 1e-9 || (ca > cb - 1e-9 && sa > sb + 1e-9)
+        };
         let mut along = [1.0, 0.0];
         let [lo, hi] = turned(along);
         let size = 1.02 * fmath::hypot(hi[0] - lo[0], hi[1] - lo[1]);
@@ -334,7 +389,9 @@ impl Plan {
             if length > 0.0 {
                 let turn = step.map(|s| s / length);
                 let this = area(turned(turn));
-                if this < least * (1.0 - 1e-6) {
+                if this < least * (1.0 - 1e-6)
+                    || (this < least * (1.0 + 1e-6) && nearer(turn, along))
+                {
                     (along, least) = (turn, this);
                 }
             }
@@ -547,6 +604,16 @@ fn power(x: f64, n: usize) -> f64 {
     (0..n).fold(1.0, |p, _| p * x)
 }
 
+/// What one grid's equations give.
+struct Raised {
+    /// The control heights, the dome's own height brought to 1.
+    heights: Vec<f64>,
+    /// How far the dome was from `phi`'s power inside before that, as the pin chooses its grid.
+    miss: f64,
+    /// How far it is now.
+    astray: f64,
+}
+
 /// The grid over the plan's box, in the box's unit.
 struct Grid {
     u: Axis,
@@ -559,7 +626,7 @@ impl Grid {
     fn new(plan: &Plan, level: usize) -> Result<Self, PatchError> {
         let side = (plan.hi[0] - plan.lo[0]) / plan.unit;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let along = (level as f64 / side).round().min(MAX_SPANS as f64) as usize;
+        let along = (level as f64 / side - SAME).round().min(MAX_SPANS as f64) as usize;
         Ok(Self {
             u: Axis::new(level, side)?,
             v: Axis::new(along.max(level), 1.0)?,
@@ -580,7 +647,9 @@ impl Grid {
             .map(|side| {
                 let fastest = side.iter().copied().fold(0.0, f64::max) * FRAME_POINTS as f64;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let count = (4.0 * fastest).ceil().clamp(16.0, MAX_LOOP_POINTS as f64) as usize;
+                let count = (4.0 * fastest - SAME)
+                    .ceil()
+                    .clamp(16.0, MAX_LOOP_POINTS as f64) as usize;
                 count
             })
             .collect()
@@ -629,7 +698,7 @@ impl Grid {
 
     /// The control heights of the dome of height 1 over the loop `rim`, and how far it is from
     /// `phi`'s power inside; `None` where the equations have no finite answer.
-    fn dome(&self, rim: &[[f64; 2]], contact: usize, level: Level) -> Option<(Vec<f64>, f64)> {
+    fn dome(&self, rim: &[[f64; 2]], contact: usize, level: Level) -> Option<Raised> {
         let area = self.u.step() * self.v.step();
         let step = area.sqrt();
         let share = area / (PER_CELL * PER_CELL) as f64;
@@ -669,6 +738,12 @@ impl Grid {
             let weight = EDGE_WEIGHT * length / (area * step);
             poisson.add(&Row::new(u, v, &[[0, 0]]), 0.0, weight);
         }
+        // perf: three more rows at each lattice point past the loop, as the pin has them.
+        for (u, v) in &outside {
+            for order in SECOND {
+                poisson.add(&Row::new(u, v, &[order]), 0.0, PAST * share);
+            }
+        }
         let phi = poisson.solve()?;
         let depth: Vec<f64> = within
             .iter()
@@ -689,7 +764,7 @@ impl Grid {
         }
         for (u, v) in &outside {
             dome.add(&Row::new(u, v, &[[0, 0]]), 0.0, OUTSIDE * share);
-            for order in [[2, 0], [1, 1], [0, 2]] {
+            for order in SECOND {
                 let weight = level.bend * share * area * area;
                 dome.add(&Row::new(u, v, &[order]), 0.0, weight);
             }
@@ -705,8 +780,11 @@ impl Grid {
         let mut net = dome.solve()?;
         let mut miss: f64 = 0.0;
         let mut top = (f64::NEG_INFINITY, [0.0; 2]);
-        for ((q, u, v), target) in within.iter().zip(&shape) {
-            let h = self.read(&net, u, v, &[[0, 0]]);
+        let heights: Vec<f64> = within
+            .iter()
+            .map(|(_, u, v)| self.read(&net, u, v, &[[0, 0]]))
+            .collect();
+        for (((q, ..), &h), target) in within.iter().zip(&heights).zip(&shape) {
             miss = miss.max((h - target).abs());
             if h > top.0 {
                 top = (h, *q);
@@ -719,7 +797,17 @@ impl Grid {
         for h in &mut net {
             *h /= peak;
         }
-        Some((net, miss))
+        // The net is handed out at a height of 1, so that is the one to hold against the shape.
+        let astray = heights
+            .iter()
+            .zip(&shape)
+            .map(|(h, target)| (h / peak - target).abs())
+            .fold(0.0, f64::max);
+        Some(Raised {
+            heights: net,
+            miss,
+            astray,
+        })
     }
 
     /// The net's greatest height near its highest sample `(height, place)`: Newton's method on the

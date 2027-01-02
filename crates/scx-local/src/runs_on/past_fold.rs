@@ -2102,13 +2102,12 @@ impl Passed {
         Some(refusal.into())
     }
 
-    /// Whether the move `done` went the way chosen here, `None` where neither that nor the other is told: to stop where `went` tells what became of the faces, else to cut
-    /// through. What stays, and what the plane run on alone takes, are asked at a
+    /// Whether the move `done` went the `way` chosen here, `None` where neither that nor the other is told. `went` tells what became of the faces. What stays, and what the plane run on alone takes, are asked at a
     /// point each. That the moved face stops at the plane of its neighbour is read off the whole of its outline.
     fn kept<K>(
         &self,
         done: &Done<K>,
-        went: Option<&Went<'_>>,
+        (way, went): (PastEnd, &Went<'_>),
         meter: &mut Meter<'_>,
     ) -> Result<Option<bool>, LocalError> {
         let mut same = |p: Option<Point3>| -> Result<Option<bool>, LocalError> {
@@ -2116,7 +2115,7 @@ impl Passed {
             let stock = within(&done.body, p, meter)?;
             Ok(stock.map(|s| s == (self.end.left == LeftAtEnd::Stock)))
         };
-        match (went, self.takes) {
+        match (way, self.takes) {
             // Where the next face takes over, both choices are one.
             (_, Takes::Next | Takes::Either) => {
                 let stays = same(self.at)?;
@@ -2127,8 +2126,16 @@ impl Passed {
             }
             // Where that isn't told the move is not taken for right.
             (_, Takes::Along) => Ok(Some(same(self.at)? == Some(false))),
-            (None, Takes::Own) => Ok(same(self.at)?.map(|stays| !stays)),
-            (Some(went), Takes::Own) => {
+            (PastEnd::CutThrough, Takes::Own) => {
+                let stays = same(self.at)?;
+                if stays == Some(true) && same(self.clear)? == Some(true) {
+                    // Neither that is taken nor what the neighbour's plane run on would take: the next face may bound the
+                    // moved one there, as the roof past a ridge does the wall that comes out under it.
+                    return Ok(Some(self.ends_on_the_next(done, went, meter)?));
+                }
+                Ok(stays.map(|stays| !stays))
+            }
+            (_, Takes::Own) => {
                 let stays = same(self.at)?;
                 if stays == Some(false) || same(self.clear)? == Some(true) {
                     return Ok(Some(false));
@@ -2148,6 +2155,31 @@ impl Passed {
                 Ok(stays)
             }
         }
+    }
+}
+
+impl Passed {
+    /// Whether the moved face has an edge with the face past the end in `done`.
+    fn ends_on_the_next<K>(
+        &self,
+        done: &Done<K>,
+        went: &Went<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, LocalError> {
+        let mut next = BTreeSet::new();
+        for &f in &self.past {
+            meter.spend(1)?;
+            next.extend(went.pieces(f));
+        }
+        for f in went.pieces(self.end.face) {
+            for u in done.body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+                meter.spend(1)?;
+                if End::across(u.edge(), f).is_some_and(|g| next.contains(&g)) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -2408,14 +2440,10 @@ impl EndsPassed {
     /// [`EndsPassed::said`]: no word on what stays, and the end is not decided.
     fn missed<K>(&mut self, done: &Done<K>, cx: &mut Cx<'_>) -> Result<Option<usize>, LocalError> {
         self.on_the_rest(done.report.work, cx, |ends, meter| {
-            let went = if ends.past == PastEnd::Stop {
-                Some(Went::of(&done.changes.faces, meter)?)
-            } else {
-                None
-            };
+            let went = Went::of(&done.changes.faces, meter)?;
             let mut unsure = Vec::new();
             for (i, p) in ends.places.iter().enumerate() {
-                match p.kept(done, went.as_ref(), meter)? {
+                match p.kept(done, (ends.past, &went), meter)? {
                     Some(true) => {}
                     Some(false) => return Ok((Some(i), unsure)),
                     None => unsure.push(i),

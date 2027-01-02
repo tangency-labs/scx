@@ -320,6 +320,16 @@ impl Surface {
     /// [`NurbsSurface::certify_no_fold`](scx_nurbs_surface::NurbsSurface::certify_no_fold)
     /// and [`Procedural::certify_no_fold`](crate::Procedural::certify_no_fold).
     pub fn grown_over(&self, reached: Extent2d) -> Result<Growth, SurfaceError> {
+        self.carried_over(reached)?.proved()
+    }
+
+    /// The surface of [`Surface::grown_over`], not yet proved not to fold
+    /// ([`Carried::proved`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`extend`].
+    pub(super) fn carried_over(&self, reached: Extent2d) -> Result<Carried, SurfaceError> {
         let d = self.domain();
         let grew = self
             .reach()
@@ -342,20 +352,52 @@ impl Surface {
             });
         };
         if domain.is_contained_by(&natural, 0.0) {
-            return Ok(Growth::Over {
+            return Ok(Carried {
+                natural: None,
                 domain,
                 surface: self.clone(),
             });
         }
-        let surface = extend(self, domain)?.surface;
-        let fold = match &surface {
-            Self::Nurbs(n) => n.certify_no_fold(natural, domain)?,
-            Self::Procedural(p) => p.certify_no_fold(natural, domain)?,
-            Self::Plane(_)
-            | Self::Cylinder(_)
-            | Self::Cone(_)
-            | Self::Sphere(_)
-            | Self::Torus(_) => FoldCertificate::Proved,
+        Ok(Carried {
+            natural: Some(natural),
+            domain,
+            surface: extend(self, domain)?.surface,
+        })
+    }
+}
+
+/// A surface carried over a domain ([`Surface::carried_over`]).
+#[derive(Debug)]
+pub(super) struct Carried {
+    /// The old domain, where the surface was extended past it.
+    natural: Option<Extent2d>,
+    /// The domain it is carried over.
+    domain: Extent2d,
+    /// The surface over it.
+    pub(super) surface: Surface,
+}
+
+impl Carried {
+    /// The surface, where it is proved not to fold past its old domain (step 4 of the
+    /// [module](self)).
+    ///
+    /// # Errors
+    ///
+    /// Those of
+    /// [`NurbsSurface::certify_no_fold`](scx_nurbs_surface::NurbsSurface::certify_no_fold)
+    /// and [`Procedural::certify_no_fold`](crate::Procedural::certify_no_fold).
+    // perf: the normals of hundreds of pieces in Bernstein form, 0.1 s for a rational net of degrees
+    // 5 and 12: a caller with a cheaper test of the surface makes that first
+    pub(super) fn proved(self) -> Result<Growth, SurfaceError> {
+        let Self {
+            natural,
+            domain,
+            surface,
+        } = self;
+        let fold = match (natural, &surface) {
+            (Some(natural), Surface::Nurbs(n)) => n.certify_no_fold(natural, domain)?,
+            (Some(natural), Surface::Procedural(p)) => p.certify_no_fold(natural, domain)?,
+            _ => FoldCertificate::Proved,
         };
         Ok(match fold {
             FoldCertificate::Proved => Growth::Over { domain, surface },

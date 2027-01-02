@@ -143,7 +143,6 @@ fn across(v: Vec3, axis: Vec3) -> Vec3 {
 }
 
 /// The ring and its balls where the corner is the support change (module docs).
-#[allow(clippy::too_many_lines)] // one classification, its steps in turn, as the pin's
 fn classify(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<(Ring, Balls)> {
     let CornerKind::Meet {
         bend: Some(Bend::Convex),
@@ -321,7 +320,7 @@ fn classify(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Opt
 /// [`CornerError::Apart`] where a rail's run passes its contact by more than `reach`;
 /// [`CornerError::Shape`] where the torus is not a ring torus (its major radius at most the
 /// ball's) or turns a half turn or more; those of the trims and of the ribs.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn solve(
     body: &Brep,
     plan: &Plan,

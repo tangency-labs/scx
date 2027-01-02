@@ -230,7 +230,6 @@ const STOP_EVERY: u32 = 1024;
 ///
 /// [`CdtError::Lost`] for an index out of range, [`CdtError::Exhausted`] when the budget runs
 /// out, [`Halt::Stopped`] when the caller stops it.
-#[allow(clippy::too_many_lines)]
 pub(crate) fn shape(
     s: &mut Points,
     tris: &[[u32; 3]],

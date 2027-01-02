@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1147 (1147 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1148 (1148 with a doc comment)
 
 ### Entry-point functions
 
@@ -136,6 +136,7 @@
 | `scx_num::predicates::orient3d` | `fn orient3d(a: Point3, b: Point3, c: Point3, d: Point3) -> Ordering` | [predicates.rs](../../crates/scx-num/src/predicates.rs) | The sign of the orientation of `a`, `b`, `c`, `d` in space: the sign of the determinant whose rows are `a - d`, `b - d` and `c - d`, six times the signed volume of the tetrahedron `d, a, b, c` (Shewchuk's convention). |
 | `scx_num::predicates::orient3d_exact` | `fn orient3d_exact(a: Point3, b: Point3, c: Point3, d: Point3) -> Ordering` | [predicates.rs](../../crates/scx-num/src/predicates.rs) | `orient3d` by the exact path alone. |
 | `scx_num::qp::dual_qp` | `fn dual_qp(gm: &Matrix, g: &[f64], rows: &impl QpRows, tol: f64) -> Result<Solve>` | [qp.rs](../../crates/scx-num/src/qp.rs) | The programme `min 1/2 y' G y + g' y` subject to the rows of `rows` within `tol` (module docs), and the work it took. |
+| `scx_num::qp::dual_qp_until` | `fn dual_qp_until(gm: &Matrix, g: &[f64], rows: &impl QpRows, tol: f64, stop: &Stop) -> Result<Solve>` | [qp.rs](../../crates/scx-num/src/qp.rs) | `dual_qp`, asking `stop` before the setup, before and after each scan of `rows`, at each step of the dual method and before each row of the last look at a far `y`, and again before any outcome but `QpOutcome::Solved`: the same bits while it is clear. |
 | `scx_num::quadrature::gauss_legendre` | `fn gauss_legendre(n: usize) -> Vec<(f64, f64)>` | [quadrature.rs](../../crates/scx-num/src/quadrature.rs) | The nodes and weights of the `n`-point Gauss-Legendre rule on `[-1, 1]` (exact for polynomials up to degree `2 n - 1`), each node a root of the Legendre polynomial by Newton's method from its asymptotic guess. |
 | `scx_num::quadrature::on_unit` | `const fn on_unit<const N: usize>(mut rule: [(f64, f64); N]) -> [(f64, f64); N]` | [quadrature.rs](../../crates/scx-num/src/quadrature.rs) | `rule` moved from `[-1, 1]` to `[0, 1]`, in the same order. Each weight is half the one it had, exactly, and each node within `2^-53` of the exact one where `rule`'s are the nearest `f64`. |
 | `scx_num::rational::scale_by_pow2` | `fn scale_by_pow2(mut x: f64, mut exp: i64) -> f64` | [rational.rs](../../crates/scx-num/src/rational.rs) | `x 2^exp` in `f64` without `ldexp` (the same on every target): exact unless the result overflows or falls below the normal range (it is then the rounded steps' product). |
@@ -258,7 +259,7 @@
 | `Budget::uncounted` | `const fn uncounted(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | What of `charged` no count but this one holds: the work still to be told where the operation's is added up. The rest came by `record_counted`. |
 | `Budget::counted` | `const fn counted(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | What of `charged` the operation's own count holds already. |
 | `Budget::set_counted` | `const fn set_counted(&mut self, work: u64)` | [budget.rs](../../crates/scx-num/src/budget.rs) | States that `work` units of what was charged are counted already, for a step that told the operation's count of its own charges here. |
-| `Budget::remaining` | `const fn remaining(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The units left before the budget runs out: 0 once it has. |
+| `Budget::remaining` | `const fn remaining(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The units of the limit that are not used. |
 | `Budget::charge` | `const fn charge(&mut self, work: u64) -> Result<(), Exhausted>` | [budget.rs](../../crates/scx-num/src/budget.rs) | Charges `work` units. The work is recorded even when it runs out, so `charged` is the work done (saturating at `u64::MAX`), and `used` that with what was set aside. |
 | `Budget::hold` | `const fn hold(&mut self, units: u64) -> Result<(), Exhausted>` | [budget.rs](../../crates/scx-num/src/budget.rs) | Sets `units` of the limit aside for a later step: they count as used here, and nothing is asked of the payer for them (`Budget::within`), as no work was done. |
 | `Budget::record` | `const fn record(&mut self, work: u64)` | [budget.rs](../../crates/scx-num/src/budget.rs) | Records `work` units already done, as `charge` does, without asking whether they fit: a caller carrying a sub-budget's spend back, whose next charge refuses if this one ran out. |
@@ -595,9 +596,9 @@
 | `Sense::reversed` | `const fn reversed(self) -> Self` | [frame.rs](../../crates/scx-num/src/frame.rs) | The other sense. |
 | `Sense::sign` | `const fn sign(self) -> f64` | [frame.rs](../../crates/scx-num/src/frame.rs) | `1.0` for `Sense::Forward`, `-1.0` for `Sense::Reversed`. |
 | `scx_num::interval::Ivl` | `struct Ivl` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Ivl`: the closed interval `[lo, hi]`. |
-| `Ivl::new` | `const fn new(lo: f64, hi: f64) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Ivl(double a, double b)`. |
+| `Ivl::new` | `const fn new(lo: f64, hi: f64) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Ivl(double a, double b)`: the ends as given. The caller gives them in order, `lo <= hi`; that is neither checked nor put right, and ends out of order enclose nothing. |
 | `Ivl::whole` | `const fn whole() -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Whole`: the whole line. |
-| `Ivl::checked` | `fn checked(a: f64, b: f64) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Checked`: `[a, b]` rounded outward, or the whole line if either is NaN. |
+| `Ivl::checked` | `fn checked(a: f64, b: f64) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Checked`: `[a, b]` rounded outward, or the whole line if either is NaN. As for `Self::new`, `a <= b` is the caller's: ends out of order come out so. |
 | `Ivl::is_positive` | `fn is_positive(self) -> bool` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Positive(const sm_Ivl &)`: every number in it is positive. |
 | `Ivl::sqrt` | `fn sqrt(self) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Sqrt(const sm_Ivl &)`: the square roots of its non-negative part (the whole line if it has none). |
 | `Ivl::square` | `fn square(self) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | The squares of its numbers, none below 0: where it holds 0 the least is 0 itself, which `self * self`, blind to the two factors being one, would put below. |
@@ -953,7 +954,7 @@
 | `VSer::cross` | `fn cross(&self, q: &Self, tr: Trunc) -> Self` | [series.rs](../../crates/scx-num/src/series.rs) | `sm_VSerCross`. |
 | `scx_num::taylor_model::Tm` | `type Tm = TmN<{ TM_DEG + 1 }>` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | The arc's rows' Taylor model, of degree `TM_DEG`. |
 | `scx_num::taylor_model::TmN` | `struct TmN<const N: usize>` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | A Taylor model in t on `[-1, 1]` with `N` coefficients, `N <= TM_MAX` (see the module for what it encloses). Past `TM_MAX` a product is the whole line. |
-| `TmN::constant` | `fn constant(x: Ivl) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | The constant `x`. |
+| `TmN::constant` | `fn constant(x: Ivl) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | The constant `x` (the remainder where there is no coefficient, `N = 0`). |
 | `TmN::whole` | `fn whole() -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | Any function at all (the remainder is the whole line). |
 | `TmN::from_cubic_bernstein` | `fn from_cubic_bernstein([a, b, c, d]: [Ivl; 4]) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | The cubic Bernstein polynomial with control intervals `[a, b, c, d]` on `[0, 1]`, reparameterized at `u = (1 + t) / 2` for `t ∈ [-1, 1]`. |
 | `TmN::from_poly` | `fn from_poly(coeffs: &[Ivl], rem: Ivl) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | The polynomial `sum_j coeffs[j] t^j` plus `rem`: the terms past `TM_DEG` bounded over `[-1, 1]` into the remainder. |
@@ -961,11 +962,11 @@
 | `TmN::mid_poly` | `fn mid_poly(&self) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | The polynomial of the coefficients' middles (exact points), no remainder: one function close to every one this encloses. |
 | `TmN::with_rem` | `fn with_rem(self, r: Ivl) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | This with `r` added to its remainder. |
 | `TmN::scale` | `fn scale(self, x: Ivl) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | Each coefficient and the remainder times the number range `x`. |
-| `TmN::add_ivl` | `fn add_ivl(self, x: Ivl) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | This plus the number range `x` (on the constant coefficient). |
+| `TmN::add_ivl` | `fn add_ivl(mut self, x: Ivl) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | This plus the number range `x`: on the constant coefficient, or on the remainder where there is none (`N = 0`). |
 | `TmN::poly_range` | `fn poly_range(&self) -> Ivl` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | The polynomial's range over `[-1, 1]`, bounded term by term. |
 | `TmN::range` | `fn range(&self) -> Ivl` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | The range over `[-1, 1]`: the polynomial's, bounded term by term, plus the remainder. |
 | `TmN::at` | `fn at(&self, t: f64) -> Ivl` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | The enclosure at one `t` in `[-1, 1]`: `sum_j c_j t^j + rem`. |
-| `TmN::recip` | `fn recip(self) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | `1 / f`: the whole line where f's range over `[-1, 1]` holds 0. |
+| `TmN::recip` | `fn recip(self) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | `1 / f`: the whole line where f's range over `[-1, 1]` holds 0, and the constant `1 / range` where that has no end on one side or a coefficient of the expansion is past the largest double: no polynomial's remainder is bounded there, and its coefficients need be no numbers. |
 | `TmN::sqrt_tm` | `fn sqrt_tm(self) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | `sqrt(f)` where f's range over `[-1, 1]` is positive; otherwise the square roots of that range's non-negative part (as `Ivl::sqrt`, the whole line if it has none), a constant. |
 | `scx_num::tol::SmallTopoType` | `enum SmallTopoType` | [tol.rs](../../crates/scx-num/src/tol.rs) | Control flags for small-topology tolerances (`SmSmallTopoType`). |
 | `SmallTopoType::code` | `const fn code(self) -> i32` | [tol.rs](../../crates/scx-num/src/tol.rs) | Upstream enum value (`SM_ST_NORMAL_SIZE` = 0 .. `SM_ST_NO_CHANGE` = 4). |
@@ -1020,7 +1021,7 @@
 | `scx_num::cert::MarkSampled` | `trait MarkSampled: Sized` | [fork.rs](../../crates/scx-num/src/cert/fork.rs) | An error type that can cross a Cx-less fork: a sampled arm's `Err` is wrapped, so a catch in the layer never takes it for a Prove refusal (research 105 §3.2.2, R3). |
 | `MarkSampled::sampled` | `fn sampled(site: Site, inner: Self) -> Self` | [fork.rs](../../crates/scx-num/src/cert/fork.rs) | `inner`, refused by the sampled arm of `site`. |
 | `MarkSampled::unmark` | `fn unmark(self) -> Result<(Site, Self), Self>` | [fork.rs](../../crates/scx-num/src/cert/fork.rs) | The site and the inner refusal where this is a sampled arm's (`MarkSampled::sampled`); otherwise `Err(self)`. A holder's `settle_err` notes the mark and goes on with the inner refusal. |
-| `scx_num::qp::QpRows` | `trait QpRows` | [qp.rs](../../crates/scx-num/src/qp.rs) | The rows of a programme, addressed by stable slots, some of which hold no row. A slot's coefficients and right-hand side do not change between a scan and its joining the working set. |
+| `scx_num::qp::QpRows` | `trait QpRows` | [qp.rs](../../crates/scx-num/src/qp.rs) | The rows of a programme, addressed by stable slots, some of which hold no row. |
 | `QpRows::slot_count` | `fn slot_count(&self) -> usize` | [qp.rs](../../crates/scx-num/src/qp.rs) | The number of slots, those with no row included. |
 | `QpRows::rows_built` | `fn rows_built(&self) -> usize` | [qp.rs](../../crates/scx-num/src/qp.rs) | Rows built so far, for the work count; a source that does not count leaves it 0. |
 | `QpRows::row` | `fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64>` | [qp.rs](../../crates/scx-num/src/qp.rs) | Slot `slot`'s coefficients, written into `scratch`, and its right-hand side; `None` for a slot with no row (`scratch` then unspecified). A row has as many coefficients as the programme has unknowns. |

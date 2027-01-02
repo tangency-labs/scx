@@ -14,7 +14,7 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
     Flaw, MarginCut, MarginKept, OtherSides, Surface, cut_margin, cut_margin_at_part,
-    net_turns_back, nurbs_health,
+    net_turns_back, nurbs_health, run_on_past_sliver,
 };
 
 /// The surface of degree `p` along u on `knots` and one along v, its row for each `x` running from
@@ -244,4 +244,116 @@ fn a_cut_at_a_corner_keeps_the_slope_from_inside() {
         (2.0, 1.0)
     );
     assert_eq!(cut.knot_vector(ParamAxis::U).ends(), (0.0, 1.0));
+}
+
+/// Row PF13824: a span 2e-8 wide at the net's end, whose points stand 1e-7 apart in no order, turns
+/// back there and no cut may leave it out. The span before it runs on instead, over the whole domain,
+/// by no more than is stated; a part that stops short of the sliver, and a last span of some length,
+/// are left.
+#[test]
+fn a_sliver_at_the_end_is_run_over_by_the_span_before_it() {
+    let end = 1.0 + 2.0e-8;
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, end, end, end];
+    // a sheet that bends up to a slope of one: a flat one that turns back within the zone is no fold
+    let bent = |knots: &[f64], across: &[[f64; 2]]| {
+        let points = across
+            .iter()
+            .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        NurbsSurface::new(
+            KnotVector::new(2, knots.to_vec()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(across.len(), 2, points).unwrap(),
+            None,
+        )
+        .unwrap()
+    };
+    let (out, back) = (1.0e-7, -1.0e-7);
+    let mut across = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [2.0, 1.0],
+        [2.0 + out, 1.0 + out],
+        [2.0 + back, 1.0 + back],
+    ];
+    let n = bent(&knots, &across);
+    // the same with the far end first
+    let turned: Vec<f64> = knots.iter().rev().map(|k| end - k).collect();
+    across.reverse();
+    let turned = bent(&turned, &across);
+    assert!(folds(&n) && folds(&turned));
+    for n in [&n, &turned] {
+        assert!(cut_margin(n, keep(0.0, end), OtherSides::Inside).is_err());
+        let MarginCut { net, moved } = run_on_past_sliver(n, keep(0.0, end)).unwrap();
+        assert!(!folds(&net));
+        assert_eq!(net.domain(), n.domain());
+        assert!(moved > 0.0 && moved < 4.0e-7, "{moved}");
+        for i in 0..=64 {
+            // evenly over the domain, and over each end's own 2e-8
+            let f = f64::from(i) / 64.0;
+            for u in [end * f, 2.0e-8 * f, end - 2.0e-8 * f] {
+                let at = |s: &NurbsSurface<3>| {
+                    Point3::from_array(s.point([u.min(end), 0.3], [Approach::Above; 2]).unwrap())
+                };
+                let off = at(n).distance(at(&net));
+                assert!(off <= moved, "{u}: {off} past {moved}");
+            }
+        }
+    }
+    // a part that goes on past the net's ends, along u and v: there each net is its end piece's own
+    // polynomial, and over the sliver's length once more the two part several times as far
+    for (n, past) in [(&n, [0.0, end + 2.0e-8]), (&turned, [-2.0e-8, end])] {
+        let within = run_on_past_sliver(n, keep(0.0, end)).unwrap();
+        for (kept, least) in [
+            (keep(past[0], past[1]), 1.2445e-6),
+            // what a turned copy's face holds: a rounding past the end
+            (keep(-1.2e-15, end + 1.2e-15), 0.0),
+            (
+                Extent2d::from_bounds(past[0], -0.5, past[1], 1.5).unwrap(),
+                1.2445e-6,
+            ),
+        ] {
+            let MarginCut { net, moved } = run_on_past_sliver(n, kept).unwrap();
+            assert_eq!(net, within.net);
+            assert!(moved >= least && moved < 4.0e-6, "{moved}");
+            let mut most = 0.0_f64;
+            for i in 0..=64 {
+                let f = f64::from(i) / 64.0;
+                let (lo, hi) = (kept.x_min(), kept.x_max());
+                for u in [lo + (hi - lo) * f, lo + 4.0e-8 * f, hi - 4.0e-8 * f] {
+                    for v in [kept.y_min(), 0.3, kept.y_max()] {
+                        let at = |s: &NurbsSurface<3>| {
+                            Point3::from_array(s.point([u, v], [Approach::Above; 2]).unwrap())
+                        };
+                        most = most.max(at(n).distance(at(&net)));
+                    }
+                }
+            }
+            assert!(most >= least && most <= moved, "{most} past {moved}");
+        }
+    }
+    // a weight that falls from 1 to a half over the sliver is gone before its length twice more:
+    // nothing bounds what the net does there
+    let weights = [1.0, 1.0, 1.0, 1.0, 0.5];
+    let weights = weights.iter().flat_map(|&w| [w, w]).collect();
+    let falls = strip(2, &knots, &[0.0, 1.0, 2.0, 2.0, 2.0], Some(weights));
+    assert!(run_on_past_sliver(&falls, keep(0.0, end)).is_ok());
+    assert_eq!(
+        run_on_past_sliver(&falls, keep(0.0, end + 4.0e-8)).unwrap_err(),
+        MarginKept::Changed
+    );
+    assert_eq!(
+        run_on_past_sliver(&n, keep(0.0, 1.0)).unwrap_err(),
+        MarginKept::NoRoom
+    );
+    let wide = strip(
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.5, 1.5, 1.5],
+        &[0.0, 1.0, 2.0, 2.5, 3.0],
+        None,
+    );
+    assert_eq!(
+        run_on_past_sliver(&wide, keep(0.0, 1.5)).unwrap_err(),
+        MarginKept::NoRoom
+    );
 }

@@ -411,7 +411,6 @@ fn de_field(s: &[char], i: usize) -> String {
 /// the parameter section ([`Malformed::Parameters`]); [`IgesError::Limit`] past the entity count
 /// or when directory entries share their way past the parameter data; [`IgesError::NoGeometry`]
 /// for a file with no entities.
-#[allow(clippy::too_many_lines)]
 pub fn read(text: &str, max_bytes: usize) -> Result<File, IgesError> {
     let limit = max_bytes;
     if text.len() > limit {

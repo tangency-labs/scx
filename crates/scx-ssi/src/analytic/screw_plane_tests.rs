@@ -16,6 +16,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Plane, Procedural, Screw, Surface, Sweep};
 
+use super::screw_plane::Ruled;
 use super::{Intersection, IntersectionCurve, intersect};
 
 const PITCH: f64 = 6.0;
@@ -531,4 +532,31 @@ fn a_plane_through_the_axis_cuts_a_meridian_wall_along_its_placed_section() {
         }
     }
     assert!(tip, "{x:?}");
+}
+
+/// The rows a section reads are the net's first and last columns to the bit, with the line's
+/// origin a long way down it, an axis far off and many turns: so how far they are off for that is
+/// in the wall's own bound. The window's ends are read between them.
+#[test]
+fn the_rows_are_the_nets_own_edges() {
+    let turn = Extent1d::new(0.3, 40.0 * TAU).unwrap();
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let m = Screw::new(Point3::new(-1e4, 2e3, 7.0), axis, PITCH, turn, None, res()).unwrap();
+    let (o, d) = (Point3::new(5.1, -3e5, 0.2), Vec3::new(0.1, 0.9, -0.3));
+    let range = Extent1d::new(333_333.3, 333_337.7).unwrap();
+    let line = Curve::Line(Line::new(o, d).unwrap());
+    let wall = Procedural::new(Sweep::new(&line, range, m.clone()).unwrap()).unwrap();
+    let ruled = Ruled::new(o, d, range);
+    let rows = ruled.rows(&m).unwrap();
+    let (points, weights) = (wall.net().points(), wall.net().weights().unwrap());
+    for (k, row) in rows.iter().enumerate() {
+        let column: Vec<[f64; 3]> = points.rows().map(|r| r[k]).collect();
+        let heavy: Vec<f64> = weights.rows().map(|r| r[k]).collect();
+        assert_eq!(row.points(), column);
+        assert_eq!(row.weights().unwrap(), heavy);
+    }
+    assert_eq!(
+        (ruled.place(range.min()), ruled.place(range.max())),
+        (0.0, 1.0)
+    );
 }

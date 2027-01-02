@@ -339,7 +339,7 @@ pub fn lookup(id: &str) -> Option<Lookup> {
     (group == "swept").then(|| swept_lookup(name))
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "a table of cases, one arm each")]
 fn swept_lookup(id: &str) -> Lookup {
     let up = [0.0, 0.0, 1.0];
     let ex = [1.0, 0.0, 0.0];

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Circle, Curve, Curve2, Line, Line2};
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -597,14 +597,9 @@ impl Shop<'_> {
         }
     }
 
-    /// Whether the budget is spent.
-    fn spent(&self) -> Result<(), BetweenError> {
-        if self.budget.used() >= self.budget.limit() {
-            return Err(BetweenError::Exhausted(Exhausted {
-                limit: self.budget.limit(),
-            }));
-        }
-        Ok(())
+    /// Whether the budget ran out. One that is just used up did not.
+    fn spent(&mut self) -> Result<(), BetweenError> {
+        self.budget.charge(0).map_err(BetweenError::Exhausted)
     }
 }
 
@@ -952,6 +947,61 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// An edge a millimetre off its surface is refused for that on every budget that holds the work of
+    /// finding it, the one that it just uses up too. A smaller one ran out.
+    #[test]
+    fn a_refusal_that_just_uses_up_the_budget_is_not_its_end() {
+        let seat = Seat {
+            origin: Point3::ORIGIN,
+            x: Vec3::X,
+            y: Vec3::Y,
+            z: Vec3::Z,
+        };
+        let on = Surface::Plane(Plane::new(Frame::WORLD));
+        let walls = [0, 1].map(|_| on.clone());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let mut parts = Parts::default();
+        let ends = [0.0, 1.0].map(|x| parts.point(Point3::new(x, 0.0, 1.0)));
+        let line = Line::new(Point3::new(0.0, 0.0, 1.0), Vec3::X).unwrap();
+        let edge = parts.edge(line.into(), over, ends);
+        let under = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        for fits in [true, false] {
+            let ask = |limit: u64| {
+                let (mut budget, stop) = (Budget::new(limit), Stop::new());
+                let mut shop = Shop {
+                    seat: &seat,
+                    walls: &walls,
+                    doc: Document::default(),
+                    budget: &mut budget,
+                    stop: &stop,
+                };
+                let got = if fits {
+                    shop.pcurve(&parts, edge, &on).map(|_| ())
+                } else {
+                    shop.gap(&parts, edge, &on, &under).map(|_| ())
+                };
+                (got.unwrap_err(), budget.used())
+            };
+            let (why, work) = ask(u64::MAX);
+            assert!(
+                matches!(why, BetweenError::Edge(_) | BetweenError::Definition) && work > 0,
+                "{why:?} {work}"
+            );
+            for limit in [work, work + 1] {
+                let (got, used) = ask(limit);
+                assert_eq!(format!("{got:?}"), format!("{why:?}"), "{limit} of {work}");
+                assert_eq!(used, work);
+            }
+            for limit in 0..work {
+                let (got, _) = ask(limit);
+                assert!(
+                    matches!(&got, BetweenError::Exhausted(e) if e.limit == limit),
+                    "{limit} of {work}: {got:?}"
+                );
+            }
+        }
+    }
 
     /// A corner no polynomial comes near is fitted on twice as many spans again and again: each
     /// pass is charged for the places it reads, and ends where the budget or the caller does.

@@ -1,4 +1,4 @@
-# pin b30d8bc706c4b3ee0fce51ad65b79a8c19213ffd driver d7323f3f575e5a1f
+# pin f449fcde2c4ec4530a1701a06ad0ee1f0ab98b9c driver d7323f3f575e5a1f
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -211,7 +211,7 @@
 39425-chamfer-slanted-rod-rim-sketch-off-square%232 9c97d75c1427da02 built ok 41058fe8bd39ea1f ok
 39425-round-rod-rim-wall-leaning-1-4e-9%232 fe90cdbeee916728 built ok 410591496f21457d ok
 39425-round-slanted-rod-rim-sketch-off-square%232 ea7c9f62203e4598 built ok 4105914970e3bf11 ok
-4055-chamfer-bar-edge-over-joined-pin%233 b5b3c7e28469c6ae built ok 40e15fbb73dffd47 ok
+4055-chamfer-bar-edge-over-joined-pin%233 b5b3c7e28469c6ae built ok 40e15ffecc02de35 ok
 4101-chamfer-tapered-plug-corners%233 42a0be88df5ec2f6 built ok 40919867f1b8a765 ok
 41389-fillet-inside-a-shelled-curved-wall%2312 4fbf1c630ba66597 built ok 40f8f2bfa7337231 ok
 4141-fillet-corner-after-wedge-cut-beside-bspline%233 993e68a4682da533 built ok 40dd74e67a8e2182 ok

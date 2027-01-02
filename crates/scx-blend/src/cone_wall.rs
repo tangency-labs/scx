@@ -2229,7 +2229,6 @@ struct Written {
 
 /// `W` written by the region writer ([`closed_region`], the module docs); `None` where a
 /// piece does not build.
-#[allow(clippy::too_many_lines)]
 fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written> {
     let [r0, r1] = p.rails;
     let [rib0, rib1] = p.ribs;

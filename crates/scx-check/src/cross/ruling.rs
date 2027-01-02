@@ -726,7 +726,7 @@ fn arc_scale_for_arcs(arcs: scx_curve::arcs::Arcs) -> Option<Ivl> {
 /// Width of |(P-O) x Z| on the cylinder. Do not assume the stored frame
 /// is orthonormal. Each rational quarter rotates a unit pair by its
 /// rounded midpoint pair, whose squared length is constant on the arc.
-fn radial_width(c: &scx_surface::Cylinder) -> Option<Ivl> {
+pub(super) fn radial_width(c: &scx_surface::Cylinder) -> Option<Ivl> {
     let f = c.frame();
     let [x, y, z] = [f.x(), f.y(), f.z()].map(|v| v.as_vec().map(Ivl::from));
     let (a, b) = (x.cross(z), y.cross(z));

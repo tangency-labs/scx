@@ -15,3 +15,6 @@ net once differentiable at a knot, whose offset's net is only continuous there),
 moves a round on every wall whose offset is no B-spline (`procedural_offset`,
 `replace_implicit_offsets`); owed the same.
 The pairs of the round and the faces across its edges are `Owed::MovedRoundBeside`'s.
+An edge where a net runs smoothly into the face beside it, taken as the net's own line because the
+two agree at nine places of it (row PF13824), owes the same with no round beside it, as in a spline
+copy: that the line lies on both faces between those places. It is recorded as a rail is.

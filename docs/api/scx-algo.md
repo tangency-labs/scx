@@ -636,7 +636,7 @@
 | `Algebra::transpose_uv` | `fn transpose_uv(&self) -> Self` | [bernstein.rs](../../crates/scx-algo/src/bernstein.rs) | The polynomial with its two parameters swapped. |
 | `Algebra::flip_v` | `fn flip_v(&self) -> Self` | [bernstein.rs](../../crates/scx-algo/src/bernstein.rs) | The polynomial with its second parameter reversed. |
 | `Algebra::div_v1` | `fn div_v1(&self) -> Option<Self>` | [bernstein.rs](../../crates/scx-algo/src/bernstein.rs) | The exact quotient by `1 - v` where the polynomial vanishes on `v = 1`. |
-| `scx_algo::box_tree::Bounds` | `trait Bounds: Copy` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | An axis-aligned box the tree can hold: `Extent1d`, `Extent2d` or `Extent3d`. |
+| `scx_algo::box_tree::Bounds` | `trait Bounds: Copy` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | An axis-aligned box the tree can hold: `Extent1d`, `Extent2d` or `Extent3d`. It has at most three axes, which is checked when a tree's build is compiled. |
 | `Bounds::Axis` | `type Axis` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | An axis of the box. |
 | `Bounds::AXES` | `const AXES: &'static [Self::Axis]` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | Every axis, in order. |
 | `Bounds::lo` | `fn lo(&self, axis: Self::Axis) -> f64` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The lower bound on `axis`. |

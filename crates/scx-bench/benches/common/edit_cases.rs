@@ -272,6 +272,7 @@ fn shaft() -> B {
     cy([0.0; 3], 5.0, 20.0)
 }
 
+#[expect(clippy::too_many_lines, reason = "a table of cases, one arm each")]
 fn edit_lookup(id: &str) -> Lookup {
     let s2 = 2.0_f64.sqrt();
     match id {

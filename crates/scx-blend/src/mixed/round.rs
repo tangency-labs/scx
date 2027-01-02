@@ -662,7 +662,6 @@ impl From<MixedError> for Halted {
 
 /// The rounded Mixed corner at `vertex` (module docs), within `tolerance`; the trimlines'
 /// traces charge `budget` and poll `stop`.
-#[allow(clippy::too_many_lines)]
 pub(crate) fn rounded(
     body: &Brep,
     plan: &Plan,

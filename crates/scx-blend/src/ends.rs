@@ -68,6 +68,10 @@ pub enum EndStyle {
     /// wall itself ends (Brett D193). Beside a shelf that leans over the edge at a small angle the blend so
     /// fades in past the shelf's end, over the stations the shelf's plane is still within it, where
     /// [`EndStyle::AsBefore`] has the whole section from the shelf's end on.
+    ///
+    /// Where such a wall steps out above a narrower end, the blend ends on that end's front if the step runs along
+    /// the edge, which is read within an angle of 1e-6 radians. Past that angle it ends farther out, on the lowest
+    /// part's plane: what the blend takes makes a jump there, on purpose. [`EndStyle::AsBefore`] does the same.
     Square,
     /// The blend's section at the end goes straight on along the edge's line, through the piece
     /// of stock it starts in, until that piece ends. It never follows the next edge.
@@ -163,6 +167,9 @@ pub struct BlendEnd {
     /// Whether a blend that stops ends on the plate's end face itself under an overhang there
     /// ([`End::under_overhang`]), so that nothing it made is past the end.
     pub(crate) held: bool,
+    /// Where a blend asked to run on may go into both of two flat walls ([`crate::round_into_wall::corners`]): whether it does,
+    /// or only its nets are to be put on their planes, and the underside of `foot` ends it there.
+    pub(crate) walls: Option<bool>,
 }
 
 /// Where a blend asked to run on goes on over faces that carry both its own on, or under a wall's overhang.
@@ -721,7 +728,8 @@ fn ends_of(
             };
             if rise.slope && !rise.fill && rise.followed() {
                 let tol = body.resolution().approx().mm();
-                let walls: BTreeSet<FaceId> = (rising::bends(body, e, v, tol).iter())
+                let paid = |n| crate::flat::pay(n, budget, stop);
+                let walls: BTreeSet<FaceId> = (rising::bends(body, e, v, tol, paid)?.iter())
                     .map(|b| b.wall)
                     .collect();
                 let mut alone = true;
@@ -796,7 +804,28 @@ fn ends_of(
             capped,
             foot,
             held,
+            walls: None,
         });
+    }
+    // at a corner of two flat walls that neither ends alone, a run-on goes into both
+    if openings == Openings::Read && !out.is_empty() {
+        let corners = crate::round_into_wall::corners(body, asks, opts, budget, cx)?;
+        for x in &mut out {
+            pay(budget, stop)?;
+            let Some(&sure) = corners.get(&(x.edge, x.vertex)) else {
+                continue;
+            };
+            // (under an overhang too, where the rule before ends on the underside alone)
+            let other = x.foot.is_some_and(|f| f.under.is_none());
+            if x.rises || other || x.piece != x.edge || matches!(x.choice, EndChoice::Unread(_)) {
+                continue;
+            }
+            if x.choice != EndChoice::Offered {
+                x.old_rule = OldRule::Is(EndStyle::Square);
+            }
+            x.choice = EndChoice::Offered;
+            x.walls = Some(sure || x.foot.is_none());
+        }
     }
     Ok(out)
 }

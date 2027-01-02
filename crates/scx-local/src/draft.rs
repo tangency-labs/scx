@@ -44,7 +44,8 @@
 //! face that drafts meets it across an edge with no point proved a crease
 //! ([`tangent_all_along`] at [`TANGENT_ANGLE`] refutes tangency at one point at least): faces
 //! joined smoothly are one wall, and leaving one undrafted would change the others' result.
-//! An edge tangent over only part of its length passes as a crease. Caller errors (a face
+//! An edge tangent over only part of its length passes as a crease. A budget that ends in that
+//! proof is the draft's exhaustion, never the face's refusal (row `PF6291`). Caller errors (a face
 //! named twice or not in the body, one with no material side) and what is not built yet stay
 //! refusals: a NURBS face not read as a sweep along the pull, and a drafted wall whose net is
 //! not fitted, are refused, never left undrafted.
@@ -107,7 +108,7 @@ use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, NotHonoured, Rad, Report, Undrafted, Warning, WarningKind};
 use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, RegionId, UvSide, VertexId};
 use scx_curve::{Curve, CurveError};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -1179,8 +1180,8 @@ fn made_each(
 /// [`stated_each`], with the faces that have no draft left out and each named by a warning
 /// (module docs, "A face with no draft among others"); refused, as alone, by the first face
 /// asked with no draft where none drafts or where it meets a face that drafts across an edge
-/// with no point proved a crease; [`LocalDefect::Tangency`] where that proof fails on a
-/// valid body.
+/// with no point proved a crease; [`CurveError::Exhausted`] where the budget ends in that
+/// proof, and [`LocalDefect::Tangency`] where it fails on a valid body.
 fn picked(
     body: &Brep,
     faces: &[FaceId],
@@ -1215,12 +1216,15 @@ fn picked(
             // passes as one.
             match tangent_all_along(body, e, TANGENT_ANGLE, budget, stop) {
                 Ok(Tangency::NotTangent { .. }) => {}
-                // Tangent, or undecided (at the asked angle to rounding, the budget run out,
-                // or a face the proof cannot read yet): not read as a crease, so one wall,
-                // refused as the face alone.
+                // Tangent, or undecided (at the asked angle to rounding, or a face the proof
+                // cannot read yet): not read as a crease, so one wall, refused as the face alone.
                 Ok(Tangency::Tangent { .. } | Tangency::Undecided { .. })
-                | Err(BodyqError::Exhausted { .. } | BodyqError::Unsupported(_)) => {
+                | Err(BodyqError::Unsupported(_)) => {
                     return Err(refusal.into());
+                }
+                // a short charge is the draft's exhaustion, and says nothing of the face (PF6291)
+                Err(BodyqError::Exhausted { limit }) => {
+                    return Err(CurveError::Exhausted(Exhausted { limit }).into());
                 }
                 Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
                 Err(other) => return Err(LocalDefect::Tangency(other).into()),

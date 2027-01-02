@@ -4,8 +4,8 @@
 // Changes: a plane with a frame is `scx_num::frame::Frame` (origin, x, normal `z`, y = z × x:
 // the pin's `Plane { origin, normal, x }` with `y = normal × x`); a line is [`Line`] with a
 // `UnitVec3` direction; the pin's `DatumFailure` and its `invalid_input` refusals are one
-// typed [`DatumError`]; the three-plane point is `plane::cramer`, shared with
-// `intersect_three_planes`. Results unchanged except for rounding: a frame's x axis is made
+// typed [`DatumError`]; the three-plane point is `plane::common_point`, shared
+// with `intersect_three_planes`. Results unchanged except for rounding: a frame's x axis is made
 // square to its normal again by `Frame::new`.
 //! Datums: the planes, lines and points a model is laid out on, constructed from other
 //! geometry (two planes' line, three planes' point, the plane through three points). Each
@@ -59,7 +59,7 @@ use scx_num::vector3d::{UnitVec3, Vec3, sqrt};
 use scx_num::{Length, Resolution};
 
 use super::line::{line_line_closest_point, line_point_distance};
-use super::plane::cramer;
+use super::plane::common_point;
 
 /// Why a datum construction has no answer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -724,17 +724,16 @@ pub fn planes_meet(a: &Frame, b: &Frame, tol: &Tolerances) -> Result<Line> {
     Ok(Line { origin, direction })
 }
 
-/// The point common to three planes `n_i . (x - o_i) = 0` by Cramer's rule. The caller has
+/// The point common to three planes `n_i . (x - o_i) = 0` ([`common_point`]). The caller has
 /// decided from the tolerances that the normals are independent; `None` only when the
-/// determinant is exactly 0 or not finite, where the division has no value, or the point is
-/// not finite.
+/// determinant is exactly 0 or not finite, or the point is not finite.
 fn three_plane_point(planes: [(Point3, Vec3); 3]) -> Option<Point3> {
     let [(_, n1), (_, n2), (_, n3)] = planes;
     let det = n1.triple_product(n2, n3);
     if det == 0.0 || !det.is_finite() {
         return None;
     }
-    cramer(planes, det)
+    common_point(planes, det)
 }
 
 /// The point common to three planes, in the world frame.

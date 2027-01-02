@@ -658,8 +658,24 @@ pub(crate) fn carried_end_images(
             }
         }
     }
+    ends.retain(|v, _| !split.contains(v));
+    place_ends(body, ends, new, images, budget, stop);
+}
+
+/// Each vertex of `ends` goes to its point there, where that lies on every face's new surface at the
+/// vertex (`new`, else the face's own) as near as one image does ([`one_image`]), or to the gap
+/// given with it. One with an image already keeps it.
+pub(crate) fn place_ends(
+    body: &Brep,
+    ends: BTreeMap<VertexId, (Point3, f64)>,
+    new: &BTreeMap<FaceId, &Surface>,
+    images: &mut BTreeMap<VertexId, Point3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) {
+    let tol = body.resolution().zone().mm();
     for (v, (p, gap)) in ends {
-        if split.contains(&v) {
+        if images.contains_key(&v) {
             continue;
         }
         let Some(vx) = body.vertex(v) else { continue };
@@ -762,7 +778,7 @@ fn carried_near_tangent(
 
 /// Whether the faces `fa` and `fb` of `body` go on one surface: `sa` and `sb` are the same point
 /// set over the two faces' boxes (only the same record without boxes).
-fn one_surface(body: &Brep, fa: FaceId, fb: FaceId, sa: &Surface, sb: &Surface) -> bool {
+pub(crate) fn one_surface(body: &Brep, fa: FaceId, fb: FaceId, sa: &Surface, sb: &Surface) -> bool {
     let bbox = |f: FaceId| body.face(f).and_then(scx_brep::Face::bounding_box);
     bbox(fa).zip(bbox(fb)).map(|(x, y)| x.union(y)).map_or_else(
         || sa == sb,
@@ -1069,7 +1085,7 @@ fn at_pole(body: &Brep, v: VertexId) -> bool {
 }
 
 /// [`SAMPLES`] parameters evenly over `ivl`, both ends included.
-fn samples(ivl: Extent1d) -> Vec<f64> {
+pub(crate) fn samples(ivl: Extent1d) -> Vec<f64> {
     (0..SAMPLES)
         .map(|k| {
             #[allow(clippy::cast_precision_loss)]
