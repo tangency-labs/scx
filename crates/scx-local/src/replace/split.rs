@@ -160,6 +160,8 @@ pub(super) struct Split {
     /// Beside a tangent edge, or on an arc of a closed section: a plane face at
     /// it is asked whether its loop crosses itself.
     pub(super) beside: bool,
+    /// Of a ring's one vertex where two seams part, the ring's own edge ([`super::seams_part`]).
+    pub(super) ring: Option<super::seams_part::Ring>,
 }
 
 /// What [`Work::ridge_curve`] found.
@@ -1566,6 +1568,7 @@ impl Work<'_, '_> {
             taken: None,
             step: None,
             beside: false,
+            ring: None,
         }))
     }
 }
@@ -1764,6 +1767,14 @@ pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> 
             }
         }
     }
+    // the ring's other arc is the same section, with its record
+    let mut same = None;
+    if let Some(ring) = &split.ring {
+        let geom = (draft.edge_mut(ring.edge)).ok_or_else(|| absent(ring.edge.into()))?;
+        let end = geom.ends.get_mut(ring.end);
+        *end.ok_or_else(|| absent(ring.edge.into()))? = w;
+        same.clone_from(&geom.accuracy);
+    }
     let (curve, interval) = if let Some(c) = &split.curve {
         c.clone()
     } else {
@@ -1774,7 +1785,7 @@ pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> 
     let mut geom = EdgeGeom::new(EdgeShape::Curve { curve, interval }, [v, w]);
     geom.accuracy = match split.step {
         Some(step) => Some(super::cap::record(step.dev)),
-        None => split.taken.map(Taken::record),
+        None => same.or_else(|| split.taken.map(Taken::record)),
     };
     let e = draft.add_edge(geom)?;
     draft.derive(e, Origin::Vertex(v)).map_err(lineage)?;

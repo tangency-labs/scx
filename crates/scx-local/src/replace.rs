@@ -193,6 +193,7 @@ mod runs_on;
 mod saddle_end;
 pub(crate) mod same_sense;
 mod seam_end;
+mod seams_part;
 mod shared_corner;
 mod socket_corner;
 mod split;
@@ -4950,6 +4951,18 @@ impl Work<'_, '_> {
                     kept.insert(v);
                     p
                 }
+                Placing::Hit
+                    if let Some(c) = &corners
+                        && let Some(s) = self.seams_part(v, &curves, c)? =>
+                {
+                    let p = s.a;
+                    splits.push(s);
+                    p
+                }
+                Placing::Hit if let Some(p) = self.seam_on_given(v, &curves)? => {
+                    self.cut.insert(v);
+                    p
+                }
                 Placing::Hit => match self.net_corner(v, &curves)?.map_or_else(
                     || self.vertex(v, &changed, &curves, &boxed(&corners)?),
                     |p| Ok((p, Vec::new())),
@@ -5123,6 +5136,10 @@ impl Work<'_, '_> {
                 && now == old
             {
                 kept
+            } else if let Some(ring) =
+                (splits.iter().filter_map(|s| s.ring.as_ref())).find(|ring| ring.edge == e)
+            {
+                ring.curve.clone()
             } else if moved_end.is_empty() && lowered.is_empty() && now == old {
                 self.edge(e, curves.get(&e), &vertices)?
             } else {
