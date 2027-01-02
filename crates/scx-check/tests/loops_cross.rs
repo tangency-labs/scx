@@ -1380,3 +1380,54 @@ fn a_share_spent_after_an_open_piece_is_told() {
         );
     }
 }
+
+/// A strip 100 long and `wide`, turned by 0.7 rad, whose two long sides are straight cubics but for the two
+/// middle poles of the one, each `bow` nearer the other.
+fn oblique_strip(wide: f64, bow: f64) -> Brep {
+    let (s, c) = (fmath::sin(0.7), fmath::cos(0.7));
+    let at = |x: f64, y: f64| [x * c - y * s, x * s + y * c];
+    let ends = [[0.0, 0.0], [100.0, 0.0], [100.0, wide], [0.0, wide]].map(|[x, y]| at(x, y));
+    let mut sheet = flat(&ends);
+    let [p, q, r, o] = ends;
+    let third = 100.0 / 3.0;
+    let out = cubic([p, at(third, 0.0), at(2.0 * third, 0.0), q]);
+    let low = wide - bow;
+    let back = cubic([r, at(2.0 * third, low), at(third, low), o]);
+    let ring = vec![
+        (sheet.edge(out, 0.0, 1.0, 0, 1), Sense::Forward),
+        sheet.line(1, 2),
+        (sheet.edge(back, 0.0, 1.0, 2, 3), Sense::Forward),
+        sheet.line(3, 0),
+    ];
+    sheet.on(&plane(), &[ring])
+}
+
+/// #3310: the boxes of two oblique spline rails overlap all along them, their hulls do not. The work is the same at 0.5
+/// and at 2e-4 apart, and a grant too small ends as a pair not decided, never as a crossing. Where the one bends over
+/// the other, both crossings are found.
+#[test]
+fn oblique_spline_rails_are_apart_by_their_hulls() {
+    let run = |b: &Brep, grant: u64| {
+        let doc = Document::with_resolution(b.resolution());
+        let (settings, mut scratch) = (Settings::new().with_budget(grant), Scratch::default());
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let f = loops_cross(b, &mut cx).unwrap();
+        (f.list.len(), f.undecided.len(), scratch.charged())
+    };
+    let (_, _, work) = run(&oblique_strip(0.5, 0.0), 1 << 20);
+    for wide in [0.5, 0.01, 2e-4] {
+        let b = oblique_strip(wide, 0.0);
+        assert_eq!(run(&b, 1 << 20), (0, 0, work), "{wide:e}");
+        for grant in 0..4 * work {
+            let (found, open, charged) = run(&b, grant);
+            assert!(found == 0 && charged <= grant, "{wide:e} {grant}");
+            assert!(open > 0 || charged == work, "{wide:e} {grant} {charged}");
+        }
+    }
+    // two zones apart: no gap past the two reaches, so the search tells it
+    clean(&oblique_strip(2e-5, 0.0));
+    assert_eq!(crossings(&oblique_strip(0.5, 2.0)).len(), 2);
+    // near, but never over the other
+    clean(&oblique_strip(0.5, 0.6));
+}

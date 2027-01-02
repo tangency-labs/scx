@@ -132,8 +132,8 @@
 //! [`Proofs::Sample`](scx_num::cert::Proofs::Sample) and what a body owes is listed whole.
 //!
 //! **Budget** (74 R6): each face in order gets an equal share of what is left, and each of its
-//! pairs an equal share of that; one unit per piece enclosed, and one per [`BLOCK`] spans of the
-//! face's edges. A pair asked after an edit has no smaller share than with every pair asked. A pair that spends its share is [`Why::Exhausted`]; one that reaches a limit
+//! pairs an equal share of that; one unit per piece enclosed, one per [`BLOCK`] spans of the
+//! face's edges, and one for the poles of two short splines ([`hulls_part`]). A pair asked after an edit has no smaller share than with every pair asked. A pair that spends its share is [`Why::Exhausted`]; one that reaches a limit
 //! of its own, [`PIECES`] pieces for each half turn of the longer edge's tangent or [`CUTS`]
 //! halvings of an edge against itself, is [`Why::Ceiling`]. Each pair has at most one undecided
 //! entry, its first; a share spent after that is told apart from it ([`Found::short`]).
@@ -3161,6 +3161,68 @@ fn loop_contact(
     }
 }
 
+/// The poles of two short spline pieces, [`BLOCK`] at most in the two nets together, that [`hulls_part`] may
+/// read: on its knot domain a polynomial B-spline lies in the convex hull of all its poles, also where a trim
+/// clips a span. `None` for any other pair, and where nothing is left of `budget`. Whether the knots repeat is read
+/// from all of them, so the two counts are looked at first, and the block is charged before any knot or pole is read.
+fn short_nets<'a>(
+    a: &Bound<'a>,
+    b: &Bound<'a>,
+    budget: &mut Budget,
+) -> Option<[&'a [[f64; 3]]; 2]> {
+    let net = |e: &Bound<'a>| match e.curve {
+        Curve::Nurbs(n) if !n.is_rational() => Some(n),
+        _ => None,
+    };
+    let (p, q) = (net(a)?, net(b)?);
+    if p.points().len().saturating_add(q.points().len()) > BLOCK || budget.remaining() == 0 {
+        return None;
+    }
+    budget.record(1);
+    let poles = |e: &Bound<'a>, n: &'a scx_nurbs::NurbsCurve<3>| {
+        let domain = n.domain();
+        (!n.knot_vector().is_periodic()
+            && e.lo >= domain.min()
+            && e.hi <= domain.max()
+            && e.lo < e.hi)
+            .then(|| n.points())
+    };
+    Some([poles(a, p)?, poles(b, q)?])
+}
+
+/// Whether a plane parts the hulls of two nets ([`short_nets`]) by more than `allowed`, oblique rails whose
+/// world boxes overlap included. The chord of `p` only suggests the normal. Both projections are enclosed relative
+/// to the same pole, which keeps the gap tight far from the origin. `false` proves nothing.
+fn hulls_part([p, q]: [&[[f64; 3]]; 2], allowed: f64) -> bool {
+    let (Some(&o), Some(&end), Some(&other)) = (p.first(), p.last(), q.first()) else {
+        return false;
+    };
+    let origin = Vec3::from_array(o);
+    let chord = Vec3::from_array(end) - origin;
+    let axis = chord.cross(Vec3::from_array(other) - origin).cross(chord);
+    let distance = axis.map(Ivl::from).norm() * Ivl::from(allowed);
+    if !distance.is_finite() || distance.lo <= 0.0 {
+        return false;
+    }
+    let project = |points: &[[f64; 3]]| {
+        let mut values = points.iter().map(|&v| {
+            along(
+                axis,
+                Vec3::from_array(v).map(Ivl::from) - origin.map(Ivl::from),
+            )
+        });
+        let first = values.next()?;
+        if !first.is_finite() {
+            return None;
+        }
+        values.try_fold(first, |acc, t| t.is_finite().then(|| acc.hull(t)))
+    };
+    let (Some(x), Some(y)) = (project(p), project(q)) else {
+        return false;
+    };
+    round_down(y.lo - x.hi) > distance.hi
+}
+
 /// One pair of different edges of the face's `edges`.
 fn two<'a>(
     (body, far): (&Brep, &Extent<'_>),
@@ -3234,6 +3296,13 @@ fn two<'a>(
     }
     if budget.charge(2).is_err() {
         out.undecided.push(starved(f, a, b, mm));
+        return Ok(());
+    }
+    if matches!(lies, Lies::Off)
+        && !joint.into_iter().flatten().any(|same| same)
+        && let Some(nets) = short_nets(a, b, budget)
+        && hulls_part(nets, allowed)
+    {
         return Ok(());
     }
     let (crossings, open) = pair.search(&(a.whole(), b.whole()), budget);
