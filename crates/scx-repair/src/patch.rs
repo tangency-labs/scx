@@ -591,9 +591,10 @@ pub fn patch_on_face(
 /// pin's `crown_loop_sheet`, solidcore #34060, #37444). The sheet has to be flat: that is the
 /// caller's to see to, only its one face and one loop are counted. The dome is fitted so that its
 /// highest point comes to `crown` times the loop's size from the loop's plane, along the plane's
-/// normal (its largest component positive, the first of equal ones), and so that it keeps the
-/// loop's plane along the loop to `contact` (to the third order at most); both are what the fit
-/// aims at, not bounds. Where no dome is found the crowned height field is taken, which meets the loop in position only. The
+/// normal (its largest component positive; of those within a billionth of the largest, relative,
+/// the first in the order x, y, z), and so that it keeps the loop's plane along the loop to
+/// `contact` (to the third order at most); both are what the fit aims at, not bounds. Where no
+/// dome is found the crowned height field is taken, which meets the loop in position only. The
 /// face is new, on the sheet's own edges, and faces the way the flat one did. A crown of 0 gives
 /// the sheet back as it is.
 ///

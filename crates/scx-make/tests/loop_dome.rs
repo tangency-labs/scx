@@ -386,7 +386,7 @@ fn a_dome_moves_and_scales_with_its_loop() {
 type Placed = (Point3, Vec3, Vec3);
 
 /// The dome of crown 0.5 over the polygon `corners` on `plane`, given from its line `start`, the
-/// other way round where `back`.
+/// other way round where `back`. A line has the same points either way round, as an edge has.
 fn given(corners: &[[f64; 2]], plane: Placed, start: usize, back: bool) -> LoopDome {
     let m = corners.len();
     let (o, x, y) = plane;
@@ -394,7 +394,14 @@ fn given(corners: &[[f64; 2]], plane: Placed, start: usize, back: bool) -> LoopD
         let k = (if back { start + 2 * m - k } else { start + k }) % m;
         o + x * corners[k][0] + y * corners[k][1]
     };
-    let point = |k: usize, t: f64| Some(at(k) + (at(k + 1) - at(k)) * t);
+    let point = |k: usize, t: f64| {
+        let (a, b, t) = if back {
+            (at(k + 1), at(k), 1.0 - t)
+        } else {
+            (at(k), at(k + 1), t)
+        };
+        Some(if t < 1.0 { a + (b - a) * t } else { b })
+    };
     placed(m, &point, 1e-4, 0.5, 1).unwrap()
 }
 
@@ -461,9 +468,46 @@ fn a_rectangle_has_one_dome_on_planes_whose_normals_parts_tie() {
     assert!(turned.is_empty(), "{} of 160: {turned:#?}", turned.len());
 }
 
-/// A triangle with no obtuse angle has three boxes of one size. The same one of them is taken
-/// whichever line the loop starts with, so the dome is the same. The two ways round are not
-/// compared with each other: they still differ here, by 0.0018.
+/// Parts of the normal within 1e-9 of each other, relative, count as equal, so the side changes
+/// where a plane tilts past that. On either side of that edge, near the origin, far from it and
+/// mirrored, a rectangle has one dome from each of its lines, both ways round.
+#[test]
+fn a_rectangle_has_one_dome_on_either_side_of_where_the_tie_ends() {
+    let corners = [[-17.1, -21.3], [22.9, -21.3], [22.9, 26.2], [-17.1, 26.2]];
+    let places = [[2.9, 2.45], [-10.0, -12.0]];
+    let mut wrong = Vec::new();
+    for (ox, mirror) in [(3.7, 1.0), (9e6 + 3.7, 1.0), (3.7, -1.0), (9e6 + 3.7, -1.0)] {
+        for e in [0.0, 0.99999e-9, 1e-9, 1.00001e-9, 1.25e-9, 1e-8] {
+            let n = Vec3::new(mirror, -1.0 - e, 0.0).normalized().unwrap();
+            let n = n.as_vec();
+            let plane = (
+                Point3::new(mirror * ox, -1.3, 2.9),
+                Vec3::Z,
+                n.cross(Vec3::Z),
+            );
+            let first = heights(&given(&corners, plane, 0, false), plane, n, &places);
+            // Near the origin rounding is far smaller than what the planes lie off the edge.
+            // Mirrored, both parts have one sign, and the first is negative with the second.
+            let up = mirror > 0.0 && e < 1e-9;
+            if ox < 10.0 && e != 1e-9 && (first[0] > 0.0) != up {
+                wrong.push(format!("{ox} {mirror} {e:e}: {first:?}"));
+            }
+            for (start, back) in (0..4).flat_map(|k| [(k, false), (k, true)]) {
+                let got = heights(&given(&corners, plane, start, back), plane, n, &places);
+                if got.iter().zip(&first).any(|(a, b)| (a - b).abs() > 1e-5) {
+                    wrong.push(format!(
+                        "{ox} {mirror} {e:e} from {start}, back {back}: {got:?}, not {first:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of 192: {wrong:#?}", wrong.len());
+}
+
+/// A triangle with no obtuse angle has three boxes of one size. On the level plane the same one is
+/// taken whichever line the loop starts with, so the dome is the same. The two ways round are not
+/// compared with each other: they still differ, by a thousandth or two.
 #[test]
 fn a_triangle_has_one_dome_from_every_line() {
     let corners = [[0.0, 0.0], [30.0, 0.0], [11.0, 24.0]];

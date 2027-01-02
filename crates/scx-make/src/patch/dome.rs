@@ -114,7 +114,9 @@ pub struct LoopDome {
     pub origin: Point3,
     /// The surface's parameter directions, unit and square to each other.
     pub axes: [Vec3; 2],
-    /// The plane's normal, its largest component (the first of equal ones) positive.
+    /// The plane's normal, its largest component positive. Components within a billionth of the
+    /// largest, relative, count as equal to it, and the first of them in the order x, y, z
+    /// decides: a plane tilted past that from 45 degrees can have its dome on the other side.
     pub normal: Vec3,
     /// Whether the loop runs counter-clockwise about the normal.
     pub counter_clockwise: bool,
