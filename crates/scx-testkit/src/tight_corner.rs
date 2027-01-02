@@ -11,6 +11,7 @@
 
 use std::f64::consts::FRAC_PI_2;
 
+use scx_num::consts::GAUSS_LEGENDRE_4;
 use scx_num::fmath;
 
 /// The volume between the base and the ball's band; `turn` is the walls' turn in radians.
@@ -77,17 +78,14 @@ pub fn off_ball(big: f64, small: f64, turn: f64, at: [f64; 3]) -> f64 {
 
 /// The integral of `f` over `[0, 1]`: ten equal pieces of four Gauss points.
 fn unit(f: &dyn Fn(f64) -> f64) -> f64 {
-    const NODES: [(f64, f64); 2] = [
-        (0.339_981_043_584_856_26, 0.652_145_154_862_546_1),
-        (0.861_136_311_594_052_6, 0.347_854_845_137_453_9),
-    ];
     let pieces = 10;
     let h = 0.5 / f64::from(pieces);
     (0..pieces)
         .map(|i| {
             let m = f64::from(2 * i + 1) * h;
             let one = |(x, w): (f64, f64)| w * (f(m - h * x) + f(m + h * x));
-            h * NODES.into_iter().map(one).sum::<f64>()
+            // the positive nodes, each with its mirror image
+            h * GAUSS_LEGENDRE_4.into_iter().skip(2).map(one).sum::<f64>()
         })
         .sum()
 }

@@ -69,7 +69,10 @@ pub(crate) use sheet::{FillSheet, sheet};
 const ACROSS: usize = 5;
 /// The greatest degree of the interior map tried.
 const MOST: usize = 9;
-/// The eight Gauss points on `[0, 1]` and their weights.
+/// The eight Gauss points on `[0, 1]` and their weights: `on_unit(GAUSS_LEGENDRE_8)` but for the
+/// last node, the nearest double here and one step off there. Kept apart because the Boolean builds
+/// or refuses a fill between rounds of unlike radii by that step (`low_corner`'s
+/// `tops_of_two_radii_at_an_upright_are_not_kept_whichever_is_wider`).
 pub(crate) const GAUSS: [(f64, f64); 8] = [
     (0.019_855_071_751_231_856, 0.050_614_268_145_188_13),
     (0.101_666_761_293_186_64, 0.111_190_517_226_687_24),

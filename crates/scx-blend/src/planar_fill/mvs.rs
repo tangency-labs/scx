@@ -20,9 +20,11 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use scx_algo::bernstein::{Bernstein2, binomial};
+use scx_num::consts::GAUSS_LEGENDRE_5;
 use scx_num::dense::{AffineSolutions, affine_solutions, least_squares, triangular_factor};
 use scx_num::fmath;
 use scx_num::matrix::Matrix;
+use scx_num::quadrature::on_unit;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 
 use super::{
@@ -53,13 +55,7 @@ const ALPHA_MIXED: f64 = 0.5;
 const FACE_COLS: usize = 3;
 
 /// 5-point Gauss-Legendre rule on `[0, 1]`.
-const GAUSS5: [(f64, f64); 5] = [
-    (0.046_910_077_030_668_004, 0.118_463_442_528_094_54),
-    (0.230_765_344_947_158_45, 0.239_314_335_249_683_24),
-    (0.5, 0.284_444_444_444_444_44),
-    (0.769_234_655_052_841_5, 0.239_314_335_249_683_24),
-    (0.953_089_922_969_332, 0.118_463_442_528_094_54),
-];
+const GAUSS5: [(f64, f64); 5] = on_unit(GAUSS_LEGENDRE_5);
 
 type P2 = [f64; 2];
 

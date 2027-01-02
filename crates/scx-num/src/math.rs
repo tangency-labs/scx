@@ -300,7 +300,8 @@ impl Affine {
     /// any length): the unit axes `x̂`, `n = unit(x̂ × y)` and `ŷ = n × x̂` become X, Z and Y,
     /// and `origin` the origin. A point's Z after the map is its level above the plane along
     /// its normal. The linear part's rows are `x̂`, `ŷ` and `n`, its translation
-    /// `-(origin·x̂, origin·ŷ, origin·n)`.
+    /// `-(origin·x̂, origin·ŷ, origin·n)`. The rows are square within a few roundings however
+    /// near `y` is to `x`'s line.
     ///
     /// # Errors
     ///
@@ -313,10 +314,15 @@ impl Affine {
             return Err(NumError::invalid_input(OP_MAPS, Invalid::NotFinite));
         }
         let none = NumError::invalid_input(OP_MAPS, Invalid::DependentAxes);
-        let x = x.normalized().ok_or_else(|| none.clone())?.as_vec();
+        let x = x.normalized().ok_or_else(|| none.clone())?;
         let y = y.normalized().ok_or_else(|| none.clone())?;
-        let n = x.cross(*y).normalized().ok_or(none)?.as_vec();
-        let y = n.cross(x);
+        let n = x.cross(*y).normalized().ok_or_else(|| none.clone())?;
+        let (x, y, n) = if n.is_square_to(x) {
+            (*x, n.cross(*x), *n)
+        } else {
+            let y = n.cross(*x).normalized().ok_or(none)?;
+            (*x, *y, x.cross(*y))
+        };
         Self::from_axes(
             Vec3::new(x.x, y.x, n.x),
             Vec3::new(x.y, y.y, n.y),
@@ -3881,6 +3887,20 @@ mod tests {
                 Point3::new(0.0, 1.0, 0.0)
             ));
             assert!(t.is_regular(0.0).is_yes());
+        }
+    }
+
+    /// Axes nearly along one line have a short cross product, whose rounding made unit is long:
+    /// the map into their plane's frame is rigid all the same, and keeps the plane's side.
+    #[test]
+    fn into_a_planes_frame_is_rigid_for_axes_nearly_along_one_line() {
+        let x = Vec3::new(0.5961316176502437, 0.5128002363001726, -0.6177888086459569);
+        let side = x.cross(Vec3::X).normalized().unwrap();
+        for t in [1.0, 0.1, 1e-2, 1e-4, 1e-6, 1e-8, 1e-10, 2e-12] {
+            let y = x + side * t;
+            let m = Affine::into_plane_frame(Point3::new(3.0, 4.0, 5.0), x, y).unwrap();
+            assert!(m.keeps_sizes(), "{t:e}: {m:?}");
+            assert!(m.apply_vec(*side).y > 0.99, "{t:e}: {m:?}");
         }
     }
 

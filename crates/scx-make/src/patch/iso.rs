@@ -168,7 +168,10 @@ const FOLD_SAMPLES: usize = 24;
 const PAST_SAMPLES: usize = 8;
 /// The point search's first grid (the pin's `nearest` grid).
 const NEAREST_GRID: usize = 24;
-/// Six-point Gauss-Legendre nodes and weights on `[-1, 1]` (the pin's `GAUSS6`).
+/// Six-point Gauss-Legendre nodes and weights on `[-1, 1]` (the pin's `GAUSS6`), to 15 digits: up to
+/// 13 units in the last place off `scx_num::consts::GAUSS_LEGENDRE_6`. Kept apart because rounding
+/// chooses the net where a ring's equations are nearly singular, and other digits choose another
+/// (`scx-repair`'s `rims_of_one_or_two_arcs_read_their_edges_held_form`, its snow rim).
 const GAUSS6: [(f64, f64); 6] = [
     (-0.932_469_514_203_152, 0.171_324_492_379_170),
     (-0.661_209_386_466_265, 0.360_761_573_048_139),

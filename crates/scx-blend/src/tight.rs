@@ -816,6 +816,7 @@ fn not_below(x: f64, limit: f64) -> bool {
 mod tests {
     use super::*;
     use scx_num::fmath;
+    use scx_num::quadrature::gauss_legendre;
     use scx_nurbs::Approach;
 
     /// The pin's `make_spec_angle`: walls standing at `theta` to each other (a turn of `pi -
@@ -996,17 +997,19 @@ mod tests {
             let want = scx_testkit::tight_corner::under_band(big, r, turn);
             let patch = t.patch().unwrap();
             // the field (0, 0, z): only the patch has a share
-            let (x, w) = gauss(48);
+            let rule = gauss_legendre(48);
             let mut v = 0.0;
-            for (&u, &wu) in x.iter().zip(&w) {
-                for (&s, &ws) in x.iter().zip(&w) {
+            for &(u, wu) in &rule {
+                for &(s, ws) in &rule {
+                    // from [-1, 1] to the patch's own [0, 1]
+                    let [u, s] = [u, s].map(|x| 0.5 + 0.5 * x);
                     let h = 1e-6;
                     let p = |a: f64, b: f64| {
                         Point3::from_array(patch.point([a, b], [Approach::Above; 2]).unwrap())
                     };
                     let su = (p(u + h, s) - p(u - h, s)) * (0.5 / h);
                     let sv = (p(u, s + h) - p(u, s - h)) * (0.5 / h);
-                    v += wu * ws * p(u, s).z * su.cross(sv).z;
+                    v += 0.25 * wu * ws * p(u, s).z * su.cross(sv).z;
                 }
             }
             assert!((v.abs() - want).abs() < 1e-6 * want, "{v} {want}");
@@ -1074,37 +1077,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// Gauss-Legendre nodes and weights on [0, 1].
-    fn gauss(n: usize) -> (Vec<f64>, Vec<f64>) {
-        let mut x = Vec::with_capacity(n);
-        let mut w = Vec::with_capacity(n);
-        for i in 0..n {
-            #[allow(clippy::cast_precision_loss)]
-            let mut z = fmath::cos(core::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5));
-            let mut dp = 0.0;
-            for _ in 0..100 {
-                let (mut p0, mut p1) = (1.0, z);
-                for k in 2..=n {
-                    #[allow(clippy::cast_precision_loss)]
-                    let k = k as f64;
-                    let p2 = ((2.0 * k - 1.0) * z * p1 - (k - 1.0) * p0) / k;
-                    p0 = p1;
-                    p1 = p2;
-                }
-                #[allow(clippy::cast_precision_loss)]
-                let nf = n as f64;
-                dp = nf * (z * p1 - p0) / (z * z - 1.0);
-                let dz = p1 / dp;
-                z -= dz;
-                if dz.abs() < 1e-16 {
-                    break;
-                }
-            }
-            x.push(0.5 * (1.0 - z));
-            w.push(1.0 / ((1.0 - z * z) * dp * dp));
-        }
-        (x, w)
     }
 }

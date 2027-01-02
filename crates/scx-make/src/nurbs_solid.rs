@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use scx_brep::{EdgeUse, FaceId, LoopRecord, UseGeom};
 use scx_curve::{Curve, Curve2, Line2};
+use scx_num::consts::GAUSS_LEGENDRE_4;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
@@ -113,14 +114,6 @@ fn spread(iso: &NurbsCurve<3>) -> Option<(Point3, f64)> {
     Some((first, far))
 }
 
-/// The nodes and weights of the 4-point Gauss-Legendre rule on `[-1, 1]`.
-const GAUSS: [(f64, f64); 4] = [
-    (-0.861_136_311_594_052_6, 0.347_854_845_137_453_86),
-    (-0.339_981_043_584_856_26, 0.652_145_154_862_546_1),
-    (0.339_981_043_584_856_26, 0.652_145_154_862_546_1),
-    (0.861_136_311_594_052_6, 0.347_854_845_137_453_86),
-];
-
 /// The distinct knots of `axis` inside the surface's domain, in order, ends included.
 fn spans(surface: &NurbsSurface<3>, axis: ParamAxis, ends: (f64, f64)) -> Vec<f64> {
     let mut out = vec![ends.0];
@@ -151,8 +144,8 @@ fn enclosed(surface: &NurbsSurface<3>, centre: Point3, ends: [(f64, f64); 2]) ->
         })
     {
         let (hu, hv) = (0.5 * (u1 - u0), 0.5 * (v1 - v0));
-        for (xu, wu) in GAUSS {
-            for (xv, wv) in GAUSS {
+        for (xu, wu) in GAUSS_LEGENDRE_4 {
+            for (xv, wv) in GAUSS_LEGENDRE_4 {
                 let at = [u0 + hu * (1.0 + xu), v0 + hv * (1.0 + xv)];
                 let jet = surface
                     .jet::<1>(at, [Approach::Above, Approach::Above])

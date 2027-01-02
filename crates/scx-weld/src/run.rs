@@ -5,6 +5,7 @@
 //! `FootRamp`), by which the legs and the sagitta shrink to the end's point on the edge.
 
 use scx_curve::Curve;
+use scx_num::consts::GAUSS_LEGENDRE_5;
 use scx_nurbs::Approach;
 
 use crate::error::{BeadError, BeadRefusal};
@@ -272,15 +273,6 @@ impl Ramp {
     }
 }
 
-/// Gauss–Legendre's five nodes on `[-1, 1]` and their weights.
-const GAUSS: [(f64, f64); 5] = [
-    (0.0, 0.568_888_888_888_888_9),
-    (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
-    (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
-    (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
-    (0.906_179_845_938_664, 0.236_926_885_056_189_1),
-];
-
 /// The most halvings of a length's pieces.
 const LENGTH_ROUNDS: usize = 12;
 
@@ -307,7 +299,7 @@ pub(crate) fn length(curve: &Curve, breaks: &[f64], a: f64, b: f64) -> f64 {
             .map(|i| {
                 let (p, q) = (lo + h * i as f64, lo + h * (i + 1) as f64);
                 let (m, r) = (0.5 * (p + q), 0.5 * (q - p));
-                GAUSS
+                GAUSS_LEGENDRE_5
                     .iter()
                     .map(|&(x, w)| w * speed(m + r * x))
                     .sum::<f64>()
