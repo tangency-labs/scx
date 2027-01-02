@@ -18701,6 +18701,8 @@ The first is #41035: an edge that a larger round takes off whole gets its own ro
 
 **The lab.** The points stay at the pins they were taken at; they move in a later slice.
 
+**Differences that stay.** A spoke's side edge on a rim whose inner wall leans out below a kink: up to a radius of 1.8 both kernels end the round level at the kink, from 2 on the pin adds a piece below it with a plane of its own (3.2 mm3 more at 2), and scx goes on as before. A wall beside a valley moved in: scx stops at the end of the face beside and says so, the pin cuts on. Chamfers that meet at a corner on a curved face differ by how the distance is measured (D59).
+
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 393 pin bodies changed, 276 of their rows annotated, 26 of them from ported to partial. 573 rows are added, unmapped, 2 re-keyed and 15 marked stale.
 
 **Tests.** 299 `#[test]` functions under `solidcore/` (240 added, 37 changed, 22 removed) and 1223 in SolidCraft outside it (962 added, 234 changed, 27 removed), 1073 of them app only. None is ported here.
@@ -18958,3 +18960,21 @@ The pin moves from SolidCraft b30d8bc706 to f449fcde2c, whose `solidcore/` is th
 **Tests.** 296 `#[test]` functions under `solidcore/` (274 added, 19 changed, 3 removed) and 3203 in SolidCraft outside it (2790 added, 381 changed, 32 removed). With the move come, as geometry with their own sizes and closed forms or integrals: scx-blend `tests/sc_repin_c47_blends.rs` (#45934, #43601, #42260, #41920, #45892, #45952, #42285, #45860), scx-boolean `tests/sc_repin_c47_booleans.rs` (#43279, #44358, #44007, #37270), scx-offset `tests/repin_c47.rs` (#39275, #45889) and one test in scx-make `tests/loft_ends.rs` (#42708). scx had all of them right before. The rays of #44193 are held by scx-bodyq `tests/ray_hits.rs` already. The rest of the tests is PF13869.
 
 **Form twins.** The census c40 on this branch's kernel, scx 0.13.0, against c39: 3445 calls in both. 14 land better, all of them held now. Two land lower: `20390-edge-notches-with-arcs-tangent-to-the-plates-side` #11, held before, is refused on nets (PF14189), and `2992-join-disk-and-36-twisted-loft-blades` #111, held in c39 and stopped after 300 s in the count file, runs out of its budget after 20 s (PF6886).
+
+## repin-c48 as built (pin 9cfd7e8b9f, 2027-01-02)
+
+The pin moves from SolidCraft f449fcde2c to 9cfd7e8b9f, whose `solidcore/` is the public mirror at 2f43e548db (tree cf42ac1424). 113 first-parent merges touch `solidcore/` in the range. No kernel code changes here: recordings, counts, ledger, references, tests and notes.
+
+**How sure.** 37 of the 113 merges were run in the case lab in Sample, on scx 0.13.0 (f8248331d6) beside the pin of c46; 431 of those bodies ran again on the new pin, beside scx at a tip of join 1338. The other 76 were only read, by their texts and the names of their files.
+
+**Rows.** Refused where the pin builds: PF14359 (a domed pin with a hole beside or through it, hollowed), PF14360 (a round that ends where two crossing rods meet, 9 of 12), PF14362 (a lug's foot under a disc's rounded rim, 4 of 6), PF14411 (a small chamfer's edge rounded with the edge where an earlier round runs onto it, 10 of 45). Refused by both as run here: PF14363 (a slanted end moved past a hole, 8 of 8), PF14364 (a chord round at a pipe on a domed post, 2 of 3; the pin asks for the whole run of edges). Built with a finding: PF14361 (a chamfer along a leaning flat on a cone, `SurfaceFlaw` in 18 of 30). Not there or not tried yet: PF14365 (Surface Extend by a negative distance), PF14366 (a smaller size that fits), PF14367 (STEP), PF14368 (helpers), PF14370 (meshes, drawings, measures, forms, repair, speed). The tests of the range are PF14369.
+
+**Re-record.** All 45 suites at the new pin. Three cases are new: `36268-loft-four-irregular-sections-2mm-apart` and `44157-bevel-beside-a-round-1-3-times-as-large`, which scx builds, and `44157-bevel-beside-a-round-1-001-times-as-large`, whose last round it refuses (PF14411). Two rounds of the pin's tests that the pin refused (`pt-d3a6d89a7f2474f8`, `pt-2d619fe3a9a5b5b1`) build there now; scx had both. In three more of them the pin moves closer to scx's volume. `report-chamfer-slanted-side-front-upright-corner#17` goes the other way: the pin now ends that chamfer on both walls of the upright, 32608.286364, where the case's own closed form and scx have 32608.370273. It stays judged by that form, with its reason in `DIFFERS`.
+
+**docs/12.** `blend-end-wall-by-order-round-the-vertex` holds what the new pin does there. Two faults join the fixed ones (a ring's crescent, a domed pin's hollow).
+
+**Differences that stay.** A spoke's side edge on a rim whose inner wall leans out below a kink: up to a radius of 1.8 both kernels end the round level at the kink, from 2 on the pin adds a piece below it with a plane of its own (3.2 mm3 more at 2), and scx goes on as before. A wall beside a valley moved in: scx stops at the end of the face beside and says so, the pin cuts on. Chamfers that meet at a corner on a curved face differ by how the distance is measured (D59).
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 393 pin bodies changed, 39 of their rows go from ported to partial, 707 rows are added, unmapped, 19 functions are gone.
+
+**Tests.** 591 `#[test]` functions under `solidcore/` (518 added, 63 changed, 10 removed) and 1700 in SolidCraft outside it (1393 added, 296 changed, 11 removed), sorted by words only. With the move come, as geometry with their own sizes and closed forms or integrals: scx-blend `tests/sc_repin_c48_blends.rs`, scx-boolean `tests/sc_repin_c48_booleans.rs`, scx-offset `tests/repin_c48.rs` and scx-step `tests/bore_without_seam.rs`. scx had all of them right before.
