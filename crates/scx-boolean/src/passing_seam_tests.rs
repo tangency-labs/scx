@@ -195,7 +195,7 @@ fn a_passing_seam_is_paid_for_first() {
     let out = (c.draft)
         .add_vertex(VertexRecord::new(Point3::new(3.0, 0.1, 0.6)))
         .unwrap();
-    let (along, leaves) = (c.edge(c.top), c.edge(out));
+    let (along, leaves, other) = (c.edge(c.top), c.edge(out), c.edge(out));
     let uses = {
         let wall = c.draft.face(c.wall).unwrap();
         let loops = &wall.record().loops;
@@ -210,8 +210,9 @@ fn a_passing_seam_is_paid_for_first() {
         fan.loops[0].uses = vec![one; 1600 * n];
         c.draft.add_face(fan).unwrap();
         let mut es = c.pieces.to_vec();
-        es.push(leaves);
-        es.extend(vec![along; 1600 * n]);
+        es.extend([along, leaves]);
+        // edges to no corner: one that leaves is enough
+        es.extend(vec![other; 1600 * n]);
         let ask = |limit: u64, stop: &Stop| {
             let mut budget = Budget::new(limit);
             let got = passing_seam(
