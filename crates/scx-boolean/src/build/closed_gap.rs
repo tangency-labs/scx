@@ -44,8 +44,8 @@ use crate::imprint_curves::uv::spans_read;
 use crate::pinch;
 
 /// How many straight edges between a cylinder and another wall are looked at for one unit, which is the
-/// distance of the two. Any other edge is passed over, and the stop asked once for as many. An edge of two
-/// walls that touch is paid for by itself.
+/// distance of the two, and how many edges of any kind are read for one, the first as many free: reading
+/// one is three fins and two faces at most. An edge of two walls that touch is paid for by itself.
 const BLOCK: usize = 64;
 
 /// A wall, the same for each piece of it: its kind, axis or normal, a point of it and its radius,
@@ -244,8 +244,10 @@ fn lines(
     let mut out: BTreeMap<VertexId, Vec<Beside>> = BTreeMap::new();
     let mut looks = 0_usize;
     for (i, e) in draft.edges().enumerate() {
-        if i % BLOCK == 0 {
+        if i == 0 {
             stop.check()?;
+        } else if i.is_multiple_of(BLOCK) {
+            step(budget, stop)?;
         }
         let Some(EdgeShape::Curve {
             curve: Curve::Line(line),
