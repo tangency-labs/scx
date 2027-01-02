@@ -4137,9 +4137,9 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 
 - Input: wide intervals whose product or sum overflows.
 - Truth: an interval that contains every result.
-- solidcore: NaN ends.
-- scx: infinite ends.
-- Evidence: `pin_defects::r_wide`; research 79, TE0.
+- solidcore: a NaN for the end that overflowed: `[MAX, MAX] + [MAX, MAX]` is `[NaN, inf]`. The magnitude of such an interval is a NaN, which `f64::max` drops.
+- scx: the largest double for that end, `[MAX, inf]` or `[-inf, MIN]`.
+- Evidence: `pin_defects::r_wide`, research 79, TE0; `t_interval::past_largest` (`Ivl::checked`, #4802), `crates/scx-num/tests/truth_interval_tv4.rs`.
 - Seen: current pin.
 
 ### `small-arcs-lose-accuracy`
