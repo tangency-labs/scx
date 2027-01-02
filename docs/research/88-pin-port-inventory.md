@@ -162181,6 +162181,23 @@ NotPlanar`) and 0.2 built. The ball is the same there: it never touches the stri
   face beside an asked edge that is no line or circle are read as before, a straight one at its ends alone, a crossing halved as often as its span needs; each point is charged and polls the stop.
 - **Left:** from 1.62998 (by hand; 1.629 builds, 1.63 doesn't) the round runs off the block's side at `y = 3.5` and is refused (`Unrolled`), as on a tunnel of one slope.
 
+## PF13998 as built (01-01): a bite out of a passed strip (follows `PF13600` above)
+
+- **Cause.** A ball cut out of the strip puts more creases beside the edge, turning about as much as the roof's. `beside` met two candidates and told no strip, or told one whose
+  deletion did not heal round the bite. The round then went to `cone_wall` (row PF1986), which cuts its sheet off at the roof: a sharp edge, a clean check and too little taken.
+- **Now** a bite goes with the strip (`bites`): the faces reached from the strip without crossing the strip, the wall or the face beyond, none of them beside the wall and no vertex farther
+  from the edge than twice the flat contact. It may run out on the face that ends the strip. A crease bitten away at the middle is told from its ends on either side. Every face across a
+  crease is asked as the one beyond; where two can be, no side is told.
+- **Held to the same tests** (`passes`): each ball clears each face of the bite, which lies short of both contacts and under both the strip and the face beyond, so a post on the strip is not taken.
+- **Otherwise refused.** A round along one curve that `cone_wall` built with the strip on is looked at once it is made (`cut_a_crease`): where it took a part of a crease at which a face level
+  with the strip falls away in front of the edge, turning less than half as much, and the ball would rest on the face beyond, it ends there in a sharp edge and is refused (`RollWhy::CreaseAhead`).
+  The crease is asked where it was, at 65 points of it, so a hole, a groove or a slant that took it away in one place changes nothing: a deep drill gave 14.515603, a groove along the strip 14.574161,
+  one at a slant over the crease 14.570370, all for 14.398575. That also turns away deeper bows that came out wrong without any bite: a front bowed by 0.1 gave 14.333006 for 14.129473 by hand, by 0.5
+  gave 13.242651 for 12.925170.
+- **Left:** a bite that reaches past the round, a deep drill, a groove, and those deeper bows. A groove that takes the crease itself away leaves the strip no roof to run on to, and the round
+  ends where a flat strip's would. A straight edge still ends sharply at such a roof, as solidcore's does: 14.603909 for 14.428444.
+- Tests: `bitten_round.rs`. Volumes by an integral there. sampled: none new (`RollSections`). retries: none. slow-downs: for a strip, a read of the faces beside it up to the first vertex out of reach; for a round off its face, 65 points of each edge it cut, and a foot on each face of the body where one falls away.
+
 ## PF8471 as built: a seam beside a knife tip (12-24, `area-lab-seam-ball-1`)
 
 The body of `PF7410` (sphere 25 less bar 15), plain: rounds of 6 and 7 refused with the sphere's seam at 135 or 225 degrees, where the pin

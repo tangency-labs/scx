@@ -27138,15 +27138,36 @@ fn once_on_one(
         // its retry with the concave-overflow trim off judges a rail off its face (row PF4500,
         // as below), else the crease trim's for a curved edge, given at once
         if let Some(edge) = off_curved(body, plan, asks, &overflow) {
-            let Some(made) =
-                crate::cone_wall::cone_wall(body, plan, asks, None, false, budget, cx)?
-            else {
+            let mut made = crate::cone_wall::cone_wall(body, plan, asks, None, false, budget, cx)?;
+            // a ball that rolls on over a crease ends tangent to the face beyond: cut off there in
+            // a sharp edge the round is wrong, so it is refused where
+            // [`crate::passed_strip::ahead`] did not take the strip off (row PF13998)
+            let ball = asks.iter().find(|a| a.edges.contains(&edge)).and_then(|a| {
+                match (&a.size, a.section) {
+                    (crate::Size::Radius(r), scx_surface::blend::Section::Circle) => Some(r.mm()),
+                    _ => None,
+                }
+            });
+            let mut rolls_on = false;
+            if let (Some((on, changes, ..)), Some(r)) = (&made, ball) {
+                let of = (on, changes);
+                rolls_on = crate::passed_strip::cut_a_crease(body, (edge, r), of, budget, cx)?;
+            }
+            if rolls_on {
+                made = None;
+            }
+            let Some(made) = made else {
                 if let Some(refused) = off_retried(body, plan, asks, &overflow, budget, cx)? {
                     return Err(refused);
                 }
+                let why = if rolls_on {
+                    RollWhy::CreaseAhead { edge }
+                } else {
+                    RollWhy::NotLine { edge }
+                };
                 return Err(InsertError::Unrolled {
                     overflow: Box::new(overflow),
-                    why: RollWhy::NotLine { edge },
+                    why,
                 });
             };
             crate::room::room(&made.0, &made.2, &made.3, budget, cx)?;
