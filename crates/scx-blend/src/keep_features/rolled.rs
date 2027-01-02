@@ -532,6 +532,8 @@ fn hole(
             crossing: None,
             goes: super::Goes::Up,
             middle: None,
+            far: f64::MAX,
+            behind: None,
             ends_in_other: false,
             square: 1.0,
             along: None,

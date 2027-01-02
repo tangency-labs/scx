@@ -225,3 +225,135 @@ fn a_hole_of_the_wall_and_one_of_the_floor_that_cross_both_come_out() {
         }
     }
 }
+
+/// A square hole whose roof leans from its floor, in a wall that leans by 2 over 8 (and the same ten times as large). It is the
+/// same part from whichever corner the cutter is drawn and whichever way it is pulled. Its two lines, along the floor
+/// and along the roof, depart alike from the other wall, and which one is taken may not hang on the faces' order:
+/// - level, and off by 1e-6 at its far end: on along the hole, as if it were made after the blend;
+/// - off by 0.002 (0.01998 at ten times the size), past 1e-5 within the fill though under 1e-4 as an angle: a taper,
+///   square to the wall, as before scx issue 4036.
+#[test]
+fn a_square_hole_does_not_depend_on_the_corner_it_is_drawn_from() {
+    let along_y = frame(p3(0.0, 0.0, 0.0), Vec3::Y, Vec3::X);
+    for k in [1.0, 10.0] {
+        let wall = [
+            [0.0, 0.0],
+            [30.0, 0.0],
+            [30.0, -18.0],
+            [13.0, -18.0],
+            [15.0, -10.0],
+            [0.0, -10.0],
+        ];
+        let wall = extrude_on(
+            &along_y,
+            polygon(&wall.map(|p| p.map(|x| x * k))),
+            vec![],
+            0.0,
+            30.0 * k,
+        );
+        let drilled = |off: f64, start: usize, back: bool| {
+            let mut side = [
+                [5.0 * k, -11.0 * k],
+                [25.0 * k, -11.0 * k],
+                [25.0 * k, -13.0 * k - off],
+                [5.0 * k, -13.0 * k],
+            ];
+            side.rotate_left(start);
+            if back {
+                // the same prism, pulled the other way
+                let at = frame(p3(0.0, 16.0 * k, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::X);
+                let side = side.map(|[x, y]| [x, -y]);
+                extrude_on(&at, polygon(&side), vec![], 0.0, 2.0 * k)
+            } else {
+                extrude_on(&along_y, polygon(&side), vec![], 14.0 * k, 16.0 * k)
+            }
+        };
+        for round in [false, true] {
+            let at = [p3(15.0 * k, 2.0 * k, 10.0 * k)];
+            let foot = |b: &Brep, what: &str| {
+                let made = if round {
+                    fillet(b, &at, 5.0 * k)
+                } else {
+                    chamfer(b, &at, 5.0 * k)
+                };
+                made.unwrap_or_else(|e| panic!("{what}: {e}"))
+            };
+            let hair = if k > 1.0 { 0.01998 } else { 0.002 };
+            for off in [0.0, 1e-6, hair] {
+                let mut all = Vec::new();
+                for start in 0..4 {
+                    for back in [false, true] {
+                        let what = format!(
+                            "size {k}, round {round}, off {off}, start {start}, back {back}"
+                        );
+                        let made = foot(&cut(&wall, &drilled(off, start, back)), &what);
+                        full_clean(&made, &what);
+                        println!("{what}: {:.8}, {} faces", vol(&made), made.faces().count());
+                        all.push((vol(&made), made.faces().count(), what));
+                    }
+                }
+                let first = all[0].clone();
+                for (v, n, what) in &all {
+                    close(*v, first.0, 1e-12, what);
+                    assert_eq!(*n, first.1, "{what}");
+                }
+                let along = vol(&cut(&foot(&wall, "plain"), &drilled(off, 0, false)));
+                if off < 1e-5 {
+                    // the line lies within 1e-6 of either wall, over no more than 2 by 10 of each
+                    let what = format!("{}, after the blend", first.2);
+                    assert!(
+                        (first.0 - along).abs() <= 1e-9 * along + 20.0 * k * k * off,
+                        "{what}: {} against {along}",
+                        first.0
+                    );
+                } else if k > 1.0 {
+                    let known = if round {
+                        13_065_850.939_639_17
+                    } else {
+                        13_146_424.820_749_83
+                    };
+                    close(first.0, known, 1e-9, &first.2);
+                }
+            }
+        }
+    }
+}
+
+/// The same with a hole that runs down into the wall by 0.2, its roof off by 2e-5 to 5e-5 at its far end, in or out: on along
+/// the hole, whichever corner the cutter is drawn from. Behind the mouth the hole's own void is opened, not the prism's,
+/// whose roof is nearly the hole's there.
+#[test]
+fn a_sloping_square_hole_with_a_hair_in_its_roof_builds_from_every_corner() {
+    let along_y = frame(p3(0.0, 0.0, 0.0), Vec3::Y, Vec3::X);
+    for lean in [0.0, 2.0] {
+        for off in [2e-5, 3e-5, 5e-5, -3e-5] {
+            let drilled = |start: usize| {
+                let mut side = [
+                    [5.0, -13.0],
+                    [25.0, -9.0],
+                    [25.0, -11.0 - off],
+                    [5.0, -15.0],
+                ];
+                side.rotate_left(start);
+                extrude_on(&along_y, polygon(&side), vec![], 14.0, 16.0)
+            };
+            let at = [p3(15.0, 2.0, 10.0)];
+            let after = cut(&fillet(&bar(lean), &at, 5.0).unwrap(), &drilled(0));
+            let mut faces = None;
+            for start in 0..4 {
+                let what = format!("lean {lean}, off {off}, start {start}");
+                let made = fillet(&cut(&bar(lean), &drilled(start)), &at, 5.0)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                full_clean(&made, &what);
+                // within 1e-5 of a prism 2 wide and under 10 long
+                let (v, w) = (vol(&made), vol(&after));
+                assert!((v - w).abs() <= 2e-4, "{what}: {v} against {w}");
+                // the roof in the fill may be a plane of its own, off the hole's by that hair
+                let n = made.faces().count();
+                let more = n.checked_sub(after.faces().count());
+                assert!(matches!(more, Some(0 | 1)), "{what}: {n} faces");
+                assert_eq!(*faces.get_or_insert(n), n, "{what}");
+            }
+        }
+    }
+}
