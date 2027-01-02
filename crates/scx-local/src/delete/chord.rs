@@ -21,17 +21,44 @@
 //! ruling against the other's. That is bounded and taken off the clearance
 //! ([`Fill::resting_on`]).
 //!
+//! A face is held by its box first. One whose box reaches past those bounds though the face does not
+//! (a chamfer or a round at the mouth of a hole inside a plate's rounded corner) is read piece by
+//! piece on the exact net of its surface, each piece held by its control points and halved until they
+//! tell ([`clear_by_pieces`], row PF14096). That asks nothing of the face's kind. The deleted
+//! rounds and the flats beside them may be nets too there, proved a cylinder and planes; how far they
+//! may stand off those is taken off the clearance.
+//!
 //! Both are shown over the real extent, in intervals from the edges' evaluated points and the held
 //! box on: a surface's own origin may lie far
 //! from the faces, where an angle too small to see at the origin is a distance.
 
-use scx_brep::{Brep, EdgeShape, FaceId};
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_nurbs_surface::bezier::patch_on;
+use scx_nurbs_surface::hull::Hull;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::{Cylinder, Definition, Plane, RecognizeKinds, Surface, recognize_kinds};
 
 use super::held::Held;
+use super::{Covered, Work, absent, covered, pay, pay_uses};
+use crate::error::LocalError;
+
+/// The analytic surfaces nets are proved to be, by face, and how far each net may stand off its own.
+type Read = BTreeMap<FaceId, (Surface, f64)>;
+
+/// The surface of the face `f` and how far the face may stand off it: as `read`, else its own.
+fn surface_of<'a>(body: &'a Brep, read: &'a Read, f: FaceId) -> Option<(&'a Surface, f64)> {
+    match read.get(&f) {
+        Some((s, off)) => Some((s, *off)),
+        None => Some((body.face(f)?.surface(), 0.0)),
+    }
+}
 
 /// How far a unit direction may lean on the round's axis and still be taken to run square to it.
 /// It only tells the planes beside the round from those across its ends: what the lean moves over
@@ -118,11 +145,12 @@ struct Fill {
 
 impl Fill {
     /// The heal's bounds where the deleted face `g` is such a round, else `None`.
-    fn of(body: &Brep, g: FaceId, gone: &[FaceId], tol: f64) -> Option<Self> {
+    fn of(body: &Brep, g: FaceId, gone: &[FaceId], read: &Read, tol: f64) -> Option<Self> {
         let face = body.face(g)?;
-        let Surface::Cylinder(c) = face.surface() else {
+        let (Surface::Cylinder(c), own) = surface_of(body, read, g)? else {
             return None;
         };
+        let mut off = Ivl::from(own);
         let axis = c.frame().z().as_vec();
         let (mut beside, mut across) = (Vec::new(), Vec::new());
         let mut ends = Vec::new();
@@ -134,9 +162,10 @@ impl Fill {
             let [lo, mid, hi] =
                 [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
             for n in e.fins().map(|x| x.face).filter(|&n| n != g) {
-                let p = match body.face(n)?.surface() {
+                let (surface, by) = surface_of(body, read, n)?;
+                let p = match surface {
                     Surface::Cylinder(_) if gone.contains(&n) => {
-                        if !share_a_plane(body, g, n, gone)? {
+                        if !share_a_plane(body, g, n, gone, read)? {
                             return None;
                         }
                         across.push([lo, mid, hi]);
@@ -144,6 +173,7 @@ impl Fill {
                     }
                     _ if gone.contains(&n) => return None,
                     Surface::Cylinder(end) => {
+                        off = off + Ivl::from(by);
                         ends.push(end.frame().z().as_vec());
                         across.push([lo, mid, hi]);
                         continue;
@@ -151,6 +181,7 @@ impl Fill {
                     Surface::Plane(p) => p,
                     _ => return None,
                 };
+                off = off + Ivl::from(by);
                 if p.frame().z().as_vec().dot(axis).abs() > SQUARE {
                     across.push([lo, mid, hi]);
                 } else if matches!(curve, Curve::Line(_)) {
@@ -160,8 +191,22 @@ impl Fill {
                 }
             }
         }
-        let fill = Self::between(c, &beside, &across, tol)?;
-        ends.into_iter().try_fold(fill, Self::resting_on)
+        let fill = Self::between(c, &beside, &across, (Ivl::from(tol) + off).hi)?;
+        ends.into_iter()
+            .try_fold(fill, Self::resting_on)?
+            .standing_off(off)
+    }
+
+    /// These bounds where the faces they are read from stand up to `off` in all from the surfaces read:
+    /// the heal stands as far from where it was bounded. The edge it makes is where both planes are, so
+    /// along `out` it is moved by that much over the length of the two normals' sum besides.
+    fn standing_off(mut self, off: Ivl) -> Option<Self> {
+        if off.hi > 0.0 {
+            let [a, b] = &self.sides;
+            let moved = off + off / (a.normal + b.normal).norm();
+            self.give = (Ivl::from(self.give) + moved).hi;
+        }
+        self.give.is_finite().then_some(self)
     }
 
     /// These bounds where the round ends on a kept cylinder along `end`; `None` where neither
@@ -267,13 +312,19 @@ impl Fill {
     /// Whether a face on `surface`, held by the box with `corners`, is clear of the heal. Its rim
     /// stands at most `off` from the surface, which the box is grown by already.
     fn clears(&self, surface: &Surface, corners: &[Vec3<Ivl>], off: f64, tol: f64) -> bool {
+        self.holds(Some(surface), corners, off, tol)
+            || self.stops_short(surface, off, self.short_of(self.rails, tol))
+    }
+
+    /// Whether the hull of `points` is clear of the heal, or with `surface` what of it lies in the hull
+    /// ([`Self::clears`]).
+    fn holds(&self, surface: Option<&Surface>, points: &[Vec3<Ivl>], off: f64, tol: f64) -> bool {
         let near = self.short_of(self.rails, tol);
-        self.inside(surface, corners, off, tol) == Some(true)
-            || corners
+        self.inside(surface, points, off, tol) == Some(true)
+            || points
                 .iter()
                 .all(|p| (*p - self.from).dot(self.out).hi < near)
-            || self.under(corners).is_some_and(|x| x < near)
-            || self.stops_short(surface, off, near)
+            || self.under(points).is_some_and(|x| x < near)
     }
 
     /// The whole ball or torus can stop short of the rails even where
@@ -312,7 +363,13 @@ impl Fill {
     /// Whether it lies nearer the round's axis than anything the heal adds beside it. At the
     /// heights of the corners the heal is outside the cylinder and on the far side of what the two
     /// planes, leaning, take off it.
-    fn inside(&self, surface: &Surface, corners: &[Vec3<Ivl>], off: f64, tol: f64) -> Option<bool> {
+    fn inside(
+        &self,
+        surface: Option<&Surface>,
+        corners: &[Vec3<Ivl>],
+        off: f64,
+        tol: f64,
+    ) -> Option<bool> {
         let run = hull(corners.iter().map(|p| self.axis.foot(*p)))?;
         // a plane's height over the axis is linear: least at an end
         let heights = self
@@ -325,7 +382,7 @@ impl Fill {
             // The distance from a line is convex: on the stretch of the other axis beside the
             // box it is greatest at an end, and the surface is its radius from there, the face's
             // rim `off` more.
-            Surface::Cylinder(c) => {
+            Some(Surface::Cylinder(c)) => {
                 let other = Axis::of(c);
                 let beside = hull(corners.iter().map(|p| other.foot(*p)))?;
                 let ends = [beside.lo, beside.hi].map(|t| other.at(Ivl::from(t)));
@@ -345,16 +402,15 @@ impl Fill {
 }
 
 /// Whether the deleted rounds `g` and `n` stand on one plane face that stays.
-fn share_a_plane(body: &Brep, g: FaceId, n: FaceId, gone: &[FaceId]) -> Option<bool> {
-    let rails = |id: FaceId| -> Option<Vec<FaceId>> {
+fn share_a_plane(body: &Brep, g: FaceId, n: FaceId, gone: &[FaceId], read: &Read) -> Option<bool> {
+    let rails = |id: FaceId| -> Option<BTreeSet<FaceId>> {
         let face = body.face(id)?;
-        let Surface::Cylinder(c) = face.surface() else {
+        let (Surface::Cylinder(c), _) = surface_of(body, read, id)? else {
             return None;
         };
         let axis = c.frame().z().as_vec();
         let beside = |f: &FaceId| {
-            let surface = body.face(*f).map(scx_brep::Face::surface);
-            matches!(surface, Some(Surface::Plane(p))
+            matches!(surface_of(body, read, *f), Some((Surface::Plane(p), _))
                 if p.frame().z().as_vec().dot(axis).abs() <= SQUARE)
         };
         let all = face.uses().flat_map(|u| u.edge().fins()).map(|x| x.face);
@@ -380,7 +436,7 @@ pub(super) fn clear_of_rounds(
     }
     let fills: Option<Vec<Fill>> = faces
         .iter()
-        .map(|&g| Fill::of(body, g, faces, tol))
+        .map(|&g| Fill::of(body, g, faces, &Read::new(), tol))
         .collect();
     let Some(fills) = fills else {
         return Vec::new();
@@ -399,6 +455,282 @@ pub(super) fn clear_of_rounds(
         .copied()
         .filter(|&f| clear(f) == Some(true))
         .collect()
+}
+
+/// Of `near`, the faces clear of all that healing over the straight rounds `faces` adds, as
+/// [`clear_of_rounds`], read piece by piece (module docs); none where `faces` are not such rounds. `wide`
+/// are the nets beside them as the heal runs them on.
+///
+/// perf: for each face a box names and no bound of its whole tells: a unit for each piece of its net and
+/// each round. The walks of a rim and the scans and copies of a net before that are paid too, by the use and
+/// by the control point. All of it is paid before it is read.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+pub(super) fn clear_by_pieces(
+    work: &mut Work<'_, '_>,
+    near: &[FaceId],
+    faces: &[FaceId],
+    wide: &BTreeMap<FaceId, Surface>,
+) -> Result<BTreeSet<FaceId>, LocalError> {
+    let mut clear = BTreeSet::new();
+    if near.is_empty() {
+        return Ok(clear);
+    }
+    let Some(read) = read_round(work, faces, wide)? else {
+        return Ok(clear);
+    };
+    let mut fills = Vec::new();
+    for &g in faces {
+        pay_fill(work, g, faces)?;
+        let Some(fill) = Fill::of(work.body, g, faces, &read, work.tol) else {
+            return Ok(clear);
+        };
+        fills.push(fill);
+    }
+    for &f in near {
+        if pieces_clear(work, &fills, f)? {
+            clear.insert(f);
+        }
+    }
+    Ok(clear)
+}
+
+/// Pays for [`Fill::of`] of the deleted face `g`: a unit for each use of it and each of `faces` the face across
+/// is looked up in, and where that is one of them, the same for the uses of both ([`share_a_plane`]).
+fn pay_fill(work: &mut Work<'_, '_>, g: FaceId, faces: &[FaceId]) -> Result<(), LocalError> {
+    pay(work, 1)?;
+    let body = work.body;
+    for u in body.face(g).into_iter().flat_map(Face::uses) {
+        pay(work, faces.len())?;
+        for n in u.edge().fins().map(|x| x.face) {
+            if n == g || !faces.contains(&n) {
+                continue;
+            }
+            for f in [g, n].into_iter().filter_map(|f| body.face(f)) {
+                pay_uses(work, f, faces.len())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How often the rim of a face is walked for the parameters and the accuracies that hold it.
+const WALKS: usize = 3;
+
+/// Pays a unit for each control point of `net`, for a scan or a copy of it.
+fn pay_points(work: &mut Work<'_, '_>, net: &NurbsSurface<3>) -> Result<(), LocalError> {
+    pay(work, net.points().points().len())
+}
+
+/// What of its own `net` the face lies over ([`covered`]), paid for before it is read.
+fn cover(
+    work: &mut Work<'_, '_>,
+    face: Face<'_>,
+    net: &NurbsSurface<3>,
+) -> Result<Option<Covered>, LocalError> {
+    pay_uses(work, face, WALKS)?;
+    pay_points(work, net)?;
+    #[cfg(test)]
+    super::tests::visits(net.points().points().len());
+    Ok(covered(face, net))
+}
+
+/// The nets among the deleted faces `faces` and the faces across their edges, as the cylinders and planes
+/// they are proved to be: a deleted one over its face, one that stays all over the net it is on once the
+/// heal has run it on. `None` where a deleted face is neither a cylinder nor proved one, or a net beside
+/// them is not read.
+fn read_round(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    wide: &BTreeMap<FaceId, Surface>,
+) -> Result<Option<Read>, LocalError> {
+    let body = work.body;
+    let mut read = Read::new();
+    let mut beside = BTreeSet::new();
+    for &g in faces {
+        pay(work, 1)?;
+        let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+        match face.surface() {
+            Surface::Cylinder(_) => {}
+            Surface::Nurbs(n) => {
+                let Some(c) = cover(work, face, n)? else {
+                    return Ok(None);
+                };
+                let kinds = RecognizeKinds::Cylinder;
+                let Some(x) = proved(work, face.surface(), &c.over, kinds, c.off)? else {
+                    return Ok(None);
+                };
+                read.insert(g, x);
+            }
+            _ => return Ok(None),
+        }
+        for u in face.uses() {
+            pay(work, 1)?;
+            beside.extend(u.edge().fins().map(|x| x.face));
+        }
+    }
+    for f in beside {
+        pay(work, faces.len())?;
+        if faces.contains(&f) {
+            continue;
+        }
+        let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+        let Surface::Nurbs(own) = face.surface() else {
+            continue;
+        };
+        let on = wide.get(&f).unwrap_or_else(|| face.surface());
+        let Surface::Nurbs(n) = on else {
+            continue;
+        };
+        let Some(c) = cover(work, face, own)? else {
+            return Ok(None);
+        };
+        let Some(x) = proved(work, on, &n.domain(), RecognizeKinds::UpToCylinder, c.off)? else {
+            return Ok(None);
+        };
+        read.insert(f, x);
+    }
+    Ok(Some(read))
+}
+
+/// The surface of `kinds` that `net` is proved to be over `over`, and how far off it a face `off` from the
+/// net may stand.
+fn proved(
+    work: &mut Work<'_, '_>,
+    net: &Surface,
+    over: &Extent2d,
+    kinds: RecognizeKinds,
+    off: f64,
+) -> Result<Option<(Surface, f64)>, LocalError> {
+    // (it cuts a copy out of the net before it charges a unit of its own)
+    if let Surface::Nurbs(n) = net {
+        pay_points(work, n)?;
+        #[cfg(test)]
+        super::tests::visits(n.points().points().len());
+    }
+    let within = work.res.zone_accuracy();
+    let known = recognize_kinds(net, over, within, kinds, work.budget, work.stop)?;
+    Ok(known.map(|k| {
+        let off = (Ivl::from(k.deviation.mm()) + Ivl::from(off)).hi;
+        (k.surface, off)
+    }))
+}
+
+/// Whether the face `f` is shown clear of every one of `fills`, piece by piece on the exact net of its
+/// surface. A piece's control points hold it. One they do not show clear is halved both ways, until the
+/// face's own point in its middle is not clear or it is no wider than the zone.
+fn pieces_clear(work: &mut Work<'_, '_>, fills: &[Fill], f: FaceId) -> Result<bool, LocalError> {
+    let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
+    let Some((net, range, off)) = net_of(work, face)? else {
+        return Ok(false);
+    };
+    let spans = |axis: ParamAxis, lo: f64, hi: f64| -> Vec<(usize, [f64; 2])> {
+        let t = net.knots(axis);
+        t.iter()
+            .zip(t.iter().skip(1))
+            .enumerate()
+            .map(|(k, (a, b))| (k, [a.max(lo), b.min(hi)]))
+            .filter(|(_, [a, b])| a < b)
+            .collect()
+    };
+    pay(
+        work,
+        net.knots(ParamAxis::U).len() + net.knots(ParamAxis::V).len(),
+    )?;
+    let us = spans(ParamAxis::U, range.x_min(), range.x_max());
+    let vs = spans(ParamAxis::V, range.y_min(), range.y_max());
+    let (zone, tol) = (work.res.zone().mm(), work.tol);
+    let clear = |points: &[Vec3<Ivl>]| {
+        let by = (Ivl::from(tol) + Ivl::from(off)).hi;
+        fills.iter().all(|x| x.holds(None, points, 0.0, by))
+    };
+    for &(su, u) in &us {
+        for &(sv, v) in &vs {
+            let mut todo = vec![(u, v)];
+            while let Some(([u0, u1], [v0, v1])) = todo.pop() {
+                pay(work, fills.len())?;
+                let (lo, hi) = (Point2::new(u0, v0), Point2::new(u1, v1));
+                let Some(held) = patch_on(&net, su, sv, lo, hi).and_then(|p| Hull::of(&p, 0.0))
+                else {
+                    return Ok(false);
+                };
+                let points: Vec<Vec3<Ivl>> = (held.points().iter())
+                    .map(|&p| Vec3::from_array(p))
+                    .collect();
+                if clear(&points) {
+                    continue;
+                }
+                let (um, vm) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+                let middle = over(face.surface().point(Point2::new(um, vm)));
+                let small = (points.iter()).all(|p| (*p - middle).norm().hi <= zone);
+                // (a span no number parts any more is not told either)
+                let parted = u0 < um && um < u1 && v0 < vm && vm < v1;
+                if small || !parted || !clear(&[middle]) {
+                    return Ok(false);
+                }
+                for u in [[u0, um], [um, u1]] {
+                    todo.extend([[v0, vm], [vm, v1]].map(|v| (u, v)));
+                }
+            }
+        }
+    }
+    Ok(!us.is_empty() && !vs.is_empty())
+}
+
+/// The control points of a turn's net where it is built over the quarters a box meets: no more than two
+/// turns' ([`Surface::to_nurbs`]).
+const ROUND: usize = 17;
+
+/// The most control points of the net a surface that is none is turned into
+/// over at most one turn, known without making it: the net a procedural surface stores, or the one built
+/// anew where the box leaves that one's parameters. 0 for an analytic kind, whose net has a few whatever it
+/// is.
+fn most_points(s: &Surface) -> usize {
+    let Surface::Procedural(p) = s else {
+        return 0;
+    };
+    let anew = match p.definition() {
+        // (a conic generator is built over its own quarters too)
+        Definition::Revolution(r) => r.generator_points().max(ROUND).saturating_mul(ROUND),
+        Definition::Extrusion(_) => 2 * ROUND,
+        _ => 0,
+    };
+    anew.max(p.net().points().points().len())
+}
+
+/// The exact net of the surface of `face`, the parameters that hold the face, and how far the face and
+/// its rim may stand off it there. `None` where the surface has none or the parameters are not bounded.
+/// Paid for before it is read.
+fn net_of(
+    work: &mut Work<'_, '_>,
+    face: Face<'_>,
+) -> Result<Option<(NurbsSurface<3>, Extent2d, f64)>, LocalError> {
+    let held = if let Surface::Nurbs(n) = face.surface() {
+        let held = cover(work, face, n)?.map(|c| (c.over, c.off));
+        pay_points(work, n)?;
+        #[cfg(test)]
+        super::tests::visits(n.points().points().len());
+        held
+    } else {
+        pay_uses(work, face, WALKS)?;
+        let over = face.uv_cover();
+        let most = most_points(face.surface());
+        pay(work, most)?;
+        #[cfg(test)]
+        super::tests::visits(most);
+        over.map(|o| (crate::blend::one_turn(face.surface(), o), 0.0))
+    };
+    let Some((over, off)) = held else {
+        return Ok(None);
+    };
+    let Ok(net) = face.surface().to_nurbs(&over) else {
+        return Ok(None);
+    };
+    let rim = face.rim_accuracy().map_or(0.0, |a| a.length().mm());
+    let over = over.intersect(net.domain());
+    Ok(over.map(|o| (net, o, (Ivl::from(rim) + Ivl::from(off)).hi)))
 }
 
 #[cfg(test)]

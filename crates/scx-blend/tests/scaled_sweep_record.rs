@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A chamfer or round along a side edge of a sweep scaled on its way, stored (row PF7718).
-//! The walls beside the edge are path sweeps, and the blend's face keeps them as its supports,
-//! run on past the path's ends; their record states that range, so the body is written, read back to the bit and
-//! written again the same.
+//! Turned on its way, the walls beside the edge are path sweeps, and the blend's face keeps them
+//! as its supports, run on past the path's ends; their record states that range, so the body is
+//! written, read back to the bit and written again the same.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -197,7 +197,8 @@ fn a_scaled_sweep_with_a_blended_side_edge_stores() {
                 let what = format!("twist {twist}, chamfer {chamfer}, {proofs:?}");
                 let b = blended(&plain, vec![edge], chamfer, d, proofs);
                 assert_eq!(b.faces().count(), 7, "{what}");
-                assert!(run_on(&b) > 0, "{what}: no support runs on");
+                // Untwisted, the supports are the walls' planes, which have no end to run past.
+                assert_eq!(run_on(&b) > 0, twist != 0.0, "{what}: supports that run on");
                 let took = whole - vol(&b);
                 if twist == 0.0 {
                     let section = if chamfer {

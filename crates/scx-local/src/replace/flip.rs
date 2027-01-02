@@ -814,13 +814,22 @@ impl Work<'_, '_> {
     /// The stop, or the budget spent; a face the body lacks.
     pub(super) fn flat_side(&mut self, f: FaceId) -> Result<Option<(PlaneAt, f64)>, LocalError> {
         let s = self.surface_of(f)?.clone();
-        let Surface::Nurbs(net) = &s else {
-            return Ok(plane(&s).map(|p| (p, 0.0)));
+        self.by_a_plane(&s)
+    }
+
+    /// [`Self::flat_side`] of the surface `s`.
+    ///
+    /// # Errors
+    ///
+    /// The stop, or the budget spent.
+    pub(super) fn by_a_plane(&mut self, s: &Surface) -> Result<Option<(PlaneAt, f64)>, LocalError> {
+        let Surface::Nurbs(net) = s else {
+            return Ok(plane(s).map(|p| (p, 0.0)));
         };
         for _ in 0..net.points().points().len() {
             crate::seams::turn(self.budget, self.stop)?;
         }
-        let flat = Implicit::planar(&s, &net.domain()).and_then(|i| i.plane());
+        let flat = Implicit::planar(s, &net.domain()).and_then(|i| i.plane());
         Ok(flat.map(|(at, n, off)| ((at, n), off)))
     }
 

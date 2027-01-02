@@ -1,4 +1,4 @@
-# pin b30d8bc706c4b3ee0fce51ad65b79a8c19213ffd driver d7323f3f575e5a1f
+# pin f449fcde2c4ec4530a1701a06ad0ee1f0ab98b9c driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -162,7 +162,7 @@
 21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2%235 5e4978de795dea20 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.006195773240421363
 21939-fillet-socket-rim-beside-a-channel-0-55-mm-out-r0-2%237 2a526f146d205d20 built ok 407f0749cc1e4636 ok
 21939-fillet-socket-rim-beside-a-channel-half-a-mm-out-r0-2%237 c4ea7173acfac441 built ok 407f0274f416c5a3 ok
-22150-fillet-slot-rim-in-bore-beside-a-0-5-strip-r1%237 81fe72107b740bcf refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.499
+22150-fillet-slot-rim-in-bore-beside-a-0-5-strip-r1%237 81fe72107b740bcf built ok 40e05830e55983f3 ok
 22694-fillet-rim-of-a-cone-and-a-cylinder-on-one-axis-r1%235 1c8209323ad5e5eb built ok 40e9b1b9e50c42a1 ok
 22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1%235 3caf4ec47308b47f built ok 40ea054f36f6568a ok
 22694-fillet-rim-where-a-cone-and-a-cylinder-touch-along-a-line-r1%235 d8d9cbb7f0cffe90 unsupported the%20blend%20failed%20%28status%201001%29:%20unsupported:%20the%20round%20fades%20to%20nothing%20at%20%280.000000000000000000000000000000022579209350943167%2c%200.00000000000000202134343487911%2c%2030%29%2c%20where%20the%20edge%27s%20faces%20touch:%20a%20fading%20round%20is%20not%20built%20yet

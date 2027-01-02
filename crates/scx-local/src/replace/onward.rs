@@ -408,7 +408,7 @@ impl Work<'_, '_> {
     /// What is round edge `e` as the way so far leaves it, and the new planes of its own two faces and of the two at its
     /// ends; `None` where one is no plane that keeps its direction, or a corner has more than three faces.
     fn flat_round(
-        &self,
+        &mut self,
         way: &Way,
         e: EdgeId,
         link: Link,
@@ -432,7 +432,12 @@ impl Work<'_, '_> {
     }
 
     /// The flip of edge `e` as the way so far leaves it; `None` where the faces round it do not tell it.
-    fn flips_there(&self, way: &Way, e: EdgeId, link: Link) -> Result<Option<Flip>, LocalError> {
+    fn flips_there(
+        &mut self,
+        way: &Way,
+        e: EdgeId,
+        link: Link,
+    ) -> Result<Option<Flip>, LocalError> {
         let Some((around, planes)) = self.flat_round(way, e, link)? else {
             return Ok(None);
         };

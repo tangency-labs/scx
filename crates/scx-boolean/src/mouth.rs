@@ -69,7 +69,7 @@ use scx_surface::{Closed, Surface, same_surface};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cells::{Faces, Labels, Membership, Rule};
-use crate::classify::{Class, Classes, material_back};
+use crate::classify::{Class, Classes, material_back, step};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, surface_foot};
@@ -1411,6 +1411,67 @@ pub(crate) fn drop_lying(ops: Operands<'_>, ff: &mut FaceFace) {
             opened.contains(&pair)
         })
     });
+}
+
+/// The edges that close the crevices a union closed ([`FaceFace::crevices`]) at their ends: those
+/// of a crevice's walls between its lines, the pieces read as lying on the pair's other face, but
+/// the lines themselves. Past the resolution the two sides meet nowhere along such an edge: two
+/// faces of them in one plane there (the tops of two bosses that touch) are joined by the touch's
+/// point alone, and stay two faces (#3608).
+///
+/// `edges` are the draft's faces' edges before the selection took any out.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`], before a piece's edges are read.
+// perf: a look at each piece's class, only in a union that closed a crevice.
+pub(crate) fn crevice_ends(
+    ff: &FaceFace,
+    m: &crate::imprint::Imprint,
+    cls: &Classes,
+    edges: &BTreeMap<FaceId, Vec<EdgeId>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<EdgeId>, BooleanError> {
+    let mut ends = BTreeSet::new();
+    if ff.crevices.is_empty() {
+        return Ok(ends);
+    }
+    // Each wall of a crevice, with those across from it.
+    let mut walls: BTreeMap<Owner, Vec<FaceId>> = BTreeMap::new();
+    for &[fa, fb] in &ff.crevices {
+        step(budget, stop)?;
+        walls.entry((Side::A, fa)).or_default().push(fb);
+        walls.entry((Side::B, fb)).or_default().push(fa);
+    }
+    // Its pieces on another face of the other side are none of the crevice's. One with no face named
+    // is on the pair's all the same: a point on an edge that splits it placed the piece.
+    for (p, class) in &cls.class {
+        step(budget, stop)?;
+        let across = cls.owner.get(p).and_then(|of| walls.get(of));
+        let (Some(across), Class::On { .. }) = (across, class) else {
+            continue;
+        };
+        let mut elsewhere = cls.hosts.contains_key(p);
+        for f in across {
+            step(budget, stop)?;
+            elsewhere &= cls.hosts.get(p) != Some(f);
+        }
+        if elsewhere {
+            continue;
+        }
+        for &e in edges.get(p).into_iter().flatten() {
+            step(budget, stop)?;
+            ends.insert(e);
+        }
+    }
+    for (s, e) in ff.sections.iter().zip(&m.sections) {
+        step(budget, stop)?;
+        if ff.crevices.contains(&s.faces) {
+            ends.remove(e);
+        }
+    }
+    Ok(ends)
 }
 
 /// The pair `ff` opened ([`FaceFace::opened`]) whose plane (or larger of two cylinders,

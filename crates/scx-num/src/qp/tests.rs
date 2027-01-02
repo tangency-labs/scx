@@ -5,8 +5,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{DenseRows, LANES, QpOutcome, QpRows, Solve, dual_qp, scan, violation};
+use super::{DenseRows, LANES, QpOutcome, QpRows, Solve, dual_qp, kept, scan, violation};
+use crate::budget::Stop;
+use crate::error::ErrorKind;
 use crate::matrix::Matrix;
 
 /// Every other slot holds no row, so slots and dense rows differ.
@@ -377,6 +380,220 @@ fn the_working_set_takes_blocks_of_two_thousand_and_continues() {
     );
 }
 
+/// Rows that set a stop while the programme runs, and count what is asked of them after it.
+struct Stopping<'a> {
+    dense: DenseRows<'a>,
+    stop: &'a Stop,
+    /// The call, a scan or a row built, that sets the stop, counted from 1.
+    at: usize,
+    calls: AtomicUsize,
+    after: AtomicUsize,
+}
+
+impl Stopping<'_> {
+    fn count(&self) {
+        if self.stop.is_set() {
+            self.after.fetch_add(1, Ordering::Relaxed);
+        }
+        if self.calls.fetch_add(1, Ordering::Relaxed) + 1 == self.at {
+            self.stop.set();
+        }
+    }
+}
+
+impl QpRows for Stopping<'_> {
+    fn slot_count(&self) -> usize {
+        self.dense.slot_count()
+    }
+
+    fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        self.count();
+        self.dense.row(slot, scratch)
+    }
+
+    fn violated(&self, y: &[f64], tol: f64, taken: &[bool]) -> super::Result<Vec<(f64, usize)>> {
+        self.count();
+        self.dense.violated(y, tol, taken)
+    }
+}
+
+/// `y_k >= 1` for 40 unknowns, each row joining at a step of its own: a scan, the 40 rows built,
+/// the steps, and the scan that finds all met. A stop set before the solve ends it before the first
+/// scan, and one set by the last row built ends it in the steps, before the last scan. Neither is
+/// an answer about the programme, and a clear one changes nothing.
+#[test]
+fn a_stop_set_while_the_programme_runs_ends_it() {
+    let n = 40;
+    let unit: Vec<f64> = (0..n * n).map(|i| f64::from(i % (n + 1) == 0)).collect();
+    let gm = square(n, &unit);
+    let (b, g) = (vec![1.0; n], vec![0.0; n]);
+    let dense = DenseRows::new(&gm, &b).unwrap();
+    let run = |stop: &Stop, at| {
+        let rows = Stopping {
+            dense,
+            stop,
+            at,
+            calls: AtomicUsize::new(0),
+            after: AtomicUsize::new(0),
+        };
+        let out = super::dual_qp_until(&gm, &g, &rows, 1.0e-13, stop);
+        (out, rows.calls.into_inner(), rows.after.into_inner())
+    };
+    let (clear, calls, _) = run(&Stop::new(), 0);
+    assert_eq!(clear, dual_qp(&gm, &g, &dense, 1.0e-13));
+    let Solve { outcome, work } = clear.unwrap();
+    assert_eq!(outcome, QpOutcome::Solved(vec![1.0; n]));
+    assert_eq!((work.steps, calls), (n + 2, n + 2));
+    let stopped = Err(super::QpError::Stopped);
+    let set = Stop::new();
+    set.set();
+    assert_eq!(run(&set, 0), (stopped.clone(), 0, 0));
+    assert_eq!(run(&Stop::new(), n + 1), (stopped, n + 1, 0));
+    assert_eq!(super::QpError::Stopped.kind(), ErrorKind::Cancelled);
+}
+
+/// A source that sets a stop in its call `at`, counted from 1 (0: never).
+struct SetsAt<'a, R> {
+    rows: &'a R,
+    stop: &'a Stop,
+    at: usize,
+    calls: AtomicUsize,
+}
+
+impl<R> SetsAt<'_, R> {
+    fn count(&self) {
+        if self.calls.fetch_add(1, Ordering::Relaxed) + 1 == self.at {
+            self.stop.set();
+        }
+    }
+}
+
+impl<R: QpRows> QpRows for SetsAt<'_, R> {
+    fn slot_count(&self) -> usize {
+        self.count();
+        self.rows.slot_count()
+    }
+
+    fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        self.count();
+        self.rows.row(slot, scratch)
+    }
+
+    fn violated(&self, y: &[f64], tol: f64, taken: &[bool]) -> super::Result<Vec<(f64, usize)>> {
+        self.count();
+        self.rows.violated(y, tol, taken)
+    }
+}
+
+/// The outcome of `min 1/2 a y^2 + g y` over `rows`, a stop set by their call `at`, and the calls.
+fn set_at(a: f64, g: f64, rows: &impl QpRows, at: usize) -> (super::Result<QpOutcome>, usize) {
+    let stop = Stop::new();
+    let rows = SetsAt {
+        rows,
+        stop: &stop,
+        at,
+        calls: AtomicUsize::new(0),
+    };
+    let out = super::dual_qp_until(&square(1, &[a]), &[g], &rows, 1e-13, &stop);
+    (out.map(|s| s.outcome), rows.calls.into_inner())
+}
+
+/// Rows that are all met, of which each scan names one more: the rounds end before the rows do.
+struct OneMore;
+
+impl QpRows for OneMore {
+    fn slot_count(&self) -> usize {
+        300
+    }
+
+    fn row(&self, _: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        scratch.clear();
+        scratch.push(1.0);
+        Some(-1.0)
+    }
+
+    fn violated(&self, _: &[f64], _: f64, taken: &[bool]) -> super::Result<Vec<(f64, usize)>> {
+        let next = taken.iter().position(|t| !t);
+        Ok(next.map(|i| (-1.0, i)).into_iter().collect())
+    }
+}
+
+/// A stop set by any call of the source is a stop, or comes after the solution was there: never one
+/// of the outcomes of a programme without a solution.
+#[test]
+fn a_stop_is_never_a_programme_without_a_solution() {
+    fn each_call(a: f64, g: f64, rows: &impl QpRows, want: &QpOutcome) {
+        let (clear, calls) = set_at(a, g, rows, 0);
+        assert_eq!(clear.as_ref(), Ok(want));
+        for at in 1..=calls {
+            let (out, _) = set_at(a, g, rows, at);
+            let solved = matches!(want, QpOutcome::Solved(_)) && out == clear;
+            assert!(
+                solved || out == Err(super::QpError::Stopped),
+                "{want:?}, call {at} of {calls}: {out:?}"
+            );
+        }
+    }
+    let rows = |rows: &[(f64, f64)]| SparseRows {
+        dense: rows.iter().map(|&(c, b)| (vec![c], b)).collect(),
+    };
+    let none = |proven| QpOutcome::Infeasible { proven };
+    each_call(
+        1.0,
+        0.0,
+        &rows(&[(1.0, 1.0)]),
+        &QpOutcome::Solved(vec![1.0]),
+    );
+    each_call(
+        1.0,
+        -1e12,
+        &rows(&[(1.0, -1.0); 5]),
+        &QpOutcome::Solved(vec![1e12]),
+    );
+    each_call(1.0, 0.0, &rows(&[(1.0, 1.0), (-1.0, 1.0)]), &none(true));
+    // a slack that is not finite
+    each_call(1.0, 2.0, &rows(&[(f64::MAX, 0.0)]), &none(false));
+    // a miss that the last look at a far `y` finds
+    let far = Counted {
+        rows: rows(&[(1.0, 1.1e12)]),
+        skips: true,
+        built: AtomicUsize::new(0),
+    };
+    each_call(1.0, -1e12, &far, &none(false));
+    each_call(1.0, 0.0, &OneMore, &none(false));
+    each_call(0.0, 0.0, &rows(&[(0.0, 1.0)]), &QpOutcome::NotDefinite);
+}
+
+/// A stop set before the call ends it before the setup, which would refuse `G = [0]`.
+#[test]
+fn a_stop_set_before_the_call_reads_no_row() {
+    let stop = Stop::new();
+    stop.set();
+    let dense = square(1, &[0.0]);
+    let rows = SetsAt {
+        rows: &DenseRows::new(&dense, &[1.0]).unwrap(),
+        stop: &stop,
+        at: 0,
+        calls: AtomicUsize::new(0),
+    };
+    let out = super::dual_qp_until(&dense, &[0.0], &rows, 1e-13, &stop);
+    assert_eq!(out, Err(super::QpError::Stopped));
+    assert_eq!(rows.calls.into_inner(), 0);
+}
+
+/// The last look at a far `y` builds each row, and asks the stop before each.
+#[test]
+fn a_stop_ends_the_last_look_at_a_far_y() {
+    let c = Matrix::from_row_major(5, 1, vec![1.0; 5]).unwrap();
+    let rows = DenseRows::new(&c, &[-1.0; 5]).unwrap();
+    let run = |at| set_at(1.0, -1e12, &rows, at);
+    // the count of the slots, the scan, the count again, and the five rows
+    assert_eq!(run(0), (Ok(QpOutcome::Solved(vec![1e12])), 8));
+    for at in 1..=7 {
+        assert_eq!(run(at), (Err(super::QpError::Stopped), at), "{at}");
+    }
+}
+
 #[test]
 fn mismatched_dimensions_are_refused() {
     let gm = square(2, &[1.0, 0.0, 0.0, 1.0]);
@@ -429,4 +646,225 @@ fn the_four_row_scan_is_each_rows_violation_to_the_bit() {
     }
     // a block of four read past the table's end is the solver's fault, not a panic
     assert!(scan(&cm, &b, &y, m - 2, LANES, n).is_err());
+}
+
+/// The outcome over dense rows, each as `(C_i, b_i)`.
+fn outcome(gm: &[f64], g: &[f64], rows: &[(&[f64], f64)]) -> QpOutcome {
+    let dense = rows.iter().map(|(c, b)| (c.to_vec(), *b)).collect();
+    compare(gm, g, &SparseRows { dense })
+}
+
+/// No point meets the rows, and the second has no part across the first but rounding. Where a step
+/// is taken along it, the last `y` is near 5e15 and misses the first row by more than 1: that is no
+/// solution, whatever the size of `G`.
+#[test]
+fn rows_that_contradict_have_no_solution_at_a_far_y() {
+    let rows: [(&[f64], f64); 2] = [(&[0.6, 0.7], 1.0), (&[-0.6, -0.7], 0.0)];
+    for exponent in [-60, -20, 0, 20, 60] {
+        let scale = crate::fmath::powi(2.0, exponent);
+        let gm = [3e-6, 1e-6, 1e-6, 2e-6].map(|x| x * scale);
+        let got = outcome(&gm, &[0.0, 0.0], &rows);
+        assert!(
+            matches!(got, QpOutcome::Infeasible { .. }),
+            "2^{exponent}: {got:?}"
+        );
+    }
+}
+
+/// Near `(1e12, 1e12)` the rounding of each row is about 1e-3, more than the 2e-5 by which the two
+/// contradict: each slack counts as rounding, but the limit for a solution does not grow with `y`.
+#[test]
+fn a_far_y_does_not_hide_a_contradiction() {
+    let rows: [(&[f64], f64); 2] = [(&[1.0, -1.0], 1e-5), (&[-1.0, 1.0], 1e-5)];
+    assert_eq!(
+        outcome(&[1.0, 0.0, 0.0, 1.0], &[-1e12, -1e12], &rows),
+        QpOutcome::Infeasible { proven: false }
+    );
+    // a far `y` that meets its row is a solution
+    assert_eq!(
+        outcome(&[1.0], &[-1e12], &[(&[1.0], 0.0)]),
+        QpOutcome::Solved(vec![1e12])
+    );
+}
+
+/// The third row is the first but for its sign, and the second binds without a part in the
+/// contradiction.
+#[test]
+fn a_row_that_binds_apart_does_not_hide_a_contradiction() {
+    let rows: [(&[f64], f64); 3] = [
+        (&[5.0, 4.0, 0.0], 4.0),
+        (&[-3.0, 1.0, 1.0], 3.0),
+        (&[-5.0, -4.0, 0.0], -3.0),
+    ];
+    assert_eq!(
+        outcome(
+            &[6401.0, 5600.0, 0.0, 5600.0, 4901.0, 2.0, 0.0, 2.0, 5.0],
+            &[0.0, -2.0, -5.0],
+            &rows
+        ),
+        QpOutcome::Infeasible { proven: true }
+    );
+}
+
+/// The check of the rows refuses a `y` or passes it: it never changes one. The minima are
+/// `(2, -5, -5)` and `(2, -2)`, and the method reaches them only as near as this.
+#[test]
+fn a_solution_is_the_steps_own_to_the_bit() {
+    let d = 1.0 / 1_048_576.0;
+    let rows: [(&[f64], f64); 4] = [
+        (&[-3.0, -4.0, 1.0], 9.0),
+        (&[3.0, -2.0, 5.0], -11.0),
+        (&[-2.0, 2.0, 3.0], -29.0),
+        (&[-2.0, -2.0, 5.0], -22.0),
+    ];
+    let solved = outcome(
+        &[4.0 + d, 6.0, 4.0, 6.0, 9.0 + d, 6.0, 4.0, 6.0, 4.0 + d],
+        &[15.0 - 2.0 * d, 27.0 + 5.0 * d, 51.0 + 5.0 * d],
+        &rows,
+    );
+    assert_eq!(
+        solved,
+        QpOutcome::Solved(vec![
+            1.999_999_996_194_668_8,
+            -4.999_999_997_896_825_5,
+            -5.000_000_003_003_294_5
+        ])
+    );
+
+    let (a, d) = (262_144.0, 1.0 / 1_073_741_824.0);
+    let rows: [(&[f64], f64); 2] = [(&[a, a], 0.0), (&[-a + d, -a], 2.0 * d)];
+    let solved = outcome(&[1.0, 0.0, 0.0, 1.0], &[0.0, 0.0], &rows);
+    assert_eq!(
+        solved,
+        QpOutcome::Solved(vec![2.074_179_891_480_543_6, -2.074_179_891_480_543_6])
+    );
+}
+
+/// The sizes of the terms grow with the unknowns, but the terms cancel without rounding: the row is
+/// met exactly, and no number of unknowns makes that a miss.
+#[test]
+fn many_far_terms_that_cancel_are_not_a_miss() {
+    for n in [40, 300] {
+        let mut gm = vec![0.0; n * n];
+        for i in 0..n {
+            gm[i * n + i] = 1.0;
+        }
+        let row: Vec<f64> = (0..n)
+            .map(|k| if k % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        assert_eq!(
+            outcome(&gm, &vec![-1e6; n], &[(&row, 0.0)]),
+            QpOutcome::Solved(vec![1e6; n]),
+            "{n}"
+        );
+    }
+}
+
+/// A source that counts the rows built outside of its scan; `skips`: its scan names no row.
+struct Counted {
+    rows: SparseRows,
+    skips: bool,
+    built: AtomicUsize,
+}
+
+impl QpRows for Counted {
+    fn slot_count(&self) -> usize {
+        self.rows.slot_count()
+    }
+
+    fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        self.built.fetch_add(1, Ordering::Relaxed);
+        self.rows.row(slot, scratch)
+    }
+
+    fn violated(&self, y: &[f64], tol: f64, taken: &[bool]) -> super::Result<Vec<(f64, usize)>> {
+        if self.skips {
+            return Ok(Vec::new());
+        }
+        self.rows.violated(y, tol, taken)
+    }
+}
+
+/// `y >= b` three times from the minimum `at`, and the rows built outside of the scan.
+fn counted(at: f64, b: f64, skips: bool) -> (QpOutcome, usize) {
+    let rows = Counted {
+        rows: SparseRows {
+            dense: vec![(vec![1.0], b); 3],
+        },
+        skips,
+        built: AtomicUsize::new(0),
+    };
+    let solve = dual_qp(&square(1, &[1.0]), &[-at], &rows, 1e-13).unwrap();
+    (solve.outcome, rows.built.load(Ordering::Relaxed))
+}
+
+/// The last look at the rows costs a build of each, so only a far `y` pays for it.
+#[test]
+fn a_solution_builds_the_rows_again_only_where_it_is_far() {
+    assert_eq!(counted(1e6, -1.0, false), (QpOutcome::Solved(vec![1e6]), 0));
+    // half of the slots have no row
+    assert_eq!(
+        counted(1e12, -1.0, false),
+        (QpOutcome::Solved(vec![1e12]), 6)
+    );
+}
+
+/// At a far `y` the bound by which a source skips a row can be of any size, so the last look does
+/// not take the source's word.
+#[test]
+fn a_row_that_its_source_skips_is_looked_at_where_y_is_far() {
+    assert_eq!(counted(1e12, 1.0, true).0, QpOutcome::Solved(vec![1e12]));
+    assert_eq!(
+        counted(1e12, 1.1e12, true).0,
+        QpOutcome::Infeasible { proven: false }
+    );
+}
+
+/// A row's own miss counts, at the limit of a part 1e-6 of its largest numbers, and not the size of
+/// its terms; a number that is not finite is never met.
+#[test]
+fn a_row_is_kept_by_its_exact_miss() {
+    let far = 1_152_921_504_606_846_976.0; // 2^60
+    assert!(kept(&[1.0, -1.0], 0.0, &[far, far], 0.0));
+    assert!(!kept(&[1.0, -1.0], 0.0, &[far, far + 256.0], 0.0));
+    assert!(kept(&[1.0, -1.0], 0.0, &[far, far + 256.0], 256.0));
+    // the products are not exact: (2^30 + 1)^2 - 2^60 - 2^31 = 1
+    let side = 1_073_741_825.0;
+    let y = [side, far, 2_147_483_648.0];
+    assert!(kept(&[side, -1.0, -1.0], 1.0, &y, 0.0));
+    assert!(!kept(&[-side, 1.0, 1.0], 1e4, &y, 0.0));
+    // the limit: 1e-6 of 1 + 1
+    assert!(kept(&[1.0], 1.0, &[1.0 - 1.99e-6], 0.0));
+    assert!(!kept(&[1.0], 1.0, &[1.0 - 2.01e-6], 0.0));
+
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!kept(&[bad, 1.0], 0.0, &[1.0, 1.0], 1e-13), "{bad}");
+        assert!(!kept(&[1.0, 1.0], bad, &[1.0, 1.0], 1e-13), "{bad}");
+        assert!(!kept(&[1.0, 1.0], 0.0, &[1.0, bad], 1e-13), "{bad}");
+    }
+    assert!(!kept(&[1.0], 0.0, &[1.0], f64::NAN));
+    // terms that overflow
+    assert!(!kept(&[1e300, -1e300], 0.0, &[1e10, 1e10], 1e-13));
+}
+
+/// A `y` whose sizes add up to 1000 or less meets these rows, so they are never `proven`
+/// infeasible, though the large `G` leaves no step to it: `y = at` for one row of a very small
+/// coefficient, and `(t, -t)` for two rows at a very small angle.
+#[test]
+fn rows_that_a_usual_y_meets_are_not_proven_infeasible() {
+    let one = |at: f64| outcome(&[1e6], &[0.0], &[(&[1e-9], 1e-9 * at)]);
+    for at in [2.0, 10.0, 500.0, 999.0, 1000.0] {
+        assert_eq!(one(at), QpOutcome::Infeasible { proven: false }, "{at}");
+    }
+    assert_eq!(one(1100.0), QpOutcome::Infeasible { proven: true });
+
+    let d = 1.0 / 1_073_741_824.0;
+    for t in [16.0, 128.0, 499.0] {
+        let rows: [(&[f64], f64); 2] = [(&[1.0, 1.0], 0.0), (&[-1.0 + d, -1.0], d * t)];
+        assert_eq!(
+            outcome(&[1e6, 0.0, 0.0, 1e6], &[0.0, 0.0], &rows),
+            QpOutcome::Infeasible { proven: false },
+            "{t}"
+        );
+    }
 }

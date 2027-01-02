@@ -3864,3 +3864,47 @@ fn a_folded_corner_past_both_screens_is_not_defined() {
         }
     }
 }
+
+/// The unit normal's enclosure (#1593) holds `m / |m|` for every `m` tried in the box, its ends and
+/// corners too; it is the axis itself where the other two are 0, and the whole range where the box
+/// holds 0.
+#[test]
+fn a_unit_vector_s_enclosure_holds_it_and_is_one_on_an_axis() {
+    let spans = [
+        (-3.0, -1.0),
+        (-1.0, 2.0),
+        (-0.5, 0.0),
+        (0.0, 0.0),
+        (0.0, 1e-9),
+        (0.5, 0.5),
+        (2.0, 7.0),
+    ];
+    let steps = [0.0, 0.3, 0.5, 1.0];
+    for x in spans {
+        for y in spans {
+            for z in spans {
+                let n = unit_over([x, y, z].map(|(a, b)| Ivl::new(a, b)));
+                for (a, b, c) in steps
+                    .iter()
+                    .flat_map(|&a| steps.iter().map(move |&b| (a, b)))
+                    .flat_map(|(a, b)| steps.iter().map(move |&c| (a, b, c)))
+                {
+                    let at = |(lo, hi): (f64, f64), t: f64| lo + t * (hi - lo);
+                    let m = [at(x, a), at(y, b), at(z, c)];
+                    let len = m.iter().map(|c| c * c).sum::<f64>().sqrt();
+                    if len == 0.0 {
+                        continue;
+                    }
+                    for (e, c) in n.iter().zip(m) {
+                        let (c, off) = (c / len, 4.0 * f64::EPSILON);
+                        assert!(e.lo <= c + off && c - off <= e.hi, "{c} in {e:?} of {m:?}");
+                    }
+                }
+            }
+        }
+    }
+    let flat = unit_over([Ivl::from(0.0), Ivl::from(0.0), Ivl::new(1.0, 900.0)]);
+    assert!(1.0 - flat[2].lo <= 1e-15 && flat[2].hi == 1.0, "{flat:?}");
+    let any = unit_over([Ivl::new(-1.0, 1.0); 3]);
+    assert!(any.iter().all(|c| (c.lo, c.hi) == (-1.0, 1.0)), "{any:?}");
+}

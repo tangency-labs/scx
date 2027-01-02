@@ -253,7 +253,6 @@ pub fn lookup(id: &str) -> Option<Lookup> {
     (group == "offset").then(|| offset_lookup(name))
 }
 
-#[allow(clippy::too_many_lines)]
 fn offset_lookup(id: &str) -> Lookup {
     match id {
         "ball-tipped-cone-shrunk-past-its-tip" => extend(ball_tipped_cone(), -1.5),

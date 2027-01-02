@@ -110,7 +110,7 @@ pub(super) fn meet_chain(
 }
 
 /// [`meet_chain`] with the chain on `c`, the single wall `s`.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 fn chain_on(
     work: &mut Work<'_, '_>,
     draft: &Draft,

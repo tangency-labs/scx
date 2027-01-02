@@ -643,6 +643,15 @@ fn an_l_pocket_s_larger_loops_are_refused_by_name() {
         let asks = l_asks(&body, false, 0.0, sizes);
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let got = blended(&body, &asks, proofs);
+            // where the loops use the uprights up exactly, by a radius that builds (row PF14138)
+            if let Err(InsertError::TooLarge { edge, fits, .. }) = got {
+                let mut less = asks.clone();
+                let named = less.iter_mut().find(|a| a.edges.contains(&edge)).unwrap();
+                named.size = Size::Radius(Length::from_mm(fits));
+                let made = blended(&body, &less, proofs);
+                assert!(made.is_ok(), "{sizes:?}, {proofs:?} at {fits}: {made:?}");
+                continue;
+            }
             let named = matches!(
                 got,
                 Err(InsertError::RollRefused { .. } | InsertError::Fill { .. })

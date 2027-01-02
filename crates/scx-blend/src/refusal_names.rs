@@ -58,7 +58,6 @@ impl InsertError {
     ///
     /// Faces, vertices, points and chains are no picks, and are not given. Nor are the edges in the cause of
     /// another crate's operation (a Boolean, a query, a finish): they are of the body that operation read.
-    #[expect(clippy::too_many_lines, reason = "one arm for each kind of refusal")]
     pub(crate) fn names(&mut self, see: &mut dyn FnMut(Name<'_>)) {
         match self {
             Self::NoRoom { edge, .. }

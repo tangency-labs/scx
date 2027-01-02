@@ -274,7 +274,6 @@ fn outline(
 }
 
 /// [`read`] of the floor `f`.
-#[allow(clippy::too_many_lines)]
 fn mouth(
     body: &Brep,
     f: FaceId,
@@ -1164,7 +1163,7 @@ fn joined<E>(
 }
 
 /// The steps of [`blend`]: the body, its changes, the faces made and what stands about the mouth.
-#[allow(clippy::type_complexity, clippy::too_many_lines)]
+#[allow(clippy::type_complexity)]
 fn steps(
     body: &Brep,
     asks: &[BlendAsk],

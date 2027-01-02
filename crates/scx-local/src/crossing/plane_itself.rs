@@ -145,7 +145,6 @@ pub fn resolve_plane_loops_crossing_themselves(
 }
 
 /// Face `f`'s self-crossing loop rebuilt, or `None` for a kind not built (module docs).
-#[allow(clippy::too_many_lines)]
 fn resolve_face(
     body: &Brep,
     f: FaceId,

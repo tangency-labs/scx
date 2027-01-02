@@ -244,7 +244,7 @@ impl Joint<'_> {
     /// # Errors
     ///
     /// Budget and stop; a net that cannot be made.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn arc_net(
         &self,
         legs: [f64; 2],

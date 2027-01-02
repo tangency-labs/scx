@@ -1041,7 +1041,7 @@ fn blend(
     }))
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "the list of what a script can call")]
 fn engine(state: &Rc<Mutex<State>>) -> Engine {
     let mut e = Engine::new_raw();
     for module in [

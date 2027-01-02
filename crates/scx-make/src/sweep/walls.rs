@@ -915,34 +915,21 @@ pub(super) fn mitres_meet_at(
     zone: f64,
     stations: &[Station],
 ) -> Result<Vec<bool>, MakeError> {
-    let joints: Vec<(Piece, f64, Option<Corner>)> =
-        path.joints().map(|(p, f, c)| (*p, f, c.copied())).collect();
+    let joints = path_joints(path);
     let n = joints.len();
-    let station = |k: usize| {
-        stations
-            .get(k)
-            .copied()
-            .ok_or(MakeError::Defect(Defect::Interval))
+    let closed = path.is_closed(profile.resolution());
+    let (t_start, t_end) = (
+        station_at(stations, 0)?.tangent.as_vec(),
+        station_at(stations, n)?.tangent.as_vec(),
+    );
+    let closing = if closed && (t_end - t_start).length() > G1_TANGENTS {
+        Some(bisector(t_end, t_start)?)
+    } else {
+        None
     };
-    let (t_start, t_end) = (station(0)?.tangent.as_vec(), station(n)?.tangent.as_vec());
-    let closing =
-        if path.is_closed(profile.resolution()) && (t_end - t_start).length() > G1_TANGENTS {
-            Some(bisector(t_end, t_start)?)
-        } else {
-            None
-        };
-    let normals = joints
-        .iter()
-        .enumerate()
-        .map(|(i, (_, _, c))| match c {
-            Some(c) => bisector(c.from.as_vec(), c.to.as_vec()).map(Some),
-            None if i == 0 => Ok(closing),
-            None => Ok(None),
-        })
-        .collect::<Result<Vec<_>, MakeError>>()?;
+    let normals = corner_normals(&joints, closing)?;
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
     let outer = profile.outer().segments();
-    let closed = path.is_closed(profile.resolution());
     let line = |k: usize| match joints.get(k) {
         Some((Piece::Line { from, to }, ..)) => Some(from.distance(*to)),
         _ => None,
@@ -975,7 +962,7 @@ pub(super) fn mitres_meet_at(
             length += line(last).unwrap_or(0.0);
             steps += 1;
         }
-        let s = station(i)?;
+        let s = station_at(stations, i)?;
         let into = normals.get(first).copied().flatten();
         let out_of = if last + 1 == n {
             closing
@@ -1002,8 +989,944 @@ fn bisector(a: Vec3, b: Vec3) -> Result<Vec3, MakeError> {
         .ok_or(MakeError::Defect(Defect::PlaneFrame))
 }
 
+type Joint = (Piece, f64, Option<Corner>);
+
+fn path_joints(path: &Path) -> Vec<Joint> {
+    path.joints().map(|(p, f, c)| (*p, f, c.copied())).collect()
+}
+
+fn is_arc_joint(joints: &[Joint], i: usize) -> bool {
+    matches!(joints.get(i), Some((Piece::Arc { .. }, ..)))
+}
+
+fn station_at(stations: &[Station], k: usize) -> Result<Station, MakeError> {
+    stations
+        .get(k)
+        .copied()
+        .ok_or(MakeError::Defect(Defect::Interval))
+}
+
+fn corner_normals(joints: &[Joint], closing: Option<Vec3>) -> Result<Vec<Option<Vec3>>, MakeError> {
+    joints
+        .iter()
+        .enumerate()
+        .map(|(i, (_, _, c))| match c {
+            Some(c) => bisector(c.from.as_vec(), c.to.as_vec()).map(Some),
+            None if i == 0 => Ok(closing),
+            None => Ok(None),
+        })
+        .collect()
+}
+
+/// The two piece indices meeting at section `k` (wrapped across a closed path's seam).
+fn section_pieces(k: usize, n: usize, count: usize) -> [usize; 2] {
+    let k = k % count;
+    let before = if k == 0 { n - 1 } else { k - 1 };
+    [k, before]
+}
+
+fn capped_at(capped: &[Cap], i: usize) -> Cap {
+    capped.get(i).copied().unwrap_or(Cap::None)
+}
+
+fn is_past(past: &[Option<f64>], i: usize) -> bool {
+    past.get(i).copied().flatten().is_some()
+}
+
+#[derive(Clone, Copy)]
+struct PlanContext {
+    axes: [Vec3; 2],
+    zone: f64,
+    oblique: bool,
+    closed: bool,
+    open: bool,
+}
+
+struct PathStations {
+    joints: Vec<Joint>,
+    stations: Vec<Station>,
+    corners: usize,
+}
+
+struct MitredAndAxes {
+    past: Vec<Option<f64>>,
+    axes: Vec<AxisReach>,
+}
+
+struct PieceRuns {
+    rigid: Vec<(Place, Vec3)>,
+    runs: Vec<Run>,
+    on_axis: Vec<Vec<bool>>,
+    bents: Vec<Option<past_axis::Bent>>,
+}
+
+struct ArcRunInputs<'a> {
+    joints: &'a [Joint],
+    loops: &'a [Lp],
+    capped: &'a [Cap],
+    past: &'a [Option<f64>],
+    ctx: PlanContext,
+}
+
+struct WallSurfaces {
+    surfaces: Vec<Vec<Vec<Option<Surface>>>>,
+    removed: BTreeMap<(usize, usize, usize), Removed>,
+    rim_gaps: BTreeMap<(usize, usize, usize), (f64, Surface)>,
+}
+
+struct WallPlanInputs<'a> {
+    joints: &'a [Joint],
+    loops: &'a [Lp],
+    runs: &'a [Run],
+    rigid: &'a [(Place, Vec3)],
+    sections: &'a [Place],
+    on_axis: &'a [Vec<bool>],
+    snaps: &'a Snaps,
+    mitres: &'a [Option<past_axis::Mitre>],
+    lone: Option<(Point3, Vec3)>,
+    region: bool,
+    ctx: PlanContext,
+}
+
+fn plan_loops(profile: Profile<'_>) -> Result<Vec<Lp>, MakeError> {
+    let loops: Vec<Lp> = profile
+        .loops()
+        .into_iter()
+        .map(|(segments, turned, id)| Lp {
+            segments: segments.to_vec(),
+            turned,
+            id,
+            given: segments.len(),
+            parts: (0..segments.len()).map(|i| (i, Part::Whole)).collect(),
+            curves: vec![None; segments.len()],
+            ends: segments.iter().map(Segment::end).collect(),
+            members: (0..segments.len()).map(|i| vec![i]).collect(),
+            joined: vec![false; segments.len()],
+            circles: Vec::new(),
+        })
+        .collect();
+    for lp in &loops {
+        for (i, s) in lp.segments.iter().enumerate() {
+            if !(s.is_general()
+                || matches!(
+                    s,
+                    Segment::Line { .. } | Segment::Arc { .. } | Segment::Circle { .. }
+                ))
+            {
+                return Err(MakeError::Unsupported(Unsupported::Segment(lp.at(i))));
+            }
+        }
+    }
+    Ok(loops)
+}
+
+fn path_stations(path: &Path) -> Result<PathStations, MakeError> {
+    let joints = path_joints(path);
+    for (i, (p, ..)) in joints.iter().enumerate() {
+        if matches!(p, Piece::Helix { .. }) {
+            return Err(MakeError::Unsupported(Unsupported::HelixPiece { piece: i }));
+        }
+    }
+    let mut corners = 0;
+    for (i, (_, _, c)) in joints.iter().enumerate() {
+        if c.is_some() {
+            if is_arc_joint(&joints, i - 1) || is_arc_joint(&joints, i) {
+                return Err(MakeError::Unsupported(Unsupported::CornerOnArc {
+                    corner: corners,
+                }));
+            }
+            corners += 1;
+        }
+    }
+
+    // The stations: each piece's start, the end, then each corner's mitre.
+    let mut stops: Vec<Stop> = joints.iter().map(|j| Stop::At(j.1)).collect();
+    stops.push(Stop::At(1.0));
+    stops.extend((0..corners).map(Stop::Corner));
+    let stations =
+        crate::frames::frames(path, &stops).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
+    Ok(PathStations {
+        joints,
+        stations,
+        corners,
+    })
+}
+
+/// An oblique section's walls fold unless every piece carries every point of it across
+/// its carried plane one way, the start's (which also keeps it off every arc's axis), or
+/// an arc piece carrying it both ways revolves it embedded all the same (`unfolded`):
+/// decided first, so a plane holding a line piece's direction refuses at once.
+fn oblique_crossing(
+    joints: &[Joint],
+    stations: &[Station],
+    loops: &[Lp],
+    resolution: Resolution,
+    ctx: PlanContext,
+) -> Result<f64, MakeError> {
+    let [x, y] = ctx.axes;
+    let mut sign = 0.0;
+    for (i, (piece, f, _)) in joints.iter().enumerate() {
+        let place = Place::station(&station_at(stations, i)?, x, y);
+        let normal = place.ex.cross(place.ey);
+        // a line's rate needs no points (`one_way`)
+        if let Piece::Line { from, to } = *piece {
+            // a segment the line moves along itself sweeps a wall within the zone of
+            // an edge (PF3158): refused as the plane holding the line exactly is
+            let t = (to - from).normalized().map(UnitVec3::as_vec);
+            let segments = loops.iter().flat_map(|l| &l.segments);
+            if t.is_some_and(|t| {
+                super::placed::collapsed_wall(segments, (place.ex, place.ey), t, ctx.zone)
+            }) {
+                return Err(MakeError::Refused(Refusal::Law(
+                    super::LawFault::Crossing { stop: Stop::At(*f) },
+                )));
+            }
+            sign = super::along::one_way(piece, normal, (&[], &[]), sign, *f)?;
+            continue;
+        }
+        let mut hull = placed_hull(loops, &place)?;
+        // an open chain's ends may move along the plane (`one_way`, kc-make8)
+        let chain = loops.first().map_or(&[][..], |l| &l.segments[..]);
+        let tips: Vec<Point3> = match (ctx.open, chain.first(), chain.last()) {
+            (true, Some(a), Some(b)) => vec![place.point(a.start()), place.point(b.end())],
+            _ => Vec::new(),
+        };
+        super::along::without_tips(&mut hull, &tips);
+        // the cheap rule first; a piece carrying the chain both ways may still revolve
+        // it unfolded, decided exactly (`unfolded`, kc-make9), the carried sign kept
+        sign = match super::along::one_way(piece, normal, (&hull, &tips), sign, *f) {
+            Ok(s) => s,
+            Err(e) => match *piece {
+                Piece::Arc { centre, axis, .. }
+                    if unfolded(
+                        chain,
+                        (place.at, place.ex, place.ey),
+                        centre,
+                        axis.as_vec(),
+                        resolution,
+                        ctx.zone,
+                    ) =>
+                {
+                    sign
+                }
+                _ => return Err(e),
+            },
+        };
+    }
+    Ok(sign)
+}
+
+fn collect_mitred_and_axes(
+    profile: Profile<'_>,
+    path: &Path,
+    joints: &[Joint],
+    stations: &[Station],
+    capped: &[Cap],
+    ctx: PlanContext,
+) -> Result<MitredAndAxes, MakeError> {
+    let [x, y] = ctx.axes;
+    let n = joints.len();
+    // the bends whose legs are mitred past their axes, from the profile as given
+    let past = match profile {
+        Profile::Region(region) if !ctx.oblique => {
+            let mut seen = Vec::with_capacity(n);
+            for (i, (piece, ..)) in joints.iter().enumerate() {
+                let place = Place::station(&station_at(stations, i)?, x, y);
+                let outer = region.outer().segments();
+                seen.push(super::mitred::Seen::of(
+                    piece,
+                    (place.ex, place.ey),
+                    outer,
+                    ctx.zone,
+                ));
+            }
+            super::mitred::mitres(region, path, &seen, ctx.closed, ctx.zone)
+        }
+        _ => vec![None; n],
+    };
+    let mut axes = Vec::new();
+    for (i, (piece, ..)) in joints.iter().enumerate() {
+        if is_past(&past, i) {
+            continue;
+        }
+        if let Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } = *piece
+        {
+            let place = Place::station(&station_at(stations, i)?, x, y);
+            axes.push(AxisReach::of(
+                (centre, axis, start, angle),
+                &place,
+                ctx.zone,
+                capped_at(capped, i),
+            )?);
+        }
+    }
+    Ok(MitredAndAxes { past, axes })
+}
+
+/// A closed path closes smoothly or at a corner between two lines, and must bring
+/// the profile back to itself.
+fn closing_corner(
+    joints: &[Joint],
+    corners: usize,
+    ends: [&Station; 2],
+    farthest: f64,
+    ctx: PlanContext,
+) -> Result<Option<(UnitVec3, f64)>, MakeError> {
+    let [first, last] = ends;
+    let [x, y] = ctx.axes;
+    let n = joints.len();
+    let (t_start, t_end) = (first.tangent.as_vec(), last.tangent.as_vec());
+    if (t_end - t_start).length() > G1_TANGENTS
+        && (is_arc_joint(joints, 0) || is_arc_joint(joints, n - 1))
+    {
+        return Err(MakeError::Unsupported(Unsupported::CornerOnArc {
+            corner: corners,
+        }));
+    }
+    let (back, closing) = closing_turn(first, last)?;
+    let off = closing_off(&back, farthest, (x, y));
+    if off.is_nan() || off > ctx.zone {
+        return Err(MakeError::Refused(Refusal::ClosedTurned { off }));
+    }
+    Ok(closing)
+}
+
+fn plan_arc_run(
+    i: usize,
+    s: &Station,
+    place: Place,
+    inputs: &ArcRunInputs<'_>,
+    out: &mut PieceRuns,
+) -> Result<Run, MakeError> {
+    let ctx = inputs.ctx;
+    let [x, y] = ctx.axes;
+    let Some((piece, ..)) = inputs.joints.get(i) else {
+        return Err(MakeError::Defect(Defect::Interval));
+    };
+    let Piece::Arc {
+        centre,
+        axis,
+        start,
+        angle,
+    } = *piece
+    else {
+        return Err(MakeError::Defect(Defect::Interval));
+    };
+    let outer: &[Segment] = inputs.loops.first().map_or(&[], |l| &l.segments);
+    let cap = capped_at(inputs.capped, i);
+    let a = axis.as_vec();
+    let AxisReach {
+        radius,
+        u,
+        toward,
+        near,
+    } = AxisReach::of((centre, axis, start, angle), &place, ctx.zone, cap)?;
+    let radial = u * radius;
+    let inward = reach(outer, toward, ctx.zone);
+    let tight = || {
+        MakeError::Refused(Refusal::TightArc {
+            piece: i,
+            radius,
+            reach: inward,
+        })
+    };
+    // an oblique section is kept off the axis by crossing it one way (above)
+    let gap = radius - inward;
+    let mitred = is_past(inputs.past, i);
+    if mitred {
+        let bent = past_axis::Bent {
+            piece: i,
+            run: Run::Arc {
+                foot: start - radial,
+                axis: a,
+                u,
+                angle,
+            },
+            drawn: level(inputs.joints.iter().take(i).map(|(q, ..)| q), a).then_some([x, y]),
+            start: place,
+            tangent: s.tangent.as_vec(),
+            toward,
+            radius,
+            pad: super::mitred::Seen::of(piece, (place.ex, place.ey), outer, ctx.zone)
+                .map_or(0.0, |s| s.pad()),
+            zone: ctx.zone,
+        };
+        out.on_axis.resize_with(i, Vec::new);
+        out.on_axis
+            .push(outer.iter().map(|seg| bent.meets(seg.start())).collect());
+        if let Some(b) = out.bents.get_mut(i) {
+            *b = Some(bent);
+        }
+    }
+    if !mitred && !ctx.oblique && (gap.is_nan() || past_band(gap, near.past, cap.any())) {
+        return Err(tight());
+    }
+    // a lone bend's profile reaching short of its axis only by vertices
+    // between lines whose inner edges are under the zone across (PF3464)
+    let near = if let Cap::Lone { turn } = cap
+        && !ctx.oblique
+        && gap >= near.short
+    {
+        lone_short(
+            outer,
+            inputs.loops.get(1..).unwrap_or_default(),
+            toward,
+            radius,
+            turn,
+            ctx.zone,
+        )
+        .map_or(near, |short| Band { short, ..near })
+    } else {
+        near
+    };
+    let in_band = !mitred
+        && if cap.any() {
+            gap < near.short
+        } else {
+            gap <= near.short
+        };
+    if !ctx.oblique && in_band && ctx.open {
+        return Err(tight());
+    }
+    if !ctx.oblique && in_band {
+        let holes = inputs.loops.get(1..).unwrap_or_default();
+        out.on_axis.resize_with(i, Vec::new);
+        out.on_axis
+            .push(touch(outer, holes, toward, radius, near, ctx.zone).ok_or_else(tight)?);
+    }
+    // a tilted section's farthest point from the axis: at a hull point, the
+    // distance being convex
+    let widest = if ctx.oblique {
+        placed_hull(inputs.loops, &place)?
+            .iter()
+            .map(|&q| {
+                let r = q - centre;
+                (r - a * r.dot(a)).length()
+            })
+            .fold(0.0, f64::max)
+    } else {
+        radius + reach(outer, place.coords(u), ctx.zone)
+    };
+    let whole = ctx.closed && inputs.joints.len() == 1;
+    let fits = if whole {
+        (angle - TAU).abs() * widest <= ctx.zone
+    } else {
+        angle < TAU && (TAU - angle) * widest > ctx.zone
+    };
+    if !fits {
+        return Err(MakeError::Refused(Refusal::ArcTurn { piece: i, angle }));
+    }
+    Ok(Run::Arc {
+        foot: start - radial,
+        axis: a,
+        u,
+        angle: if whole { TAU } else { angle },
+    })
+}
+
+/// Each piece's own rigid placement at its start, its run and its tangent.
+fn plan_piece_runs(
+    stations: &[Station],
+    inputs: &ArcRunInputs<'_>,
+) -> Result<PieceRuns, MakeError> {
+    let [x, y] = inputs.ctx.axes;
+    let n = inputs.joints.len();
+    let mut out = PieceRuns {
+        rigid: Vec::with_capacity(n),
+        runs: Vec::with_capacity(n),
+        on_axis: Vec::new(),
+        bents: vec![None; n],
+    };
+    for (i, (piece, ..)) in inputs.joints.iter().enumerate() {
+        let s = station_at(stations, i)?;
+        let place = Place::station(&s, x, y);
+        let run = match *piece {
+            Piece::Line { .. } => Run::Line,
+            Piece::Arc { .. } => plan_arc_run(i, &s, place, inputs, &mut out)?,
+            Piece::Helix { .. } => {
+                return Err(MakeError::Unsupported(Unsupported::HelixPiece { piece: i }));
+            }
+        };
+        out.rigid.push((place, s.tangent.as_vec()));
+        out.runs.push(run);
+    }
+    Ok(out)
+}
+
+/// The mitre planes' normals either side of each line piece, and its room for them.
+fn check_mitre_rooms(
+    joints: &[Joint],
+    rigid: &[(Place, Vec3)],
+    outer: &[Segment],
+    closing: Option<(UnitVec3, f64)>,
+    tangents: [Vec3; 2],
+    ctx: PlanContext,
+) -> Result<(), MakeError> {
+    let n = joints.len();
+    let [t_start, t_end] = tangents;
+    let closing_normal = match closing {
+        Some(_) => Some(bisector(t_end, t_start)?),
+        None => None,
+    };
+    let normals = corner_normals(joints, closing_normal)?;
+    for (i, (piece, ..)) in joints.iter().enumerate() {
+        let Piece::Line { from, to } = *piece else {
+            continue;
+        };
+        let (place, t) = rigid
+            .get(i)
+            .copied()
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let n_out = if i + 1 == n {
+            closing_normal
+        } else {
+            normals.get(i + 1).copied().flatten()
+        };
+        let room = line_room(
+            from.distance(to),
+            (&place, ctx.oblique),
+            t,
+            [normals.get(i).copied().flatten(), n_out],
+            outer,
+            ctx.zone,
+        );
+        if room.is_nan() || room <= ctx.zone {
+            return Err(MakeError::Refused(Refusal::MitresMeet { piece: i }));
+        }
+    }
+    Ok(())
+}
+
+/// The sections: a mitre after each corner (and at a closed path's closing corner),
+/// otherwise the station's placement.
+fn build_sections(
+    joints: &[Joint],
+    stations: &[Station],
+    rigid: &[(Place, Vec3)],
+    ends: [&Station; 2],
+    closing: Option<(UnitVec3, f64)>,
+    ctx: PlanContext,
+) -> Result<Vec<Place>, MakeError> {
+    let [first, last] = ends;
+    let [x, y] = ctx.axes;
+    let (t_start, t_end) = (first.tangent.as_vec(), last.tangent.as_vec());
+    let n = joints.len();
+    let count = if ctx.closed { n } else { n + 1 };
+    let mut sections = Vec::with_capacity(count);
+    let mut corner = 0;
+    for k in 0..count {
+        let place = if k == n {
+            Place::station(last, x, y)
+        } else if let Some((_, _, Some(c))) = joints.get(k) {
+            let s = station_at(stations, n + 1 + corner)?;
+            corner += 1;
+            if ctx.oblique {
+                // the arriving line's section moved along it onto the mitre plane
+                let (from, t) = rigid
+                    .get(k - 1)
+                    .copied()
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                Place::onto(&from, t, s.at, bisector(c.from.as_vec(), c.to.as_vec())?)
+            } else {
+                let d = (c.to.as_vec() - c.from.as_vec())
+                    .normalized()
+                    .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+                Place::mitre(s.at, &s.turn, d.as_vec(), c.stretch, x, y)
+            }
+        } else if let (0, Some(_), true) = (k, closing, ctx.oblique) {
+            // the last line's section moved along it onto the closing mitre plane
+            let (from, t) = rigid
+                .last()
+                .copied()
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            Place::onto(&from, t, first.at, bisector(t_end, t_start)?)
+        } else if let (0, Some((axis, angle))) = (k, closing) {
+            let d = (t_start - t_end)
+                .normalized()
+                .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+            let half = Rotation::about(axis, -0.5 * angle);
+            let stretch = 1.0 / fmath::cos(0.5 * angle);
+            Place::mitre(first.at, &half, d.as_vec(), stretch, x, y)
+        } else {
+            rigid.get(k).ok_or(MakeError::Defect(Defect::Interval))?.0
+        };
+        sections.push(place);
+    }
+    Ok(sections)
+}
+
+/// The point of a leaning section's segment `s`, placed by `place`, that is nearest the axis of
+/// the arc piece `run` inside the segment: the widest gap left there is swept round it. Seen along
+/// the axis a line is a line and an arc is an ellipse's, whose nearest point is a closed form's.
+/// `None` for a line piece, for a nearest point at an end, which is a vertex and is asked as one,
+/// and for a segment of another kind.
+fn nearest_inside(run: Run, place: &Place, s: &Segment) -> Option<Point3> {
+    let Run::Arc { foot, axis, .. } = run else {
+        return None;
+    };
+    let flat = |v: Vec3| v - axis * v.dot(axis);
+    if let Segment::Line { start, end } = *s {
+        let (a, b) = (place.point(start), place.point(end));
+        let from = foot + flat(a - foot);
+        let (_, t) = scx_num::line::nearest_on_run(foot, from, flat(b - a));
+        return (t > 0.0 && t < 1.0).then(|| a + (b - a) * t);
+    }
+    let g = arc2(s)?;
+    let n = place.ex.cross(place.ey);
+    // across the axis in the section's plane, and square to that in it
+    let l = n.cross(axis).normalized()?.as_vec();
+    let m = n.cross(l);
+    let centre = place.point(g.centre);
+    let seen = foot + flat(centre - foot);
+    let phase = fmath::atan2(l.dot(place.ey), l.dot(place.ex));
+    let round = flat(m)
+        .normalized()
+        .and_then(|y| {
+            let frame = Frame::new(seen, l.cross(y.as_vec()), l)?;
+            let semi_y = Length::from_mm(g.radius * flat(m).length());
+            Ellipse::new(frame, Length::from_mm(g.radius), semi_y, Sense::Forward).ok()
+        })
+        .map(Curve::Ellipse);
+    // from `l`, the way from the piece's own start
+    let begin = (g.a0 - phase).rem_euclid(TAU);
+    let at = match round {
+        Some(ellipse) => {
+            let over = Extent1d::new(begin, begin + g.sweep)?;
+            let inversion = ellipse.invert(foot, Some(&over)).ok()?;
+            ellipse.foot_within(&over, foot, inversion).at
+        }
+        // a plane along the axis sees the arc as a line
+        None if (seen - foot).dot(l) > 0.0 => PI,
+        None => 0.0,
+    };
+    let along = (at - begin).rem_euclid(TAU);
+    (along > 0.0 && along < g.sweep)
+        .then(|| centre + (l * fmath::cos(at) + m * fmath::sin(at)) * g.radius)
+}
+
+/// Every edge along a piece is provably longer than its accuracy (SW1), and so is the way round an
+/// arc piece of a leaning section's point nearest its axis, which need not be a vertex
+/// ([`nearest_inside`]). What counts is the rail's length and its width there, `2 d sin(min(|angle|,
+/// pi) / 2)` at `d` from the axis, not `d` alone: a point `1e-5` off builds a whole ring and is
+/// refused on a bend of 0.8 rad, where its rail is `8e-6` long.
+fn check_rail_lengths(
+    runs: &[Run],
+    sections: &[Place],
+    loops: &[Lp],
+    on_axis: &[Vec<bool>],
+    bents: &[Option<past_axis::Bent>],
+    ctx: PlanContext,
+) -> Result<(), MakeError> {
+    let n = runs.len();
+    let count = sections.len();
+    // A vertex past a mitred bend's axis, or on it, by section: its one place there.
+    let met = |k: usize, l: usize, j: usize, q: Point2| -> Option<Point3> {
+        let p = section_pieces(k, n, count)
+            .into_iter()
+            .find(|&p| bents.get(p).is_some_and(Option::is_some))?;
+        let on = l == 0 && on_axis.get(p).and_then(|f| f.get(j)) == Some(&true);
+        on.then(|| bents.get(p).copied().flatten().map(|b| b.mitre().point(q)))
+            .flatten()
+    };
+
+    for (p, &run) in runs.iter().enumerate() {
+        let from = sections.get(p).ok_or(MakeError::Defect(Defect::Interval))?;
+        let to = sections
+            .get((p + 1) % count)
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
+        if ctx.oblique {
+            let segments = loops.iter().flat_map(|lp| &lp.segments);
+            for a in segments.filter_map(|s| nearest_inside(run, from, s)) {
+                let short = [Some(rail_length(run, a, a)), rail_width(run, a)];
+                let short = short.into_iter().flatten();
+                if let Some(short) = short
+                    .into_iter()
+                    .find(|x| x.above(ctx.zone) != Verdict::Yes)
+                {
+                    return Err(MakeError::Refused(Refusal::ShortPiece {
+                        piece: p,
+                        length: short.value,
+                    }));
+                }
+            }
+        }
+        for (l, lp) in loops.iter().enumerate() {
+            // an open chain's last vertex is its last segment's end
+            let last = lp.segments.last().filter(|_| ctx.open).map(Segment::end);
+            let starts = lp.segments.iter().map(Segment::start);
+            for (j, q) in starts.chain(last).enumerate() {
+                if l == 0 && axis.get(j) == Some(&true) {
+                    // it stays on the axis: no edge
+                    continue;
+                }
+                if lp.joined.get(j) == Some(&true) {
+                    // inside a joined run: no edge (PF2611)
+                    continue;
+                }
+                let [a, b] = [(p, from), (p + 1, to)]
+                    .map(|(k, place)| met(k, l, j, q).unwrap_or_else(|| place.point(q)));
+                let length = rail_length(run, a, b);
+                if length.above(ctx.zone) != Verdict::Yes {
+                    return Err(MakeError::Refused(Refusal::ShortPiece {
+                        piece: p,
+                        length: length.value,
+                    }));
+                }
+                // an arc's edge as wide as the check reads it (bend-review-3 F1)
+                if let Some(width) = rail_width(run, a)
+                    && width.above(ctx.zone) != Verdict::Yes
+                {
+                    return Err(MakeError::Refused(Refusal::ShortPiece {
+                        piece: p,
+                        length: width.value,
+                    }));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An arc that runs past an arc piece's axis to an end turning in place there stops at
+/// the axis (PF6370). Its circle is chosen before that and kept: read again from the
+/// shorter arc, whose ends' distances from the centre have another mean, it would pass
+/// the axis elsewhere.
+fn stop_arcs_at_axis(
+    loops: &mut [Lp],
+    runs: &[Run],
+    rigid: &[(Place, Vec3)],
+    on_axis: &[Vec<bool>],
+    snaps: &Snaps,
+    past: &[Option<f64>],
+    ctx: PlanContext,
+) -> Result<Vec<Segment>, MakeError> {
+    for lp in loops.iter_mut() {
+        lp.circles = lp.segments.iter().map(arc2).collect();
+    }
+    let given = loops
+        .first()
+        .map_or_else(Vec::new, |lp| lp.segments.clone());
+    let m = given.len().max(1);
+    for (p, (&run, &(place, _))) in runs.iter().zip(rigid).enumerate() {
+        let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
+        let Some(lp) = loops
+            .first_mut()
+            .filter(|_| !ctx.oblique && !is_past(past, p))
+        else {
+            continue;
+        };
+        let items = lp.segments.iter_mut().zip(&mut lp.circles).zip(&given);
+        for (i, ((s, circle), given)) in items.enumerate() {
+            let Some(circle) = circle else { continue };
+            let ends = [i, i + 1].map(|j| axis.get(j % m) == Some(&true));
+            if [i, i + 1].iter().any(|&j| snaps.contains(&(p, j % m))) {
+                continue;
+            }
+            stopped_at_axis((p, run), &place, (s, circle), given, ends, ctx.zone)?;
+        }
+    }
+    Ok(given)
+}
+
+fn cut_mitred_bends(
+    loops: &[Lp],
+    given: &[Segment],
+    sections: &[Place],
+    on_axis: &[Vec<bool>],
+    bents: &[Option<past_axis::Bent>],
+    turns: &mut Turns,
+) -> Result<Vec<Option<past_axis::Mitre>>, MakeError> {
+    let n = bents.len();
+    let count = sections.len();
+    let mut mitres: Vec<Option<past_axis::Mitre>> = vec![None; n];
+    let holes: Vec<Vec<Option<Segment>>> = loops
+        .iter()
+        .skip(1)
+        .map(|lp| {
+            let lines = lp.segments.iter().enumerate();
+            lines
+                .map(|(i, s)| lp.form(i).is_none().then_some(*s))
+                .collect()
+        })
+        .collect();
+    for (p, bent) in bents.iter().enumerate() {
+        let (Some(bent), Some(lp)) = (bent, loops.first()) else {
+            continue;
+        };
+        let items: Vec<(Segment, Option<Arc2>, bool)> = given
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (*s, arc2(s), lp.form(i).is_some()))
+            .collect();
+        let ends = [p, (p + 1) % count].map(|k| sections.get(k).copied());
+        let [Some(before), Some(after)] = ends else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        let mitre = bent.cut(
+            &items,
+            (&holes, [before, after]),
+            on_axis.get(p).map_or(&[], Vec::as_slice),
+            |i| lp.at(i),
+        )?;
+        // a vertex another point was made one with stands that far off it
+        for (j, off) in mitre.stand_off() {
+            if let Some(t) = turns.get_mut(&(p, j)) {
+                t.1 = Some(off);
+            }
+        }
+        if let Some(slot) = mitres.get_mut(p) {
+            *slot = Some(mitre);
+        }
+    }
+    Ok(mitres)
+}
+
+fn plan_wall_surface(
+    inputs: &WallPlanInputs<'_>,
+    piece: (usize, Run, Place, Vec3),
+    ends: [&Place; 2],
+    seg: (usize, &Lp, usize, &Segment),
+    out: &mut WallSurfaces,
+) -> Result<Option<Surface>, MakeError> {
+    let (p, run, place, t) = piece;
+    let (l, lp, i, s) = seg;
+    let ctx = inputs.ctx;
+    let [x, y] = ctx.axes;
+    let n = inputs.joints.len();
+    let count = inputs.sections.len();
+    let axis = inputs.on_axis.get(p).map_or(&[][..], Vec::as_slice);
+    let m = lp.segments.len().max(1);
+    let on = |j: usize| l == 0 && axis.get(j % m) == Some(&true);
+    // a line between two vertices on the axis lies on it; an arc between
+    // two (a half circle turned about its diameter, PF1530) sweeps its wall
+    let line = matches!(s, Segment::Line { .. });
+    // an end whose wall snaps to the horn torus there (`Snaps`)
+    let snap = |j: usize| on(j) && inputs.snaps.contains(&(p, j % m));
+    // past a mitred bend's axis nothing turns; what crosses it has its own walls
+    let past = l == 0
+        && inputs
+            .mitres
+            .get(p)
+            .and_then(Option::as_ref)
+            .is_some_and(|m| m.shapes(i));
+    if past || (line && on(i) && on(i + 1)) {
+        return Ok(None);
+    }
+    // on a leg, from and to the plane that halves the turn
+    let ends = [(p, ends[0]), (p + 1, ends[1])].map(|(k, at)| {
+        section_pieces(k, n, count)
+            .into_iter()
+            .filter(|_| l == 0)
+            .find_map(|p| inputs.mitres.get(p)?.as_ref())
+            .filter(|m| m.far.get(i) == Some(&true))
+            .map_or(at, |m| &m.place)
+    });
+    let turning = if snap(i) || snap(i + 1) {
+        // the horn torus's wall (`wall` takes it for a circle within the
+        // zone of the axis that is not kept exact)
+        Turning::Snapped
+    } else if on(i) || on(i + 1) {
+        // the piece, where an end turns in place about its axis (`touch`);
+        // on a lone bend such an end is its places' foot on the axis
+        // (`turns`), the wall's own point there (PF3464, PF4130)
+        let foot = |j: usize| {
+            inputs.lone.is_some()
+                && on(j)
+                && inputs.on_axis.iter().all(|f| f.get(j % m) == Some(&true))
+        };
+        Turning::InPlace {
+            piece: p,
+            foot: [foot(i), foot(i + 1)],
+            ends: [on(i), on(i + 1)],
+        }
+    } else {
+        Turning::No
+    };
+    let circle = lp.circle(i);
+    let form = (s, circle, lp.form(i), turning);
+    let how = (&place, ctx.oblique, inputs.region);
+    let surface = wall(run, how, ends, t, form, lp.at(i), ctx.zone)?;
+    // a horn torus standing in for a circle off the axis by less than the
+    // zone, on either side of it (snapped short of it, PF3346 / PF3526, or
+    // crossing it, PF3569): the sliver recorded
+    if let Some((r, gap)) = horn_sliver(run, &place, circle, &surface) {
+        out.removed.insert((p, l, i), r);
+        // the wall's rims in its two sections stand off it by `gap`
+        for k in [p, (p + 1) % count] {
+            let at = out
+                .rim_gaps
+                .entry((k, l, i))
+                .or_insert_with(|| (0.0_f64, surface.clone()));
+            at.0 = at.0.max(gap);
+        }
+    }
+    // a side laid on the plane at its middle height (PF7446): what lies
+    // between that and its own wall recorded
+    if let (
+        Run::Arc {
+            foot, axis, angle, ..
+        },
+        Segment::Line { start, end },
+        Surface::Plane(_),
+    ) = (run, s, &surface)
+        && !(square_to([*start, *end], [x, y], axis)
+            && level(inputs.joints.iter().take(p).map(|(q, ..)| q), axis))
+    {
+        let [a, b] = [*start, *end].map(|q| place.point(q));
+        // each piece before turned the section, and rounded it
+        let size = sizes(&[foot, place.at, a, b]) * (p + 1) as f64;
+        out.removed
+            .insert((p, l, i), flattened([a, b], (foot, axis), angle, size));
+    }
+    Ok(Some(surface))
+}
+
+/// Every wall's surface.
+fn build_wall_surfaces(inputs: &WallPlanInputs<'_>) -> Result<WallSurfaces, MakeError> {
+    let n = inputs.joints.len();
+    let count = inputs.sections.len();
+    let mut out = WallSurfaces {
+        surfaces: Vec::with_capacity(n),
+        removed: BTreeMap::new(),
+        rim_gaps: BTreeMap::new(),
+    };
+    for (p, (&run, &(place, t))) in inputs.runs.iter().zip(inputs.rigid).enumerate() {
+        let ends = [
+            inputs
+                .sections
+                .get(p)
+                .ok_or(MakeError::Defect(Defect::Interval))?,
+            inputs
+                .sections
+                .get((p + 1) % count)
+                .ok_or(MakeError::Defect(Defect::Interval))?,
+        ];
+        let mut per_loop = Vec::with_capacity(inputs.loops.len());
+        for (l, lp) in inputs.loops.iter().enumerate() {
+            let mut walls = Vec::with_capacity(lp.segments.len());
+            for (i, s) in lp.segments.iter().enumerate() {
+                walls.push(plan_wall_surface(
+                    inputs,
+                    (p, run, place, t),
+                    ends,
+                    (l, lp, i, s),
+                    &mut out,
+                )?);
+            }
+            per_loop.push(walls);
+        }
+        out.surfaces.push(per_loop);
+    }
+    Ok(out)
+}
+
 impl Plan {
-    #[allow(clippy::too_many_lines)]
     fn new(
         profile: Profile<'_>,
         joins: &[Vec<bool>],
@@ -1019,70 +1942,15 @@ impl Plan {
             }));
         }
         let zone = doc.resolution().zone().mm();
-        let lp = |segments: &[Segment], turned, id| Lp {
-            segments: segments.to_vec(),
-            turned,
-            id,
-            given: segments.len(),
-            parts: (0..segments.len()).map(|i| (i, Part::Whole)).collect(),
-            curves: vec![None; segments.len()],
-            ends: segments.iter().map(Segment::end).collect(),
-            members: (0..segments.len()).map(|i| vec![i]).collect(),
-            joined: vec![false; segments.len()],
-            circles: Vec::new(),
-        };
-        let mut loops: Vec<Lp> = profile
-            .loops()
-            .into_iter()
-            .map(|(segments, turned, id)| lp(segments, turned, id))
-            .collect();
+        let mut loops = plan_loops(profile)?;
         let open = profile.open();
-        for lp in &loops {
-            for (i, s) in lp.segments.iter().enumerate() {
-                if !(s.is_general()
-                    || matches!(
-                        s,
-                        Segment::Line { .. } | Segment::Arc { .. } | Segment::Circle { .. }
-                    ))
-                {
-                    return Err(MakeError::Unsupported(Unsupported::Segment(lp.at(i))));
-                }
-            }
-        }
-        let joints: Vec<(Piece, f64, Option<Corner>)> =
-            path.joints().map(|(p, f, c)| (*p, f, c.copied())).collect();
+        let PathStations {
+            joints,
+            stations,
+            corners,
+        } = path_stations(path)?;
         let n = joints.len();
-        let is_arc = |i: usize| matches!(joints.get(i), Some((Piece::Arc { .. }, ..)));
-        for (i, (p, ..)) in joints.iter().enumerate() {
-            if matches!(p, Piece::Helix { .. }) {
-                return Err(MakeError::Unsupported(Unsupported::HelixPiece { piece: i }));
-            }
-        }
-        let mut corners = 0;
-        for (i, (_, _, c)) in joints.iter().enumerate() {
-            if c.is_some() {
-                if is_arc(i - 1) || is_arc(i) {
-                    return Err(MakeError::Unsupported(Unsupported::CornerOnArc {
-                        corner: corners,
-                    }));
-                }
-                corners += 1;
-            }
-        }
-
-        // The stations: each piece's start, the end, then each corner's mitre.
-        let mut stops: Vec<Stop> = joints.iter().map(|j| Stop::At(j.1)).collect();
-        stops.push(Stop::At(1.0));
-        stops.extend((0..corners).map(Stop::Corner));
-        let stations = crate::frames::frames(path, &stops)
-            .map_err(|e| MakeError::Defect(Defect::Station(e)))?;
-        let station = |k: usize| {
-            stations
-                .get(k)
-                .copied()
-                .ok_or(MakeError::Defect(Defect::Interval))
-        };
-        let (first, last) = (station(0)?, station(n)?);
+        let (first, last) = (station_at(&stations, 0)?, station_at(&stations, n)?);
         let offset = frame.origin().distance(first.at);
         let tilt = (*frame.z() - first.tangent.as_vec()).length();
         // An open chain tilted from a path of lines (kc-make6, KC-18), as SolidCraft sweeps it
@@ -1115,63 +1983,18 @@ impl Plan {
         if !(offset <= zone && (tilt <= G1_TANGENTS || oblique)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
         }
-        let (x, y) = (*frame.x(), *frame.y());
-
-        // An oblique section's walls fold unless every piece carries every point of it across
-        // its carried plane one way, the start's (which also keeps it off every arc's axis), or
-        // an arc piece carrying it both ways revolves it embedded all the same (`unfolded`):
-        // decided first, so a plane holding a line piece's direction refuses at once.
-        let mut sign = 0.0;
-        if oblique {
-            for (i, (piece, f, _)) in joints.iter().enumerate() {
-                let place = Place::station(&station(i)?, x, y);
-                let normal = place.ex.cross(place.ey);
-                // a line's rate needs no points (`one_way`)
-                if let Piece::Line { from, to } = *piece {
-                    // a segment the line moves along itself sweeps a wall within the zone of
-                    // an edge (PF3158): refused as the plane holding the line exactly is
-                    let t = (to - from).normalized().map(UnitVec3::as_vec);
-                    let segments = loops.iter().flat_map(|l| &l.segments);
-                    if t.is_some_and(|t| {
-                        super::placed::collapsed_wall(segments, (place.ex, place.ey), t, zone)
-                    }) {
-                        return Err(MakeError::Refused(Refusal::Law(
-                            super::LawFault::Crossing { stop: Stop::At(*f) },
-                        )));
-                    }
-                    sign = super::along::one_way(piece, normal, (&[], &[]), sign, *f)?;
-                    continue;
-                }
-                let mut hull = placed_hull(&loops, &place)?;
-                // an open chain's ends may move along the plane (`one_way`, kc-make8)
-                let chain = loops.first().map_or(&[][..], |l| &l.segments[..]);
-                let tips: Vec<Point3> = match (open, chain.first(), chain.last()) {
-                    (true, Some(a), Some(b)) => vec![place.point(a.start()), place.point(b.end())],
-                    _ => Vec::new(),
-                };
-                super::along::without_tips(&mut hull, &tips);
-                // the cheap rule first; a piece carrying the chain both ways may still revolve
-                // it unfolded, decided exactly (`unfolded`, kc-make9), the carried sign kept
-                sign = match super::along::one_way(piece, normal, (&hull, &tips), sign, *f) {
-                    Ok(s) => s,
-                    Err(e) => match *piece {
-                        Piece::Arc { centre, axis, .. }
-                            if unfolded(
-                                chain,
-                                (place.at, place.ex, place.ey),
-                                centre,
-                                axis.as_vec(),
-                                resolution,
-                                zone,
-                            ) =>
-                        {
-                            sign
-                        }
-                        _ => return Err(e),
-                    },
-                };
-            }
-        }
+        let ctx = PlanContext {
+            axes: [*frame.x(), *frame.y()],
+            zone,
+            oblique,
+            closed,
+            open,
+        };
+        let sign = if oblique {
+            oblique_crossing(&joints, &stations, &loops, resolution, ctx)?
+        } else {
+            0.0
+        };
 
         // An outer arc or circle touching an arc piece's axis inside itself is split there,
         // so the touch is a vertex turning in place (the pin's horn bend).
@@ -1179,50 +2002,11 @@ impl Plan {
         // pin's only while its turn's chord stays under the zone (PF3340, `capped`)
         // the profile's farthest from the path, the lever of the runs' axes (`drift`)
         let lever = farthest(loops.first().map_or(&[][..], |l| &l.segments[..]));
-        let lone = lone_axis(path, path.is_closed(doc.resolution()), zone, lever);
-        let capped = capped(path, path.is_closed(doc.resolution()), zone, lever);
-        let capped_at = |i: usize| capped.get(i).copied().unwrap_or(Cap::None);
-        // the bends whose legs are mitred past their axes, from the profile as given
-        let past = match profile {
-            Profile::Region(region) if !oblique => {
-                let mut seen = Vec::with_capacity(n);
-                for (i, (piece, ..)) in joints.iter().enumerate() {
-                    let place = Place::station(&station(i)?, x, y);
-                    let outer = region.outer().segments();
-                    seen.push(super::mitred::Seen::of(
-                        piece,
-                        (place.ex, place.ey),
-                        outer,
-                        zone,
-                    ));
-                }
-                super::mitred::mitres(region, path, &seen, closed, zone)
-            }
-            _ => vec![None; n],
-        };
-        let is_past = |i: usize| past.get(i).copied().flatten().is_some();
-        let mut axes = Vec::new();
-        for (i, (piece, ..)) in joints.iter().enumerate() {
-            if is_past(i) {
-                continue;
-            }
-            if let Piece::Arc {
-                centre,
-                axis,
-                start,
-                angle,
-            } = *piece
-            {
-                let place = Place::station(&station(i)?, x, y);
-                axes.push(AxisReach::of(
-                    (centre, axis, start, angle),
-                    &place,
-                    zone,
-                    capped_at(i),
-                )?);
-            }
-        }
-        if let (false, Some(lp)) = (open, loops.first_mut()) {
+        let lone = lone_axis(path, closed, zone, lever);
+        let capped = capped(path, closed, zone, lever);
+        let MitredAndAxes { past, axes } =
+            collect_mitred_and_axes(profile, path, &joints, &stations, &capped, ctx)?;
+        if let (false, false, Some(lp)) = (oblique, open, loops.first_mut()) {
             split_touches(lp, &axes);
         }
         // a lone bend's whole circles seamed where their caps stand farthest apart (PF3540)
@@ -1236,305 +2020,43 @@ impl Plan {
         let outer: &[Segment] = loops.first().map_or(&[], |l| &l.segments);
         let farthest = farthest(outer);
 
-        // A closed path closes smoothly or at a corner between two lines, and must bring
-        // the profile back to itself.
         let (t_start, t_end) = (first.tangent.as_vec(), last.tangent.as_vec());
-        let mut closing: Option<(UnitVec3, f64)> = None;
-        if closed {
-            if (t_end - t_start).length() > G1_TANGENTS && (is_arc(0) || is_arc(n - 1)) {
-                return Err(MakeError::Unsupported(Unsupported::CornerOnArc {
-                    corner: corners,
-                }));
-            }
-            let back;
-            (back, closing) = closing_turn(&first, &last)?;
-            let off = closing_off(&back, farthest, (x, y));
-            if off.is_nan() || off > zone {
-                return Err(MakeError::Refused(Refusal::ClosedTurned { off }));
-            }
-        }
-
-        // Each piece's own rigid placement at its start, its run and its tangent.
-        let mut rigid = Vec::with_capacity(n);
-        let mut runs = Vec::with_capacity(n);
-        let mut on_axis: Vec<Vec<bool>> = Vec::new();
-        let mut bents: Vec<Option<past_axis::Bent>> = vec![None; n];
-        for (i, (piece, ..)) in joints.iter().enumerate() {
-            let s = station(i)?;
-            let place = Place::station(&s, x, y);
-            let run = match *piece {
-                Piece::Line { .. } => Run::Line,
-                Piece::Arc {
-                    centre,
-                    axis,
-                    start,
-                    angle,
-                } => {
-                    let a = axis.as_vec();
-                    let AxisReach {
-                        radius,
-                        u,
-                        toward,
-                        near,
-                    } = AxisReach::of((centre, axis, start, angle), &place, zone, capped_at(i))?;
-                    let radial = u * radius;
-                    let inward = reach(outer, toward, zone);
-                    let tight = || {
-                        MakeError::Refused(Refusal::TightArc {
-                            piece: i,
-                            radius,
-                            reach: inward,
-                        })
-                    };
-                    // an oblique section is kept off the axis by crossing it one way (above)
-                    let gap = radius - inward;
-                    let mitred = is_past(i);
-                    if mitred {
-                        let bent = past_axis::Bent {
-                            piece: i,
-                            run: Run::Arc {
-                                foot: start - radial,
-                                axis: a,
-                                u,
-                                angle,
-                            },
-                            drawn: level(joints.iter().take(i).map(|(q, ..)| q), a)
-                                .then_some([x, y]),
-                            start: place,
-                            tangent: s.tangent.as_vec(),
-                            toward,
-                            radius,
-                            pad: super::mitred::Seen::of(piece, (place.ex, place.ey), outer, zone)
-                                .map_or(0.0, |s| s.pad()),
-                            zone,
-                        };
-                        on_axis.resize_with(i, Vec::new);
-                        on_axis.push(outer.iter().map(|s| bent.meets(s.start())).collect());
-                        if let Some(b) = bents.get_mut(i) {
-                            *b = Some(bent);
-                        }
-                    }
-                    if !mitred
-                        && !oblique
-                        && (gap.is_nan() || past_band(gap, near.past, capped_at(i).any()))
-                    {
-                        return Err(tight());
-                    }
-                    // a lone bend's profile reaching short of its axis only by vertices
-                    // between lines whose inner edges are under the zone across (PF3464)
-                    let near = if let Cap::Lone { turn } = capped_at(i)
-                        && !oblique
-                        && gap >= near.short
-                    {
-                        lone_short(
-                            outer,
-                            loops.get(1..).unwrap_or_default(),
-                            toward,
-                            radius,
-                            turn,
-                            zone,
-                        )
-                        .map_or(near, |short| Band { short, ..near })
-                    } else {
-                        near
-                    };
-                    let in_band = !mitred
-                        && if capped_at(i).any() {
-                            gap < near.short
-                        } else {
-                            gap <= near.short
-                        };
-                    if !oblique && in_band && open {
-                        return Err(tight());
-                    }
-                    if !oblique && in_band {
-                        let holes = loops.get(1..).unwrap_or_default();
-                        on_axis.resize_with(i, Vec::new);
-                        on_axis.push(
-                            touch(outer, holes, toward, radius, near, zone).ok_or_else(tight)?,
-                        );
-                    }
-                    // a tilted section's farthest point from the axis: at a hull point, the
-                    // distance being convex
-                    let widest = if oblique {
-                        placed_hull(&loops, &place)?
-                            .iter()
-                            .map(|&q| {
-                                let r = q - centre;
-                                (r - a * r.dot(a)).length()
-                            })
-                            .fold(0.0, f64::max)
-                    } else {
-                        radius + reach(outer, place.coords(u), zone)
-                    };
-                    let whole = closed && n == 1;
-                    let fits = if whole {
-                        (angle - TAU).abs() * widest <= zone
-                    } else {
-                        angle < TAU && (TAU - angle) * widest > zone
-                    };
-                    if !fits {
-                        return Err(MakeError::Refused(Refusal::ArcTurn { piece: i, angle }));
-                    }
-                    Run::Arc {
-                        foot: start - radial,
-                        axis: a,
-                        u,
-                        angle: if whole { TAU } else { angle },
-                    }
-                }
-                Piece::Helix { .. } => {
-                    return Err(MakeError::Unsupported(Unsupported::HelixPiece { piece: i }));
-                }
-            };
-            rigid.push((place, s.tangent.as_vec()));
-            runs.push(run);
-        }
-
-        // The mitre planes' normals either side of each line piece, and its room for them.
-        let closing_normal = match closing {
-            Some(_) => Some(bisector(t_end, t_start)?),
-            None => None,
+        let closing = if closed {
+            closing_corner(&joints, corners, [&first, &last], farthest, ctx)?
+        } else {
+            None
         };
-        let mut corner_normals = Vec::with_capacity(n);
-        for (i, (_, _, c)) in joints.iter().enumerate() {
-            corner_normals.push(match c {
-                Some(c) => Some(bisector(c.from.as_vec(), c.to.as_vec())?),
-                None if i == 0 => closing_normal,
-                None => None,
-            });
-        }
-        for (i, (piece, ..)) in joints.iter().enumerate() {
-            let Piece::Line { from, to } = *piece else {
-                continue;
-            };
-            let (place, t) = rigid
-                .get(i)
-                .copied()
-                .ok_or(MakeError::Defect(Defect::Interval))?;
-            let n_out = if i + 1 == n {
-                closing_normal
-            } else {
-                corner_normals.get(i + 1).copied().flatten()
-            };
-            let room = line_room(
-                from.distance(to),
-                (&place, oblique),
-                t,
-                [corner_normals.get(i).copied().flatten(), n_out],
-                outer,
-                zone,
-            );
-            if room.is_nan() || room <= zone {
-                return Err(MakeError::Refused(Refusal::MitresMeet { piece: i }));
-            }
-        }
-
-        // The sections: a mitre after each corner (and at a closed path's closing corner),
-        // otherwise the station's placement.
-        let count = if closed { n } else { n + 1 };
-        let mut sections = Vec::with_capacity(count);
-        let mut corner = 0;
-        for k in 0..count {
-            let place = if k == n {
-                Place::station(&last, x, y)
-            } else if let Some((_, _, Some(c))) = joints.get(k) {
-                let s = station(n + 1 + corner)?;
-                corner += 1;
-                if oblique {
-                    // the arriving line's section moved along it onto the mitre plane
-                    let (from, t) = rigid
-                        .get(k - 1)
-                        .copied()
-                        .ok_or(MakeError::Defect(Defect::Interval))?;
-                    Place::onto(&from, t, s.at, bisector(c.from.as_vec(), c.to.as_vec())?)
-                } else {
-                    let d = (c.to.as_vec() - c.from.as_vec())
-                        .normalized()
-                        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-                    Place::mitre(s.at, &s.turn, d.as_vec(), c.stretch, x, y)
-                }
-            } else if let (0, Some(_), true) = (k, closing, oblique) {
-                // the last line's section moved along it onto the closing mitre plane
-                let (from, t) = rigid
-                    .last()
-                    .copied()
-                    .ok_or(MakeError::Defect(Defect::Interval))?;
-                Place::onto(&from, t, first.at, bisector(t_end, t_start)?)
-            } else if let (0, Some((axis, angle))) = (k, closing) {
-                let d = (t_start - t_end)
-                    .normalized()
-                    .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-                let half = Rotation::about(axis, -0.5 * angle);
-                let stretch = 1.0 / fmath::cos(0.5 * angle);
-                Place::mitre(first.at, &half, d.as_vec(), stretch, x, y)
-            } else {
-                rigid.get(k).ok_or(MakeError::Defect(Defect::Interval))?.0
-            };
-            sections.push(place);
-        }
-
-        // A vertex past a mitred bend's axis, or on it, by section: its one place there.
-        let met = |k: usize, l: usize, j: usize, q: Point2| -> Option<Point3> {
-            let k = k % count;
-            let before = if k == 0 { n - 1 } else { k - 1 };
-            let p = [k, before]
-                .into_iter()
-                .find(|&p| bents.get(p).is_some_and(Option::is_some))?;
-            let on = l == 0 && on_axis.get(p).and_then(|f| f.get(j)) == Some(&true);
-            on.then(|| bents.get(p).copied().flatten().map(|b| b.mitre().point(q)))
-                .flatten()
-        };
-
-        // Every edge along a piece is provably longer than its accuracy (SW1).
-        for (p, &run) in runs.iter().enumerate() {
-            let from = sections.get(p).ok_or(MakeError::Defect(Defect::Interval))?;
-            let to = sections
-                .get((p + 1) % count)
-                .ok_or(MakeError::Defect(Defect::Interval))?;
-            let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
-            for (l, lp) in loops.iter().enumerate() {
-                // an open chain's last vertex is its last segment's end
-                let last = lp.segments.last().filter(|_| open).map(Segment::end);
-                let starts = lp.segments.iter().map(Segment::start);
-                for (j, q) in starts.chain(last).enumerate() {
-                    if l == 0 && axis.get(j) == Some(&true) {
-                        // it stays on the axis: no edge
-                        continue;
-                    }
-                    if lp.joined.get(j) == Some(&true) {
-                        // inside a joined run: no edge (PF2611)
-                        continue;
-                    }
-                    let [a, b] = [(p, from), (p + 1, to)]
-                        .map(|(k, place)| met(k, l, j, q).unwrap_or_else(|| place.point(q)));
-                    let length = rail_length(run, a, b);
-                    if length.above(zone) != Verdict::Yes {
-                        return Err(MakeError::Refused(Refusal::ShortPiece {
-                            piece: p,
-                            length: length.value,
-                        }));
-                    }
-                    // an arc's edge as wide as the check reads it (bend-review-3 F1)
-                    if let Some(width) = rail_width(run, a)
-                        && width.above(zone) != Verdict::Yes
-                    {
-                        return Err(MakeError::Refused(Refusal::ShortPiece {
-                            piece: p,
-                            length: width.value,
-                        }));
-                    }
-                }
-            }
-        }
+        let PieceRuns {
+            rigid,
+            runs,
+            mut on_axis,
+            bents,
+        } = plan_piece_runs(
+            &stations,
+            &ArcRunInputs {
+                joints: &joints,
+                loops: &loops,
+                capped: &capped,
+                past: &past,
+                ctx,
+            },
+        )?;
+        check_mitre_rooms(&joints, &rigid, outer, closing, [t_start, t_end], ctx)?;
+        let sections = build_sections(&joints, &stations, &rigid, [&first, &last], closing, ctx)?;
+        check_rail_lengths(&runs, &sections, &loops, &on_axis, &bents, ctx)?;
 
         let turned: Vec<Vec<bool>> = on_axis
             .iter()
             .enumerate()
-            .map(|(p, f)| if is_past(p) { Vec::new() } else { f.clone() })
+            .map(|(p, f)| {
+                if is_past(&past, p) {
+                    Vec::new()
+                } else {
+                    f.clone()
+                }
+            })
             .collect();
         let (mut turns, mut snaps) = turns(&turned, &runs, &sections, outer, (closed, lone), zone)?;
-
         for (p, bent) in bents.iter().enumerate() {
             let Some(bent) = bent else { continue };
             let place = bent.mitre();
@@ -1556,180 +2078,25 @@ impl Plan {
             open,
             zone,
         )?;
-
-        // An arc that runs past an arc piece's axis to an end turning in place there stops at
-        // the axis (PF6370). Its circle is chosen before that and kept: read again from the
-        // shorter arc, whose ends' distances from the centre have another mean, it would pass
-        // the axis elsewhere.
-        for lp in &mut loops {
-            lp.circles = lp.segments.iter().map(arc2).collect();
-        }
-        let given = loops
-            .first()
-            .map_or_else(Vec::new, |lp| lp.segments.clone());
-        let m = given.len().max(1);
-        for (p, (&run, &(place, _))) in runs.iter().zip(&rigid).enumerate() {
-            let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
-            let Some(lp) = loops.first_mut().filter(|_| !oblique && !is_past(p)) else {
-                continue;
-            };
-            let items = lp.segments.iter_mut().zip(&mut lp.circles).zip(&given);
-            for (i, ((s, circle), given)) in items.enumerate() {
-                let Some(circle) = circle else { continue };
-                let ends = [i, i + 1].map(|j| axis.get(j % m) == Some(&true));
-                if [i, i + 1].iter().any(|&j| snaps.contains(&(p, j % m))) {
-                    continue;
-                }
-                stopped_at_axis((p, run), &place, (s, circle), given, ends, zone)?;
-            }
-        }
-
-        let mut mitres: Vec<Option<past_axis::Mitre>> = vec![None; n];
-        let holes: Vec<Vec<Option<Segment>>> = loops
-            .iter()
-            .skip(1)
-            .map(|lp| {
-                let lines = lp.segments.iter().enumerate();
-                lines
-                    .map(|(i, s)| lp.form(i).is_none().then_some(*s))
-                    .collect()
-            })
-            .collect();
-        for (p, bent) in bents.iter().enumerate() {
-            let (Some(bent), Some(lp)) = (bent, loops.first()) else {
-                continue;
-            };
-            let items: Vec<(Segment, Option<Arc2>, bool)> = given
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (*s, arc2(s), lp.form(i).is_some()))
-                .collect();
-            let ends = [p, (p + 1) % count].map(|k| sections.get(k).copied());
-            let [Some(before), Some(after)] = ends else {
-                return Err(MakeError::Defect(Defect::Interval));
-            };
-            let mitre = bent.cut(
-                &items,
-                (&holes, [before, after]),
-                on_axis.get(p).map_or(&[], Vec::as_slice),
-                |i| lp.at(i),
-            )?;
-            // a vertex another point was made one with stands that far off it
-            for (j, off) in mitre.stand_off() {
-                if let Some(t) = turns.get_mut(&(p, j)) {
-                    t.1 = Some(off);
-                }
-            }
-            if let Some(slot) = mitres.get_mut(p) {
-                *slot = Some(mitre);
-            }
-        }
-
-        // Every wall's surface.
-        let mut surfaces = Vec::with_capacity(n);
-        let mut removed = BTreeMap::new();
-        let mut rim_gaps = BTreeMap::new();
-        for (p, (&run, &(place, t))) in runs.iter().zip(&rigid).enumerate() {
-            let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
-            let ends = [
-                sections.get(p).ok_or(MakeError::Defect(Defect::Interval))?,
-                sections
-                    .get((p + 1) % count)
-                    .ok_or(MakeError::Defect(Defect::Interval))?,
-            ];
-            let mut per_loop = Vec::with_capacity(loops.len());
-            for (l, lp) in loops.iter().enumerate() {
-                let mut walls = Vec::with_capacity(lp.segments.len());
-                let m = lp.segments.len();
-                for (i, s) in lp.segments.iter().enumerate() {
-                    let on = |j: usize| l == 0 && axis.get(j % m.max(1)) == Some(&true);
-                    // a line between two vertices on the axis lies on it; an arc between
-                    // two (a half circle turned about its diameter, PF1530) sweeps its wall
-                    let line = matches!(s, Segment::Line { .. });
-                    // an end whose wall snaps to the horn torus there (`Snaps`)
-                    let snap = |j: usize| on(j) && snaps.contains(&(p, j % m.max(1)));
-                    // past a mitred bend's axis nothing turns; what crosses it has its own walls
-                    let past = l == 0
-                        && mitres
-                            .get(p)
-                            .and_then(Option::as_ref)
-                            .is_some_and(|m| m.shapes(i));
-                    // on a leg, from and to the plane that halves the turn
-                    let ends = [(p, ends[0]), (p + 1, ends[1])].map(|(k, at)| {
-                        let k = k % count;
-                        let before = if k == 0 { n - 1 } else { k - 1 };
-                        [k, before]
-                            .into_iter()
-                            .filter(|_| l == 0)
-                            .find_map(|p| mitres.get(p)?.as_ref())
-                            .filter(|m| m.far.get(i) == Some(&true))
-                            .map_or(at, |m| &m.place)
-                    });
-                    walls.push(if past || (line && on(i) && on(i + 1)) {
-                        None
-                    } else {
-                        let turning = if snap(i) || snap(i + 1) {
-                            // the horn torus's wall (`wall` takes it for a circle within the
-                            // zone of the axis that is not kept exact)
-                            Turning::Snapped
-                        } else if on(i) || on(i + 1) {
-                            // the piece, where an end turns in place about its axis (`touch`);
-                            // on a lone bend such an end is its places' foot on the axis
-                            // (`turns`), the wall's own point there (PF3464, PF4130)
-                            let foot = |j: usize| {
-                                lone.is_some()
-                                    && on(j)
-                                    && on_axis.iter().all(|f| f.get(j % m.max(1)) == Some(&true))
-                            };
-                            Turning::InPlace {
-                                piece: p,
-                                foot: [foot(i), foot(i + 1)],
-                                ends: [on(i), on(i + 1)],
-                            }
-                        } else {
-                            Turning::No
-                        };
-                        let circle = lp.circle(i);
-                        let form = (s, circle, lp.form(i), turning);
-                        let how = (&place, oblique, region);
-                        let surface = wall(run, how, ends, t, form, lp.at(i), zone)?;
-                        // a horn torus standing in for a circle off the axis by less than the
-                        // zone, on either side of it (snapped short of it, PF3346 / PF3526, or
-                        // crossing it, PF3569): the sliver recorded
-                        if let Some((r, gap)) = horn_sliver(run, &place, circle, &surface) {
-                            removed.insert((p, l, i), r);
-                            // the wall's rims in its two sections stand off it by `gap`
-                            for k in [p, (p + 1) % count] {
-                                let at = rim_gaps
-                                    .entry((k, l, i))
-                                    .or_insert_with(|| (0.0_f64, surface.clone()));
-                                at.0 = at.0.max(gap);
-                            }
-                        }
-                        // a side laid on the plane at its middle height (PF7446): what lies
-                        // between that and its own wall recorded
-                        if let (
-                            Run::Arc {
-                                foot, axis, angle, ..
-                            },
-                            Segment::Line { start, end },
-                            Surface::Plane(_),
-                        ) = (run, s, &surface)
-                            && !(square_to([*start, *end], [x, y], axis)
-                                && level(joints.iter().take(p).map(|(q, ..)| q), axis))
-                        {
-                            let [a, b] = [*start, *end].map(|q| place.point(q));
-                            // each piece before turned the section, and rounded it
-                            let size = sizes(&[foot, place.at, a, b]) * (p + 1) as f64;
-                            removed.insert((p, l, i), flattened([a, b], (foot, axis), angle, size));
-                        }
-                        Some(surface)
-                    });
-                }
-                per_loop.push(walls);
-            }
-            surfaces.push(per_loop);
-        }
+        let given = stop_arcs_at_axis(&mut loops, &runs, &rigid, &on_axis, &snaps, &past, ctx)?;
+        let mitres = cut_mitred_bends(&loops, &given, &sections, &on_axis, &bents, &mut turns)?;
+        let WallSurfaces {
+            surfaces,
+            removed,
+            rim_gaps,
+        } = build_wall_surfaces(&WallPlanInputs {
+            joints: &joints,
+            loops: &loops,
+            runs: &runs,
+            rigid: &rigid,
+            sections: &sections,
+            on_axis: &on_axis,
+            snaps: &snaps,
+            mitres: &mitres,
+            lone,
+            region,
+            ctx,
+        })?;
         Ok(Self {
             loops,
             runs,
@@ -5214,5 +5581,361 @@ mod tests {
         let square = reach(&[half], (0.0, 1e-16), zone);
         assert!((1e-16..1.1e-16).contains(&square), "{square}");
         assert_eq!(reach(&[half], (0.0, 0.0), zone), 0.0);
+    }
+
+    /// An oblique circular region that stays millimetres clear of an arc piece's axis must not
+    /// be split by `split_touches` (which projects and normalizes `-u` assuming a square plane).
+    #[test]
+    fn oblique_circle_clear_of_arc_axis_is_not_split() {
+        let doc = Document::default();
+        let res = doc.resolution();
+        let circle = Region::new(
+            vec![Segment::circle(Point2::new(8.0, 20.0), 2.0, Sense::Forward)],
+            Vec::new(),
+            res,
+        )
+        .unwrap();
+        let path = Path::new(
+            &[Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: UnitVec3::Z,
+                start: Point3::new(10.0, 0.0, 0.0),
+                angle: core::f64::consts::FRAC_PI_4,
+            }],
+            res,
+        )
+        .unwrap();
+        let n = Vec3::new(0.6, 0.6, 0.28_f64.sqrt());
+        let ex = Vec3::new(-0.8, 0.45, 0.6 * 0.28_f64.sqrt() / 0.8);
+        let frame = Frame::new(Point3::new(10.0, 0.0, 0.0), n, ex).unwrap();
+        let plan = Plan::new(Profile::Region(&circle), &[], &frame, &path, doc).unwrap();
+        assert_eq!(
+            plan.loops[0].segments.len(),
+            1,
+            "tilted circle 5+ mm off the axis was falsely split into {} segments",
+            plan.loops[0].segments.len()
+        );
+    }
+
+    /// `station_at`, `corner_normals`, `section_pieces`, `capped_at`, and `is_past` behave as
+    /// expected on cornered and smooth joints.
+    #[test]
+    fn path_and_section_index_helpers_behave_as_expected() {
+        let res = Document::default().resolution();
+        let path = Path::new(
+            &[
+                Piece::Line {
+                    from: Point3::ORIGIN,
+                    to: Point3::new(10.0, 0.0, 0.0),
+                },
+                Piece::Line {
+                    from: Point3::new(10.0, 0.0, 0.0),
+                    to: Point3::new(10.0, 10.0, 0.0),
+                },
+            ],
+            res,
+        )
+        .unwrap();
+        let PathStations {
+            joints,
+            stations,
+            corners,
+        } = path_stations(&path).unwrap();
+        assert_eq!(joints.len(), 2);
+        assert_eq!(corners, 1);
+        // 2 piece starts + end + 1 corner mitre = 4 stations
+        assert_eq!(stations.len(), 4);
+        assert!(station_at(&stations, 0).is_ok());
+        assert!(matches!(
+            station_at(&stations, 99),
+            Err(MakeError::Defect(Defect::Interval))
+        ));
+
+        let closing = Some(Vec3::new(-1.0, 1.0, 0.0).normalized().unwrap().as_vec());
+        let normals = corner_normals(&joints, closing).unwrap();
+        assert_eq!(normals[0], closing);
+        let mid = normals[1].expect("90-degree corner has a bisector normal");
+        assert!((mid.x - core::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+        assert!((mid.y - core::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+
+        assert_eq!(section_pieces(0, 3, 3), [0, 2]);
+        assert_eq!(section_pieces(3, 3, 3), [0, 2]);
+        assert_eq!(section_pieces(2, 3, 4), [2, 1]);
+        assert_eq!(capped_at(&[Cap::None], 5), Cap::None);
+        assert!(is_past(&[None, Some(1.0)], 1));
+        assert!(!is_past(&[None, Some(1.0)], 0));
+    }
+
+    /// `path_stations`, `check_mitre_rooms`, and `build_sections` reject corners on arcs, detect
+    /// overlapping mitres, and stretch the section at a corner.
+    #[test]
+    fn path_stations_mitre_rooms_and_sections_handle_corners() {
+        let doc = Document::default();
+        let res = doc.resolution();
+        let zone = res.zone().mm();
+
+        // Corner between a line and an arc is rejected by `path_stations`.
+        let arc_corner = Path::new(
+            &[
+                Piece::Line {
+                    from: Point3::ORIGIN,
+                    to: Point3::new(10.0, 0.0, 0.0),
+                },
+                Piece::Arc {
+                    centre: Point3::new(10.0, 10.0, 0.0),
+                    axis: UnitVec3::Z,
+                    start: Point3::new(10.0, 0.0, 0.0),
+                    angle: core::f64::consts::FRAC_PI_2,
+                },
+            ],
+            res,
+        )
+        .unwrap();
+        // Smooth line-into-arc is accepted (0 corners).
+        assert_eq!(path_stations(&arc_corner).unwrap().corners, 0);
+        let sharp_arc = Path::new(
+            &[
+                Piece::Line {
+                    from: Point3::ORIGIN,
+                    to: Point3::new(0.0, 10.0, 0.0),
+                },
+                Piece::Arc {
+                    centre: Point3::new(0.0, 20.0, 0.0),
+                    axis: UnitVec3::Z,
+                    start: Point3::new(0.0, 10.0, 0.0),
+                    angle: core::f64::consts::FRAC_PI_2,
+                },
+            ],
+            res,
+        )
+        .unwrap();
+        assert!(matches!(
+            path_stations(&sharp_arc),
+            Err(MakeError::Unsupported(Unsupported::CornerOnArc {
+                corner: 0
+            }))
+        ));
+
+        // Square profile [-2, 2]^2 on a U-path with a short 1 mm bridge: mitres overlap on piece 1.
+        let square = Region::new(
+            vec![
+                Segment::line(Point2::new(-2.0, -2.0), Point2::new(2.0, -2.0)),
+                Segment::line(Point2::new(2.0, -2.0), Point2::new(2.0, 2.0)),
+                Segment::line(Point2::new(2.0, 2.0), Point2::new(-2.0, 2.0)),
+                Segment::line(Point2::new(-2.0, 2.0), Point2::new(-2.0, -2.0)),
+            ],
+            Vec::new(),
+            res,
+        )
+        .unwrap();
+        let u_path = |bridge: f64| {
+            Path::new(
+                &[
+                    Piece::Line {
+                        from: Point3::ORIGIN,
+                        to: Point3::new(10.0, 0.0, 0.0),
+                    },
+                    Piece::Line {
+                        from: Point3::new(10.0, 0.0, 0.0),
+                        to: Point3::new(10.0, bridge, 0.0),
+                    },
+                    Piece::Line {
+                        from: Point3::new(10.0, bridge, 0.0),
+                        to: Point3::new(0.0, bridge, 0.0),
+                    },
+                ],
+                res,
+            )
+            .unwrap()
+        };
+        let frame = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let ctx = PlanContext {
+            axes: [*frame.x(), *frame.y()],
+            zone,
+            oblique: false,
+            closed: false,
+            open: false,
+        };
+        let ps_short = path_stations(&u_path(1.0)).unwrap();
+        let rigid_short: Vec<_> = (0..3)
+            .map(|i| {
+                let s = ps_short.stations[i];
+                (
+                    Place::station(&s, ctx.axes[0], ctx.axes[1]),
+                    s.tangent.as_vec(),
+                )
+            })
+            .collect();
+        let outer = square.outer().segments();
+        assert!(matches!(
+            check_mitre_rooms(
+                &ps_short.joints,
+                &rigid_short,
+                outer,
+                None,
+                [Vec3::X, -Vec3::X],
+                ctx,
+            ),
+            Err(MakeError::Refused(Refusal::MitresMeet { piece: 1 }))
+        ));
+
+        // With a 10 mm bridge, mitre rooms pass and `build_sections` produces 4 sections with
+        // stretched mitre axes (length sqrt(2)) at corners 1 and 2.
+        let ps_wide = path_stations(&u_path(10.0)).unwrap();
+        let rigid_wide: Vec<_> = (0..3)
+            .map(|i| {
+                let s = ps_wide.stations[i];
+                (
+                    Place::station(&s, ctx.axes[0], ctx.axes[1]),
+                    s.tangent.as_vec(),
+                )
+            })
+            .collect();
+        assert!(
+            check_mitre_rooms(
+                &ps_wide.joints,
+                &rigid_wide,
+                outer,
+                None,
+                [Vec3::X, -Vec3::X],
+                ctx,
+            )
+            .is_ok()
+        );
+        let sections = build_sections(
+            &ps_wide.joints,
+            &ps_wide.stations,
+            &rigid_wide,
+            [&ps_wide.stations[0], &ps_wide.stations[3]],
+            None,
+            ctx,
+        )
+        .unwrap();
+        assert_eq!(sections.len(), 4);
+        assert!((sections[0].ex.length() - 1.0).abs() < 1e-12);
+        assert!((sections[1].ex.length() - SQRT_2).abs() < 1e-12);
+    }
+
+    /// `Plan::new`, `plan_arc_run`, and `check_rail_lengths` refuse mismatched resolution, an
+    /// open square chain touching an arc piece's axis, and edges whose length or arc width fails
+    /// to clear the resolution zone.
+    #[test]
+    fn plan_refuses_resolution_mismatch_open_tight_arc_and_short_rails() {
+        let doc = Document::default();
+        let res = doc.resolution();
+        let zone = res.zone().mm();
+
+        // 1. Mismatched resolution between profile and document.
+        let coarse = Document::with_resolution(Resolution::new(Length::from_mm(1e-3)).unwrap());
+        let line_chain = Polycurve::new(
+            vec![Segment::line(Point2::new(0.0, 0.0), Point2::new(2.0, 0.0))],
+            res,
+        )
+        .unwrap();
+        let line_path = Path::new(
+            &[Piece::Line {
+                from: Point3::ORIGIN,
+                to: Point3::new(0.0, 0.0, 10.0),
+            }],
+            res,
+        )
+        .unwrap();
+        assert!(matches!(
+            Plan::new(
+                Profile::Chain(&line_chain),
+                &[],
+                &Frame::WORLD,
+                &line_path,
+                coarse,
+            ),
+            Err(MakeError::Refused(Refusal::Resolution { .. }))
+        ));
+
+        // 2. Open square chain reaching right onto an arc piece's axis (`in_band && open`).
+        let arc_path = Path::new(
+            &[Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: UnitVec3::Z,
+                start: Point3::new(10.0, 0.0, 0.0),
+                angle: core::f64::consts::FRAC_PI_2,
+            }],
+            res,
+        )
+        .unwrap();
+        let touching_chain = Polycurve::new(
+            vec![Segment::line(
+                Point2::new(-10.0, 0.0),
+                Point2::new(-5.0, 0.0),
+            )],
+            res,
+        )
+        .unwrap();
+        let arc_frame = Frame::new(Point3::new(10.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+        assert!(matches!(
+            Plan::new(
+                Profile::Chain(&touching_chain),
+                &[],
+                &arc_frame,
+                &arc_path,
+                doc,
+            ),
+            Err(MakeError::Refused(Refusal::TightArc { piece: 0, .. }))
+        ));
+
+        // 3. `check_rail_lengths`: short line length and short arc width both return ShortPiece.
+        let loops = plan_loops(Profile::Chain(&line_chain)).unwrap();
+        let ctx = PlanContext {
+            axes: [Vec3::X, Vec3::Y],
+            zone,
+            oblique: false,
+            closed: false,
+            open: true,
+        };
+        let short_sections = [
+            Place {
+                at: Point3::ORIGIN,
+                ex: Vec3::X,
+                ey: Vec3::Y,
+                rigid: true,
+            },
+            Place {
+                at: Point3::new(0.0, 0.0, 0.5 * zone),
+                ex: Vec3::X,
+                ey: Vec3::Y,
+                rigid: true,
+            },
+        ];
+        assert!(matches!(
+            check_rail_lengths(&[Run::Line], &short_sections, &loops, &[], &[None], ctx),
+            Err(MakeError::Refused(Refusal::ShortPiece { piece: 0, .. }))
+        ));
+
+        // Arc turning 3 rad at radius 0.4 * zone: arc length (1.2 * zone) clears `zone`, while
+        // chord width (2 * 0.4 * zone = 0.8 * zone) fails `rail_width`.
+        let r = 0.4 * zone;
+        let run = Run::Arc {
+            foot: Point3::ORIGIN,
+            axis: Vec3::Z,
+            u: Vec3::X,
+            angle: 3.0,
+        };
+        let arc_sections = [
+            Place {
+                at: Point3::new(r, 0.0, 0.0),
+                ex: Vec3::X,
+                ey: Vec3::Y,
+                rigid: true,
+            },
+            Place {
+                at: Point3::new(r * fmath::cos(3.0), r * fmath::sin(3.0), 0.0),
+                ex: Vec3::X,
+                ey: Vec3::Y,
+                rigid: true,
+            },
+        ];
+        assert!(matches!(
+            check_rail_lengths(&[run], &arc_sections, &loops, &[], &[None], ctx),
+            Err(MakeError::Refused(Refusal::ShortPiece { piece: 0, .. }))
+        ));
     }
 }

@@ -2998,7 +2998,6 @@ impl Joint<'_> {
     /// side faces, capped at each square end of an open span (none where two spans meet
     /// across a closed joint's seam). A zone ends in a tip, the root alone: its crown
     /// closes there on a collapsed edge, its side faces have no rung.
-    #[allow(clippy::too_many_lines)]
     fn build(
         &self,
         sagitta: f64,

@@ -19,7 +19,6 @@
     clippy::indexing_slicing,
     clippy::many_single_char_names,
     clippy::similar_names,
-    clippy::too_many_lines
 )]
 
 use core::f64::consts::PI;

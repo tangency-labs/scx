@@ -27,6 +27,7 @@ use scx_num::units::Resolution;
 
 use crate::body::{BodyCells, Seed};
 use crate::check::Sets;
+use crate::finish::FinishCause;
 use crate::id::{EdgeId, FaceId, RegionId, ShellId, VertexId};
 use crate::paying::Purse;
 use crate::record::{FaceRecord, FaceSide, ShellRecord};
@@ -638,9 +639,18 @@ impl Touched {
     /// The geometry instances to run: the edges whose geometry or end vertices the draft
     /// wrote or made, then the faces it wrote or made and the faces using those edges.
     /// Run after the structure passes, so the fins and uses agree.
-    pub(crate) fn geometry(&self, t: &Tables, plan: &Plan) -> (Vec<EdgeId>, Vec<FaceId>) {
+    ///
+    /// # Errors
+    ///
+    /// Of the budget and the stop of `purse`, which pays for the edges' fins.
+    pub(crate) fn geometry(
+        &self,
+        t: &Tables,
+        plan: &Plan,
+        purse: &mut Purse<'_>,
+    ) -> Result<(Vec<EdgeId>, Vec<FaceId>), FinishCause> {
         let Some(b) = self.0.as_deref() else {
-            return (plan.edges.clone(), plan.faces.clone());
+            return Ok((plan.edges.clone(), plan.faces.clone()));
         };
         let mut edges: Vec<EdgeId> = b.ends_was.iter().map(|&(id, _)| id).collect();
         edges.extend(range::<EdgeId>(b.start.edges, t.edges.slots()));
@@ -649,13 +659,13 @@ impl Touched {
         let edges = sorted(edges);
         let mut faces: Vec<FaceId> = b.faces_was.iter().map(|&(id, _)| id).collect();
         faces.extend(range::<FaceId>(b.start.faces, t.faces.slots()));
-        for &e in &edges {
-            if let Some(adj) = t.adjacency.get(e) {
-                faces.extend(adj.fins.iter().map(|f| f.face));
-            }
+        let fins = || edges.iter().filter_map(|&e| t.adjacency.get(e));
+        purse.pass::<FinishCause>(|| edges.len() + fins().map(|a| a.fins.len()).sum::<usize>())?;
+        for adj in fins() {
+            faces.extend(adj.fins.iter().map(|f| f.face));
         }
         faces.retain(|&f| t.faces.get(f).is_some());
-        (edges, sorted(faces))
+        Ok((edges, sorted(faces)))
     }
 
     /// What the new body's boxes can take from the base's, when the base had built them:

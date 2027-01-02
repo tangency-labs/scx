@@ -11,9 +11,10 @@
 //! where the first one leaves them. Where it runs the right way there, it never closed. Where it
 //! still does not, it closes too, later and on what the first one leaves ([`super::onward`]).
 //!
-//! **When an edge closes** is told only where all four faces at it are planes that keep their directions: then its
-//! corners go evenly along lines, and its length along itself is linear in the part of the move. Two that close
-//! together, the other one no longer than the tolerance as the first closes, are in no order that is told.
+//! **When an edge closes** is told only where all four faces at it are planes, or nets that lie by one within the
+//! tolerance, that keep their directions: then its corners go evenly along lines, and its length along itself is
+//! linear in the part of the move. Two that close together, the other one no longer than the tolerance as the first
+//! closes, are in no order that is told.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -132,14 +133,15 @@ impl Work<'_, '_> {
         vertices.get(&v).copied().or_else(was)
     }
 
-    /// When the edge of `flip` closes; `None` where a face at it is no plane that keeps its direction.
+    /// When the edge of `flip` closes; `None` where a face at it is not flat or turns
+    /// ([`Self::keeps_its_direction`]).
     pub(super) fn closing(
-        &self,
+        &mut self,
         flip: &Flip,
         vertices: &BTreeMap<VertexId, Point3>,
     ) -> Result<Option<Closing>, LocalError> {
-        let edge = self
-            .body
+        let body = self.body;
+        let edge = body
             .edge(flip.edge)
             .ok_or_else(|| absent(flip.edge.into()))?;
         let was = [edge.start().point(), edge.end().point()];
@@ -156,12 +158,20 @@ impl Work<'_, '_> {
         Ok(Closing::of(was, [a, b]))
     }
 
-    /// Whether face `f` is a plane and goes to one parallel to it, to the tolerance over `reach`.
-    pub(super) fn keeps_its_direction(&self, f: FaceId, reach: f64) -> Result<bool, LocalError> {
+    /// Whether face `f` is a plane, or a net that lies by one within the tolerance, and goes to one parallel to
+    /// it, to the tolerance over `reach`.
+    pub(super) fn keeps_its_direction(
+        &mut self,
+        f: FaceId,
+        reach: f64,
+    ) -> Result<bool, LocalError> {
         let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
-        let planes =
-            super::flip::plane(face.surface()).zip(super::flip::plane(self.surface_of(f)?));
-        Ok(planes.is_some_and(|((_, n), (_, m))| n.cross(m).length() * reach <= self.tol))
+        let (Some(was), Some(now)) = (self.by_a_plane(face.surface())?, self.flat_side(f)?) else {
+            return Ok(false);
+        };
+        let ((_, n), off) = was;
+        let ((_, m), to) = now;
+        Ok(off.max(to) <= self.tol && n.cross(m).length() * reach <= self.tol)
     }
 }
 

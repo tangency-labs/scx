@@ -178,8 +178,9 @@ fn on_nets(body: &Brep) -> Brep {
 /// profile as they move. Over a valley the run beside goes on, so there is no end to stop at: [`PastEnd::Stop`] gives the body of
 /// [`PastEnd::AsBefore`], and no word that an end is not decided. Out past a `ridge` it is an end, and to stop at one
 /// is not built round two faces: refused by name.
-fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), (nets, ridge): (bool, bool)) {
+fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), ridge: bool) {
     let (want, corners) = by_hand(lines(wall, i), lines(roof, j));
+    let nets = all_left(wall, roof, i, j);
     let bar = bar(wall, roof);
     let stands = Frame::new(Point3::new(-15., -10., -10.), Vec3::Z, Vec3::X).unwrap();
     let size = [35., 50., 40.].map(Length::from_mm);
@@ -249,7 +250,7 @@ fn all(rows: Vec<Row>, ridge: bool) {
     for (wall, roof, i, j, want) in rows {
         let (hand, _) = by_hand(lines(&wall, i), lines(&roof, j));
         assert!((hand - want).abs() < 1e-4, "{i:?} {j:?}: {hand}, {want}");
-        moves(&wall, &roof, i, j, (all_left(&wall, &roof, i, j), ridge));
+        moves(&wall, &roof, i, j, ridge);
     }
 }
 
@@ -311,15 +312,17 @@ fn two_runs_moved_alike_past_a_ridge_do_not_stop_in_silence() {
     );
 }
 
-/// The move as before is wrong here, 2064.79833, 1811.50668 and 2123.84707: to stop must not hand it on without a word. Right by hand, or refused by name.
+/// The moves as before were wrong here, 2064.79833, 1811.50668 and 2123.84707: to stop must not hand such a body on without a
+/// word. In the first two the edge at the corner that closes first is taken alone (#4587), and both build. The third is right by hand or refused
+/// by name.
 #[test]
 fn a_wrong_body_as_before_is_not_handed_on_where_a_move_stops() {
     let rises = vec![[-15., 8.], [-1., 8.], [1., 11.], [10., 11.]];
     let dips = vec![[-20., 10.], [-1., 8.5], [1., 8.6], [12., 10.]];
-    for (wall, roof, i, j, hand) in [
-        (widens(), rises, (1, 1.0), (1, 0.3), 2_070.640_12),
-        (widens(), falls(), (0, 1.0), (1, 0.3), 1_818.706_61),
-        (widens(), dips, (1, 1.0), (2, 1.0), 2_123.868_28),
+    for (wall, roof, i, j, hand, builds) in [
+        (widens(), rises, (1, 1.0), (1, 0.3), 2_070.640_12, true),
+        (widens(), falls(), (0, 1.0), (1, 0.3), 1_818.706_61, true),
+        (widens(), dips, (1, 1.0), (2, 1.0), 2_123.868_28, false),
     ] {
         let (want, _) = by_hand(lines(&wall, i), lines(&roof, j));
         assert!((want - hand).abs() < 1e-4, "{want}");
@@ -335,7 +338,7 @@ fn a_wrong_body_as_before_is_not_handed_on_where_a_move_stops() {
             });
             match made {
                 Ok(made) => assert!((vol(&made.body) - want).abs() < 1e-3, "{}", vol(&made.body)),
-                Err(e) => assert!(format!("{e:?}").contains("PastFold"), "{e:?}"),
+                Err(e) => assert!(!builds && format!("{e:?}").contains("PastFold"), "{e:?}"),
             }
         }
     }
@@ -357,7 +360,7 @@ fn two_runs_moved_alike_go_past_a_fold_between_them() {
     ] {
         let (hand, _) = by_hand(lines(&wall, i), lines(&roof, j));
         assert!((hand - want).abs() < 1e-4, "{i:?} {j:?}: {hand}, {want}");
-        moves(&wall, &roof, i, j, (false, false));
+        moves(&wall, &roof, i, j, false);
     }
 }
 
@@ -367,7 +370,7 @@ fn two_runs_moved_unlike_go_past_a_fold_between_them() {
     let (wall, roof, i, j) = (widens(), falls(), (0, 1.49), (1, 0.01));
     let (hand, _) = by_hand(lines(&wall, i), lines(&roof, j));
     assert!((hand - 1_898.512_719).abs() < 1e-4, "{hand}");
-    moves(&wall, &roof, i, j, (false, false));
+    moves(&wall, &roof, i, j, false);
 }
 
 /// The roof of #4799: it falls and rises again, so that the corner of the wall comes past two folds.
@@ -794,5 +797,130 @@ fn two_folds_that_end_at_one_corner_are_refused_by_name() {
                 }
             }
         }
+    }
+}
+
+/// Every order of `all`.
+fn orders<T: Copy>(all: &[T]) -> Vec<Vec<T>> {
+    let Some((&first, rest)) = all.split_first() else {
+        return vec![Vec::new()];
+    };
+    let mut out = Vec::new();
+    for order in orders(rest) {
+        for at in 0..=order.len() {
+            let mut order = order.clone();
+            order.insert(at, first);
+            out.push(order);
+        }
+    }
+    out
+}
+
+/// Runs of one outline by number, each with its distance outward.
+type Moved<'a> = &'a [(usize, f64)];
+
+/// Runs of the wall and runs of the roof moved in one call, in every order, on the bar and the pocket of its shape, and with
+/// `nets` on spline copies of both, proved and sampled, each of `ways`: the volume `want` and the corners by hand.
+fn together(
+    (wall, roof): (&Prof, &Prof),
+    (i, j): (Moved, Moved),
+    want: f64,
+    (ways, nets): (&[PastEnd], bool),
+) {
+    let out = |p: &Prof, moved: Moved| {
+        let mut l = lines(p, (0, 0.0));
+        for &(run, d) in moved {
+            l[run][1] += d * (1.0 + l[run][0] * l[run][0]).sqrt();
+        }
+        l
+    };
+    let (hand, corners) = by_hand(out(wall, i), out(roof, j));
+    assert!((hand - want).abs() < 1e-5, "{i:?} {j:?}: {hand}, {want}");
+    let bar = bar(wall, roof);
+    let stands = Frame::new(Point3::new(-15., -10., -10.), Vec3::Z, Vec3::X).unwrap();
+    let size = [35., 50., 40.].map(Length::from_mm);
+    let pocket = run(Proofs::Prove, |cx| {
+        let block = scx_make::block(&stands, size, cx).unwrap().body;
+        boolean(&block, &bar, BooleanOp::Subtract, cx).unwrap().body
+    });
+    for (body, into, want) in [(&bar, 1.0, want), (&pocket, -1.0, 70_000.0 - want)] {
+        let walls = (i.iter()).map(|&(run, d)| (face(body, wall, run, Vec3::Y, into), d));
+        let roofs = (j.iter()).map(|&(run, d)| (face(body, roof, run, Vec3::Z, into), d));
+        let asks: Vec<(FaceId, f64)> = walls.chain(roofs).collect();
+        let on_nets = nets.then(|| ("nets", on_nets(body)));
+        for (on, body) in [("flat", body.clone())].into_iter().chain(on_nets) {
+            for asks in orders(&asks) {
+                for p in [Proofs::Prove, Proofs::Sample] {
+                    for &way in ways {
+                        let said = format!("{on} {into} {p:?} {asks:?} {way:?}");
+                        let asks: Vec<_> = (asks.iter())
+                            .map(|&(f, d)| (f, Length::from_mm(into * d)))
+                            .collect();
+                        let made = run(p, |cx| {
+                            let made = offset_faces_with(&body, &asks, Join::Extend, way, cx);
+                            let made = made.unwrap_or_else(|e| panic!("{said}: {e:?}")).body;
+                            let whole = check(&made, cx, Scope::Full).unwrap();
+                            assert!(whole.is_clean(), "{said}");
+                            made
+                        });
+                        let got = vol(&made);
+                        assert!((got - want).abs() < 1e-4, "{said}: {got} for {want}");
+                        for c in &corners {
+                            let near = made.vertices().map(|v| v.point().distance(*c));
+                            let near = near.fold(f64::INFINITY, f64::min);
+                            assert!(near < 1e-5, "{said}: no corner at {c:?}, {near} off");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const EVERY: [PastEnd; 3] = [PastEnd::Stop, PastEnd::CutThrough, PastEnd::AsBefore];
+
+/// The wall goes out by 1.2 while both roof runs at the valley go up: its corner passes the valley, in every order of the
+/// three. 1863.451274 came out, without a word: the slant went on down to the floor. By less, the corner passes the
+/// valley and stays over the floor on that slant, or doesn't reach the valley.
+#[test]
+fn a_wall_goes_out_past_a_valley_whose_runs_both_move() {
+    for (wall, roofs, want) in [
+        (1.2, vec![(1, 0.3), (2, 0.25)], 1_876.509_902),
+        (1.2, vec![(1, 0.25), (2, 0.25)], 1_874.156_585),
+        (0.5, vec![(1, 0.3), (2, 0.25)], 1_749.776_812),
+        (0.3, vec![(1, 0.3), (2, 0.25)], 1_716.717_357),
+        (0.1, vec![(1, 0.3), (2, 0.25)], 1_685.068_671),
+    ] {
+        let (profiles, moves) = ((&widens(), &falls()), (&[(0, wall)][..], &roofs[..]));
+        // Every choice and the spline copies on the first only: this takes long.
+        let first = (wall, roofs[0].1) == (1.2, 0.3);
+        let ways = if first { &EVERY[..] } else { &EVERY[..1] };
+        together(profiles, moves, want, (ways, first));
+    }
+}
+
+/// With the run before them going up too.
+#[test]
+fn a_wall_goes_out_past_a_valley_as_the_whole_roof_goes_up() {
+    let roofs = [(0, 0.25), (1, 0.25), (2, 0.25)];
+    let (profiles, moves) = ((&widens(), &falls()), (&[(0, 1.2)][..], &roofs[..]));
+    together(profiles, moves, 1_906.860_879, (&[PastEnd::Stop], false));
+}
+
+/// The roof's slanted run goes out past the wall's ridge, and the wall's run past that ridge bounds it there. To cut through is
+/// to end on that one. It was refused, and the refusal named the other choice, which is refused there too.
+#[test]
+fn a_cut_through_past_a_ridge_ends_on_the_next_run() {
+    let rises = vec![[-15., 8.], [-1., 8.], [1., 11.], [10., 11.]];
+    let dips = vec![[-20., 10.], [-1., 8.5], [1., 8.6], [12., 10.]];
+    for (roof, by, want) in [
+        (&rises, 1.0, 1_769.516_096),
+        (&rises, 2.0, 1_855.782_192),
+        (&dips, 0.3, 1_706.051_191),
+    ] {
+        let moves = (&[(1, by)][..], &[(1, by)][..]);
+        let ways = [PastEnd::CutThrough, PastEnd::AsBefore];
+        // The two others are refused on spline copies, as before there was a choice (`EdgeVanishes`).
+        together((&narrows(), roof), moves, want, (&ways, by < 1.0));
     }
 }

@@ -336,7 +336,6 @@ enum Walls {
 }
 
 /// The search of [`wall_room`] and [`face_offset_room`].
-#[allow(clippy::too_many_lines)]
 fn search(
     body: &Brep,
     open: &[FaceId],

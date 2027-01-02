@@ -454,7 +454,6 @@ type FaceItem<'b> = (Face<'b>, bool);
 
 /// The parameters of a shell (514): its faces, with their vertex list, edge list, loops and
 /// faces written first.
-#[allow(clippy::too_many_lines)]
 fn shell(
     w: &mut W,
     b: &Brep,

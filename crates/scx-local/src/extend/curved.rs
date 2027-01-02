@@ -73,7 +73,7 @@ use scx_num::invert::Inversion;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{
-    Aim, GapError, GeodesicOffsetError, HoldError, Ray, Short, Side, curve_surface_gap,
+    Aim, GapError, GeodesicOffsetError, HoldError, PastSide, Ray, Short, Side, curve_surface_gap,
     extend_to_hold, geodesic_end, geodesic_from, geodesic_leaves, geodesic_offset, spans_period,
 };
 
@@ -99,6 +99,12 @@ const GROWTH: f64 = 1.0 + REACH;
 /// Even steps along the picked edge between the geodesics a surface is continued to hold: the
 /// offset's own first stations ([`scx_surface::geodesic_offset`]).
 const HELD_STEPS: u32 = 16;
+
+/// How far past a side of the box the moved edge's geodesics may end, where the surface is not
+/// continued past it (a tube's sharp corner): as far as they are read. The edge is held to the
+/// surface afterwards, to the body's tolerance ([`Grow::moved_edge_gap`], [`Grow::sides_crossed`]),
+/// and one within that is right though it ends past the geodesics' own settling.
+const MOVED_PAST: PastSide = PastSide::Read;
 
 /// Steps read along each new curve of the grown trim, its ends included (33 points), to find
 /// the sides of the box it crosses (the pin's `trim_extend::curved::SAMPLES`): a curve bulging
@@ -1351,6 +1357,7 @@ impl Grow<'_, '_> {
                 *over,
                 dd,
                 side,
+                MOVED_PAST,
                 t10,
                 self.work.budget,
                 self.work.stop,
@@ -1444,6 +1451,7 @@ impl Grow<'_, '_> {
             run.approach(t),
             Length::from_mm(d),
             side,
+            MOVED_PAST,
             Length::from_mm(0.1 * tol),
             self.work.budget,
             self.work.stop,
@@ -1962,6 +1970,7 @@ mod tests {
             Approach::Above,
             Length::from_mm(1.0),
             Side::Left,
+            PastSide::Settled,
             Length::from_mm(1e-6),
             &mut budget,
             &stop,

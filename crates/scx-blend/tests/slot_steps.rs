@@ -10,7 +10,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_blend::{BesideWhy, BlendAsk, BlendOptions, Chamfer, EndStyle, InsertError, Size};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 
 use scx_num::budget::Stop;
@@ -274,13 +274,22 @@ fn a_round_nose_of_the_floor_is_cut_and_a_post_is_not() {
     }
 }
 
-/// The nose that only touches the step: a strip 0.007 wide joins the two there, 1e-5 before the step. It is
-/// one with the floor, and the chamfer takes its tip off, of the copy in splines too.
+/// A nose that only touches the step is no part of the floor: their tops stay two faces (#4023), and the
+/// nose is kept whole as one that stands clear is. From an overlap past the resolution on it is one with the
+/// floor, and the chamfer takes its tip off. The copy in splines is the same.
 #[test]
-fn a_nose_that_touches_the_step_is_cut() {
-    let nose = cylinder([30.0, 2.0, 5.0], [0.0, 0.0, 1.0], 0.6, 14.0);
-    let b = union(&stepped(10.0, 2.6), &nose);
-    takes("touching", &b, equal, 181.25 + cap(0.6, 0.1));
+fn a_nose_is_cut_from_an_overlap_with_the_step_on() {
+    for (over, truth) in [
+        (-2e-5, 181.25),
+        (0.0, 181.25),
+        (9e-6, 181.25),
+        (1.1e-5, 181.25 + cap(0.6, 0.1 - 1.1e-5)),
+        (1e-3, 181.25 + cap(0.6, 0.1 - 1e-3)),
+    ] {
+        let nose = cylinder([30.0, 2.0 + over, 5.0], [0.0, 0.0, 1.0], 0.6, 14.0);
+        let b = union(&stepped(10.0, 2.6), &nose);
+        takes(&format!("over by {over}"), &b, equal, truth);
+    }
 }
 
 /// A front groove narrower or wider than the slot leaves part of the floor as it is, and the slot is not
@@ -488,20 +497,25 @@ fn a_pointed_floor_is_cut() {
     takes("a point", &union(&stepped(10.0, 2.6), &tip), equal, 181.33);
 }
 
-/// All that is charged is enough, but for a cylinder's copy in splines; one unit less and every part of it is a
-/// spent budget, and a stop a stop.
+/// All that is charged is enough, but for a cylinder's copy in splines that is cut; one unit less and every part
+/// of it is a spent budget, and a stop a stop. A grant that ends after the blend is made, as the edges it cut are
+/// read, gives the blend and says that they were not read.
 #[test]
 fn a_short_grant_and_a_stop_are_heard() {
     let b = stepped(10.0, 1.0);
     let slot = slotted(&slab(), 1.0, 40.0);
     let two_lengths = pieces(&slot).map(|e| two(&slot, e, [2.5, 1.5], true));
-    let nose = cylinder([30.0, 2.0, 5.0], [0.0, 0.0, 1.0], 0.6, 14.0);
-    let touching = refined_twin(&union(&stepped(10.0, 2.6), &nose), false);
+    let nosed = |y: f64| {
+        let nose = cylinder([30.0, y, 5.0], [0.0, 0.0, 1.0], 0.6, 14.0);
+        refined_twin(&union(&stepped(10.0, 2.6), &nose), false)
+    };
+    let (touching, overlapping) = (nosed(2.0), nosed(2.05));
     for (b, asks, exact) in [
         (&b, equal(&b), true),
         (&slot, two_lengths.to_vec(), true),
+        (&touching, equal(&touching), true),
         // (with a cylinder put back on its surface a blend needs more than it says it took)
-        (&touching, equal(&touching), false),
+        (&overlapping, equal(&overlapping), false),
     ] {
         let run = |limit: u64, stop: &Stop| {
             let doc = Document::default();
@@ -509,17 +523,23 @@ fn a_short_grant_and_a_stop_are_heard() {
             let mut scratch = Scratch::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
             let done = scx_blend::blend_with(b, &asks, &BlendOptions::default(), &mut cx);
-            (cx.scratch.charged(), done.map(|_| ()))
+            let unread = |w: &Warning| w.kind == WarningKind::BlendCutsUnread;
+            let done = done.map(|d| d.done.report.warnings.iter().any(unread));
+            (cx.scratch.charged(), done)
         };
         let (whole, done) = run(u64::MAX / 2, &Stop::new());
-        done.unwrap();
+        assert!(!done.unwrap());
         if exact {
-            run(whole, &Stop::new()).1.unwrap();
+            assert!(!run(whole, &Stop::new()).1.unwrap());
         }
         let parts = (0..40).map(|i| whole * i / 40).chain([whole - 1]);
         for limit in parts {
-            let short = run(limit, &Stop::new()).1.unwrap_err();
-            assert_eq!(short.kind(), ErrorKind::Exhausted, "{limit}: {short:?}");
+            match run(limit, &Stop::new()).1 {
+                Ok(unread) => assert!(unread, "{limit} of {whole}: a blend that says nothing"),
+                Err(short) => {
+                    assert_eq!(short.kind(), ErrorKind::Exhausted, "{limit}: {short:?}");
+                }
+            }
         }
         let set = Stop::new();
         set.set();
