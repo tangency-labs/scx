@@ -231,6 +231,109 @@ fn said<K>(done: &Done<K>) -> (Vec<usize>, bool) {
     (used.collect(), done.report.warnings.iter().any(gone))
 }
 
+// The top through (0, 0, 10) leaves h = 10 (cos a - sin a) / cos a at x = 10.
+fn wall_limit(h: f64, draft: bool) {
+    both(|b, lid, cx| {
+        let east = side(b, Vec3::X);
+        let zone = b.resolution().zone().mm();
+        assert_eq!(zone, 1e-5);
+        let mut angle = fmath::atan((10. - h) / 10.);
+        if h == zone {
+            // With the rounded normal, 0.7853976633971983 rad gives
+            // 9.99999999991772 nm and its predecessor gives 10.000000003057902 nm.
+            // No angle between them represents equality. Use the retaining side.
+            let height = |a| {
+                // Draft recovers its tilt from the sine of the angle.
+                let tilt = if draft { fmath::asin(fmath::sin(a)) } else { a };
+                let (s, c) = fmath::sin_cos(tilt);
+                10. * (c - s) / c
+            };
+            assert!(height(angle) < zone);
+            angle = angle.next_down();
+            assert!(height(angle) > zone);
+        }
+        let done = if draft {
+            let neutral = Plane::new(Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap());
+            draft_faces(b, &[lid], &neutral, UnitVec3::X, angle, cx)
+                .unwrap()
+                .kind()
+        } else {
+            move_faces(b, &[lid], turn(0., angle), cx).unwrap()
+        };
+        let body = &done.body;
+        let volume = valid(body, cx);
+        let want = 500. + 50. * h; // width 10 times the trapezoid under the requested top
+        let counts = (
+            body.faces().len(),
+            body.edges().len(),
+            body.vertices().len(),
+        );
+        assert_eq!(done.changes.faces.kept(lid), [lid]);
+        let z = if h < zone {
+            assert_eq!(counts, (5, 9, 6));
+            assert_eq!(done.changes.faces.removed, [east]);
+            assert!(done.changes.faces.kept(east).is_empty());
+            assert_eq!(said(&done), (vec![1], true));
+            let [removed] = body.removed() else {
+                panic!("expected one removal");
+            };
+            assert_eq!(removed.how, scx_brep::op::Removal::Collapsed);
+            assert!(removed.owed.is_none());
+            assert!(removed.bound.is_finite() && removed.bound > 0.);
+            assert!((volume - want).abs() <= removed.bound);
+            0.
+        } else {
+            assert_eq!(counts, (6, 12, 8));
+            assert!(done.changes.faces.removed.is_empty());
+            assert_eq!(done.changes.faces.kept(east), [east]);
+            assert_eq!(said(&done), (vec![], false));
+            assert!(body.removed().is_empty());
+            close(volume, want);
+            h
+        };
+        // Both ends of the top's far edge must reach the foot or the retained wall.
+        let at = |p: Point3, y| {
+            let height_ok = if z == 0. { p.z == 0. } else { p.z >= zone };
+            height_ok && p.distance(Point3::new(10., y, z)) < 32. * f64::EPSILON * 10.
+        };
+        assert!(body.face(lid).unwrap().uses().any(|u| {
+            let a = u.start().point();
+            let b = u.end().point();
+            (at(a, 0.) && at(b, 10.)) || (at(a, 10.) && at(b, 0.))
+        }));
+    });
+}
+
+#[test]
+fn turn_removes_an_8_nm_wall() {
+    wall_limit(8e-6, false);
+}
+
+#[test]
+fn turn_keeps_a_nominal_10_nm_wall() {
+    wall_limit(1e-5, false);
+}
+
+#[test]
+fn turn_keeps_a_12_nm_wall() {
+    wall_limit(12e-6, false);
+}
+
+#[test]
+fn draft_removes_an_8_nm_wall() {
+    wall_limit(8e-6, true);
+}
+
+#[test]
+fn draft_keeps_a_nominal_10_nm_wall() {
+    wall_limit(1e-5, true);
+}
+
+#[test]
+fn draft_keeps_a_12_nm_wall() {
+    wall_limit(12e-6, true);
+}
+
 /// The far side of the top comes to stand `h` over the foot, or as much under it.
 #[test]
 fn a_side_thinner_than_the_resolution_goes_with_a_warning() {
