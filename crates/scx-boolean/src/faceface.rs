@@ -7082,8 +7082,8 @@ fn join_at_nodes(
 /// periodic box's seam (the box is one period), which the curve crosses, on a face whose own
 /// boundary has no edge there (a seam a Boolean dropped). In space it is one curve, joined as at a
 /// seam node; its pcurves join where they meet in uv a whole number of periods apart (75 §13.85d,
-/// [`rim_join`]). Each search for a pair scans the arcs twice over: a unit and a stop poll a search
-/// (PF1443).
+/// [`rim_join`]). Each search for a pair scans the arcs twice over: a unit, one more for each pair it
+/// passes over, and a stop poll a search (PF1443).
 ///
 /// A pair that meets but cannot be joined (a net's side beside a marched cubic, of unlike degrees)
 /// stays two arcs, and the search goes on to the pairs after it. A join renumbers the arcs, so the
@@ -7102,7 +7102,7 @@ fn join_across_rims(
 ) -> Result<(), SsiError> {
     let mut apart: Vec<(usize, usize)> = Vec::new();
     loop {
-        budget.charge(1)?;
+        budget.charge(1 + apart.len() as u64)?;
         stop.check()?;
         let Some((i, j, shift)) = rim_join(arcs, seams, tol, &apart) else {
             break;
@@ -7481,90 +7481,109 @@ fn worse(a: Option<Measured>, b: Option<Measured>) -> Option<Measured> {
     }
 }
 
-/// The first arc `i` ending across a rim where arc `j` of the same contact starts across one at the same point
-/// (within `tol` in space), with each side's pcurve of `j` to be moved by the whole periods
-/// of `seams` (each side's periods, where its box spans one and its face keeps no seam
-/// edge) that bring its start to `i`'s end. `None` when no two arcs meet so, or a side's
-/// pcurves stand apart by other than whole periods (a bounded NURBS face's rims, which its
-/// kept seam edge cuts at instead), or where they meet with no period moved and another open
-/// arc's rim end lies within `tol` of the point too. The pairs of `apart`, found before and not
-/// to be joined, are passed over.
+/// What each side's pcurve of `b` is moved by to run on from `a`'s end, across a rim: the whole
+/// periods of `seams` (each side's periods, where its box spans one and its face keeps no seam edge)
+/// that bring its start there. With it, whether any side's pcurves were compared: a side where either
+/// arc has none says nothing. `None` where a side's pcurves stand apart by other than whole periods
+/// (a bounded NURBS face's rims, which its kept seam edge cuts at instead).
+fn periods_on(a: &Arc3, b: &Arc3, seams: [[Option<f64>; 2]; 2]) -> Option<([Point2; 2], bool)> {
+    let whole = |g: f64, per: Option<f64>| per.map_or(0.0, |per| (g / per).round() * per);
+    let mut shift = [Point2::new(0.0, 0.0); 2];
+    let mut compared = false;
+    for ((sh, [pu, pv]), (p, q)) in shift
+        .iter_mut()
+        .zip(seams)
+        .zip(a.pcurves.iter().zip(&b.pcurves))
+    {
+        let (Some(p), Some(q)) = (p, q) else {
+            continue;
+        };
+        let [eu, ev] = p.point(p.domain().max(), Approach::Above).ok()?;
+        let [su, sv] = q.point(q.domain().min(), Approach::Above).ok()?;
+        *sh = Point2::new(whole(eu - su, pu), whole(ev - sv, pv));
+        if !uv_meet([eu, ev], [su + sh.x, sv + sh.y]) {
+            return None;
+        }
+        compared = true;
+    }
+    Some((shift, compared))
+}
+
+/// The first arc `i` ending across a rim where arc `j` of the same contact starts across one at the
+/// same point (within `tol` in space), with each side's pcurve of `j` to be moved by the whole
+/// periods of `seams` that bring its start to `i`'s end ([`periods_on`]). `None` when no two arcs
+/// meet so, or a side's pcurves stand apart by other than whole periods, or the point is a junction.
+/// The pairs of `apart`, found before and not to be joined, are passed over.
 ///
-/// That last test (row PF8326) reads places in space alone: the other end counts whatever its
-/// contact and its uv are, and so does the far end of `i` or `j` itself, so an arc that comes
-/// back to within `tol` of where it starts is left apart, however short. The point is then a
-/// junction of the section, and keeping it splits a curve at most where one could run on. The
-/// wall of an oblique tube meets the ball about its end circle's centre in that circle and half
-/// its mirror image, which leaves it at the wall's seam: the half circle joined to the arc of
-/// the circle passed its own end point on the way, and a point cuts a section once. Two arcs
-/// that meet a period apart are one curve cut at a seam, and join whatever else ends there.
+/// Where `i` and `j` meet with no period moved, another open arc's rim end within `tol` of the point
+/// makes it a junction. That test (row PF8326) reads places in space alone: the other end counts
+/// whatever its contact and its uv are, and so does the far end of `i` or `j` itself, so an arc that
+/// comes back to within `tol` of where it starts is left apart, however short. Keeping the point
+/// splits a curve at most where one could run on. The wall of an oblique tube meets the ball about
+/// its end circle's centre in that circle and half its mirror image, which leaves it at the wall's
+/// seam: the half circle joined to the arc of the circle passed its own end point on the way, and a
+/// point cuts a section once.
+///
+/// Two arcs that meet a period apart are one curve cut at a seam, and join whatever else ends there,
+/// unless it could go on there as well: a third arc that starts there as `j` does and runs on from
+/// `i`, or ends there as `i` does and runs on into `j`, of their contact and with pcurves that meet
+/// too. Two curves cross on the seam then, and the first pair found may turn from one into the other
+/// (#4808). Such an arc counts also where its curve could not be joined; one without a pcurve to
+/// compare does not.
 fn rim_join(
     arcs: &[Arc3],
     seams: [[Option<f64>; 2]; 2],
     tol: f64,
     apart: &[(usize, usize)],
 ) -> Option<(usize, usize, [Point2; 2])> {
-    let end = |a: &Arc3, last: bool| {
-        let d = a.curve.domain();
-        a.curve
-            .point(if last { d.max() } else { d.min() }, Approach::Above)
-            .ok()
-    };
-    let uv = |n: &NurbsCurve<2>, last: bool| {
-        let d = n.domain();
-        n.point(if last { d.max() } else { d.min() }, Approach::Above)
-            .ok()
-    };
-    for (i, a) in arcs.iter().enumerate() {
-        if a.closed || !a.rims[1] {
+    // Where each open arc starts, and ends, across a rim.
+    let ends: Vec<[Option<[f64; 3]>; 2]> = arcs
+        .iter()
+        .map(|a| {
+            let d = a.curve.domain();
+            let at = |t: f64| a.curve.point(t, Approach::Above).ok();
+            [(a.rims[0], d.min()), (a.rims[1], d.max())]
+                .map(|(rim, t)| (rim && !a.closed).then(|| at(t)).flatten())
+        })
+        .collect();
+    let all = || arcs.iter().zip(&ends).enumerate();
+    let meet =
+        |p: Option<[f64; 3]>, q: Option<[f64; 3]>| p.zip(q).is_some_and(|(p, q)| dist(p, q) <= tol);
+    // Whether `b`'s start is seen to run on from `a`'s end, where the two meet.
+    let runs_on =
+        |a: &Arc3, b: &Arc3| periods_on(a, b, seams).is_some_and(|(_, compared)| compared);
+    for (i, (a, &[_, p])) in all() {
+        if p.is_none() {
             continue;
         }
-        let Some(p) = end(a, true) else { continue };
-        for (j, b) in arcs.iter().enumerate() {
+        for (j, (b, &[q, _])) in all() {
             // Only arcs of one contact join (the pin's `join_arcs`, row PF2262).
-            if i == j || b.closed || !b.rims[0] || b.contact != a.contact {
+            if i == j || b.contact != a.contact || !meet(p, q) || apart.contains(&(i, j)) {
                 continue;
             }
-            if apart.contains(&(i, j)) {
+            let Some((shift, _)) = periods_on(a, b, seams) else {
                 continue;
-            }
-            if !end(b, false).is_some_and(|q| dist(p, q) <= tol) {
-                continue;
-            }
-            let mut shift = [Point2::new(0.0, 0.0); 2];
-            let mut whole = true;
-            for ((sh, [pu, pv]), (pc, qc)) in shift
-                .iter_mut()
-                .zip(seams)
-                .zip(a.pcurves.iter().zip(&b.pcurves))
-            {
-                let (Some(pc), Some(qc)) = (pc, qc) else {
-                    continue;
-                };
-                let (Some([eu, ev]), Some([su, sv])) = (uv(pc, true), uv(qc, false)) else {
-                    whole = false;
-                    break;
-                };
-                let k = |g: f64, per: Option<f64>| per.map_or(0.0, |per| (g / per).round() * per);
-                *sh = Point2::new(k(eu - su, pu), k(ev - sv, pv));
-                whole &= uv_meet([eu, ev], [su + sh.x, sv + sh.y]);
-            }
+            };
             // No side moved by a period: `a` and `b` meet at one uv of each face, across no
             // seam. Another rim end there, of a third arc or of these two, makes it a junction.
             let still = shift.iter().all(|d| d.x == 0.0 && d.y == 0.0);
             let junction = || {
-                arcs.iter().enumerate().any(|(k, c)| {
-                    !c.closed
-                        && [false, true].into_iter().zip(c.rims).any(|(last, rim)| {
-                            rim && (k, last) != (i, true)
-                                && (k, last) != (j, false)
-                                && end(c, last).is_some_and(|q| dist(p, q) <= tol)
-                        })
+                all().any(|(k, (_, &[start, end]))| {
+                    (k != j && meet(p, start)) || (k != i && meet(p, end))
                 })
             };
-            if whole && !(still && junction()) {
-                return Some((i, j, shift));
+            let another = || {
+                all().any(|(k, (c, &[start, end]))| {
+                    k != i
+                        && k != j
+                        && c.contact == a.contact
+                        && ((meet(p, start) && runs_on(a, c)) || (meet(end, q) && runs_on(c, b)))
+                })
+            };
+            if (still && junction()) || another() {
+                continue;
             }
+            return Some((i, j, shift));
         }
     }
     None
@@ -20990,6 +21009,43 @@ mod rim_join_tests {
         assert_eq!(joined(&[a.clone(), back(&on)]), None);
         assert_eq!(joined(&[a, back(&past)]), Some((0, 1)));
     }
+
+    /// Two arcs that meet across a seam stay apart where a third could go on there as well, out of
+    /// the first or into the second, wherever it stands among them. One of another contact, one
+    /// whose pcurve doesn't meet theirs, and one without a pcurve could not.
+    #[test]
+    fn arcs_meeting_across_a_seam_join_where_no_third_goes_on_there() {
+        let whole = [[Some(1.0), None], [None, None]];
+        let (from, into) = (
+            |contact| arc(0.0, contact, true),
+            |contact| arc(1.0, contact, false),
+        );
+        let (a, b) = (
+            along(from(Contact::Transversal), 0.5, 1.0),
+            along(into(Contact::Transversal), 0.0, 0.5),
+        );
+        let thirds = [
+            (along(into(Contact::Transversal), 0.0, 0.25), true),
+            (along(into(Contact::Transversal), 1.0, 1.25), true),
+            (along(from(Contact::Transversal), 0.75, 1.0), true),
+            (along(from(Contact::Transversal), 0.25, 0.0), true),
+            (along(into(Contact::Transversal), 0.25, 0.5), false),
+            (along(from(Contact::Transversal), 0.5, 0.75), false),
+            (along(into(Contact::Tangent), 0.0, 0.25), false),
+            (along(from(Contact::Tangent), 0.75, 1.0), false),
+            (into(Contact::Transversal), false),
+            (from(Contact::Transversal), false),
+        ];
+        for (n, (c, goes_on)) in thirds.iter().enumerate() {
+            for at in 0..3 {
+                let mut arcs = vec![a.clone(), b.clone()];
+                arcs.insert(at, c.clone());
+                let pair = [(1, 2), (0, 2), (0, 1)][at];
+                let found = rim_join(&arcs, whole, 1e-9, &[]).map(|(i, j, _)| (i, j));
+                assert_eq!(found, (!goes_on).then_some(pair), "third {n} at {at}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -23137,25 +23193,30 @@ mod rim_pairs_tests {
             .into()
     }
 
-    /// The straight branch of `degree` at height `y` of the flat square from `x0` to `x1`,
-    /// rim to rim.
-    fn branch((degree, y, [x0, x1]): (usize, f64, [f64; 2]), certificate: &Certificate) -> Branch {
+    /// A straight branch: its degree, its two ends in the flat square, and what its first image
+    /// is moved by along `u`.
+    type Straight = (usize, [[f64; 2]; 2], f64);
+
+    /// The branch `of`, rim to rim.
+    fn branch((degree, [p, q], du): Straight, certificate: &Certificate) -> Branch {
         let knots = [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat();
         let kv = KnotVector::new(degree, knots).unwrap();
         // Ends to the bit, so that arcs meet at one point.
-        let xs: Vec<f64> = (0..=degree)
+        let at: Vec<[f64; 2]> = (0..=degree)
             .map(|i| match i {
-                0 => x0,
-                i if i == degree => x1,
-                i => x0 + (x1 - x0) * i as f64 / degree as f64,
+                0 => p,
+                i if i == degree => q,
+                i => [0, 1].map(|k| p[k] + (q[k] - p[k]) * i as f64 / degree as f64),
             })
             .collect();
-        let uv = NurbsCurve::new(kv.clone(), xs.iter().map(|&x| [x, y]).collect(), None).unwrap();
-        let uv = Curve2::Nurbs(Arc::new(uv));
-        let space = xs.iter().map(|&x| [x, y, 0.0]).collect();
+        let image = |du: f64| {
+            let uv = at.iter().map(|&[x, y]| [x + du, y]).collect();
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(kv.clone(), uv, None).unwrap()))
+        };
+        let space = at.iter().map(|&[x, y]| [x, y, 0.0]).collect();
         Branch {
+            pcurves: [image(du), image(0.0)],
             curve: Arc::new(NurbsCurve::new(kv, space, None).unwrap()),
-            pcurves: [uv.clone(), uv],
             ends: Ends::Open {
                 start: End::Rim(Rim::A),
                 end: End::Rim(Rim::A),
@@ -23164,8 +23225,9 @@ mod rim_pairs_tests {
         }
     }
 
-    /// The curves [`Found::traced`] makes of `arcs`, each as its height and its ends in `x`.
-    fn curves(arcs: &[(usize, f64, [f64; 2])]) -> Vec<(f64, [f64; 2])> {
+    /// The ends of each curve [`Found::traced`] makes of `arcs`, in its order, and the work it
+    /// charges. The first image has a seam each `period` along `u`.
+    fn traced(arcs: &[Straight], period: Option<f64>) -> (Vec<[[f64; 2]; 2]>, u64) {
         let (x, up) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         let flat = patch([0.0; 3], x, up);
         // A crossing's certificate, from a wall that crosses the square.
@@ -23189,24 +23251,38 @@ mod rim_pairs_tests {
         let certificate = met.branches[0].certificate.clone();
         met.nodes.clear();
         met.branches = arcs.iter().map(|&a| branch(a, &certificate)).collect();
+        let before = budget.used();
         let found = Found::traced(
             met,
             res,
-            [[None; 2]; 2],
+            [[period, None], [None; 2]],
             [&flat, &flat],
             (None, None, false),
             &mut budget,
             &stop,
         )
         .unwrap();
-        found
-            .curves
-            .iter()
-            .map(|(c, closed)| {
-                assert!(!closed);
-                let [p, q] = [c.span.min(), c.span.max()].map(|t| c.curve.point(t));
-                (p.y, [p.x, q.x])
+        let ends = |(c, closed): &(super::IntersectionCurve, bool)| {
+            assert!(!closed);
+            [c.span.min(), c.span.max()].map(|t| {
+                let p = c.curve.point(t);
+                [p.x, p.y]
             })
+        };
+        let curves = found.curves.iter().map(ends).collect();
+        (curves, budget.used() - before)
+    }
+
+    /// The curves made of level `arcs` that meet across no seam, each as its height and its ends
+    /// in `x`.
+    fn curves(arcs: &[(usize, f64, [f64; 2])]) -> Vec<(f64, [f64; 2])> {
+        let level =
+            |&(degree, y, [x0, x1]): &(usize, f64, [f64; 2])| (degree, [[x0, y], [x1, y]], 0.0);
+        let arcs: Vec<Straight> = arcs.iter().map(level).collect();
+        let (curves, _) = traced(&arcs, None);
+        curves
+            .iter()
+            .map(|&[[x0, y], [x1, _]]| (y, [x0, x1]))
             .collect()
     }
 
@@ -23244,5 +23320,80 @@ mod rim_pairs_tests {
         ];
         let want = [(0.75, [0.0, 1.0]), (0.25, [0.0, 0.5]), (0.25, [0.5, 1.0])];
         assert_eq!(curves(&arcs), want);
+    }
+
+    /// A line that runs up to the seam at (0.5, 0.1) and a cubic that goes on past it: of unlike
+    /// degrees, never joined.
+    const UNLIKE: [Straight; 2] = [
+        (1, [[0.25, 0.1], [0.5, 0.1]], 0.5),
+        (3, [[0.5, 0.1], [0.75, 0.1]], -0.5),
+    ];
+
+    /// `0..n` in each order.
+    fn orders(n: usize) -> Vec<Vec<usize>> {
+        (0..n).fold(vec![Vec::new()], |all, i| {
+            let put = |o: &Vec<usize>, at| [&o[..at], &[i], &o[at..]].concat();
+            (all.iter())
+                .flat_map(|o| (0..=o.len()).map(move |at| put(o, at)))
+                .collect()
+        })
+    }
+
+    /// Two curves cross on the seam: the level one is a line up to it and a cubic past it, the
+    /// steep one a line on both sides. Each line that arrives could go on as the steep line, and
+    /// joined to the level one it turned a corner. All arcs stay as they are, in each order, also
+    /// where one of the two curves ends at the crossing, and whether or not a pair that cannot be
+    /// joined is found before.
+    #[test]
+    fn arcs_that_cross_on_a_seam_stay_apart_in_each_order() {
+        let p = [0.5, 0.6];
+        let level = (1, [[0.25, 0.6], p], 0.5);
+        let level_on = (3, [p, [0.75, 0.6]], -0.5);
+        let steep = (1, [[0.25, 0.35], p], 0.5);
+        let steep_on = (1, [p, [0.75, 0.85]], -0.5);
+        let crossings = [
+            &[level, steep_on, level_on, steep][..],
+            &[level, steep_on, level_on],
+            &[level, steep_on, steep],
+        ];
+        // The orders in which some arcs became one, past the unlike pair and without it.
+        let joined = [&UNLIKE[..], &[]].map(|before| {
+            crossings.map(|arcs| {
+                let in_order = |o: &Vec<usize>| {
+                    let arcs = o.iter().map(|&k| arcs[k]);
+                    let arcs: Vec<Straight> = before.iter().copied().chain(arcs).collect();
+                    let apart: Vec<_> = arcs.iter().map(|&(_, ends, _)| ends).collect();
+                    traced(&arcs, Some(1.0)).0 != apart
+                };
+                orders(arcs.len()).iter().filter(|&o| in_order(o)).count()
+            })
+        });
+        assert_eq!(joined, [[0; 3]; 2], "of 24, 6 and 6 orders");
+    }
+
+    /// A curve cut at the seam is one again, past a pair that cannot be joined, where nothing else
+    /// could go on there.
+    #[test]
+    fn a_curve_cut_at_a_seam_is_joined_past_a_pair_that_cannot_be() {
+        let (from, p, to) = ([0.25, 0.35], [0.5, 0.6], [0.75, 0.85]);
+        let steep = [(1, [from, p], 0.5), (1, [p, to], -0.5)];
+        let (curves, _) = traced(&[UNLIKE, steep].concat(), Some(1.0));
+        let [line, cubic] = UNLIKE.map(|(_, ends, _)| ends);
+        assert_eq!(curves, [line, cubic, [from, to]]);
+    }
+
+    /// A search is charged a unit, and one more for each pair it passes over.
+    #[test]
+    fn a_search_is_charged_for_the_pairs_it_passes_over() {
+        for pairs in 0..5_u64 {
+            let at = |k: u64| {
+                let up = 0.1 * k as f64;
+                UNLIKE.map(|(degree, ends, du)| (degree, ends.map(|[x, y]| [x, y + up]), du))
+            };
+            let arcs: Vec<Straight> = (0..pairs).flat_map(at).collect();
+            let (curves, work) = traced(&arcs, Some(1.0));
+            assert_eq!(curves.len(), arcs.len());
+            assert_eq!(work, (0..=pairs).map(|passed| 1 + passed).sum::<u64>());
+        }
     }
 }
