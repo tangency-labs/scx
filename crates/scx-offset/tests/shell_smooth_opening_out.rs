@@ -764,22 +764,6 @@ fn post_in_pieces(v: &[[f64; 3]], pieces: u32, stored: Stored) -> Brep {
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
-/// `b` shelled `t` outward with the face at `at` open is refused in both modes, with that face and a wall's.
-fn refused_by_name(name: &str, b: &Brep, at: [f64; 3], t: f64) {
-    for proofs in [Proofs::Prove, Proofs::Sample] {
-        let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let foot = face_at(b, at);
-        let made = shell(b, &[foot], mm(t), Join::Extend, &mut cx).map(|d| vol(&d.body));
-        let Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. })) = made
-        else {
-            panic!("{name}, {proofs:?}: {made:?}");
-        };
-        assert!(faces.len() == 2 && faces[0] == foot, "{name}: {faces:?}");
-    }
-}
-
 /// The foot of a hollow post and of a leaning one open, both its edges cut into pieces, 480 of them each as straight as a line to the
 /// resolution: both walls end square, by hand, also where the edges are ellipses that are circles to the resolution, or are stored
 /// as nets. 480 pieces stored as nets leave the slab no side to stand on: refused by name, never built slanting (1404.647 for
