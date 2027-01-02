@@ -981,6 +981,10 @@ impl Search<'_, '_> {
                 _ => out.points.push(pair(s.start())),
             }
         }
+        // The list is in order to within its sort's band only: of a range split at a point a hair from
+        // its start, the part from the point can stand first.
+        looks.take::<CurveError>(out.ranges.len(), self.budget, self.stop)?;
+        (out.ranges).sort_by(|[x, _], [y, _]| x.t[0].total_cmp(&y.t[0]));
         let mut run: Option<[[f64; 2]; 2]> = None;
         for [s, e] in &out.ranges {
             let (lo, hi) = (s.t[1].min(e.t[1]), s.t[1].max(e.t[1]));
