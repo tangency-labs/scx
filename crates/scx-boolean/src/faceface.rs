@@ -10355,8 +10355,8 @@ fn pairs<'o>(
                 }
                 // A tangent cross bore (#652). The sampled march places the section as
                 // before. Its samples cannot say how far the crossing runs beside the
-                // node, so ask the proved march for that measurement alone. A missing
-                // certificate leaves the vertex at its measured gap as before.
+                // node, so ask the proved march for that measurement alone. Where it refuses the
+                // pair, the vertex stays at its measured gap as before.
                 // perf: one additional trace only for sampled cylinders with a crossing node.
                 let read = if matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_))) {
                     node_runs::read_at_crossing(&traced, &mut || {
@@ -10368,15 +10368,17 @@ fn pairs<'o>(
                 };
                 if let Some(read) = read {
                     if read {
-                        // At most half of what is left, so that this alone never spends the
-                        // grant. What it does spend is the Boolean's: a grant that would just
-                        // have held the rest may not hold it after this.
-                        let mut own = Budget::new(budget.remaining() / 2);
-                        let proved =
-                            general::intersect(na, &wa, nb, &wb, acc, res, within, &mut own, stop);
-                        budget.record(own.used().min(own.limit()));
-                        match proved {
+                        // On the Boolean's own budget. Where that runs out the Boolean is out of
+                        // budget: it never makes a body without its run for it (PF6291).
+                        match general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop) {
                             Ok(proved) => out.keep_node_runs([fa, fb], &proved, budget, stop)?,
+                            // Read off the error: a budget can be used up to its last unit and
+                            // still hold. The limit told is the caller's, not a share's.
+                            Err(SsiError::Budget(_)) => {
+                                return Err(BooleanError::Exhausted {
+                                    limit: budget.limit(),
+                                });
+                            }
                             Err(e @ SsiError::Stopped) => {
                                 return Err(BooleanError::of_ssi(e, fa, fb, kinds));
                             }
