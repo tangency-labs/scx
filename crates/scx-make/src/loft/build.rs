@@ -350,14 +350,15 @@ impl Loft {
     }
 
     /// Whether it asks for nothing but the walls: then one between two circles is written as a cone.
-    /// No rule says anything of two free circles, but the lofts made before the last three were there
+    /// No rule says anything of two free circles, but the lofts made before the last four were there
     /// kept their skin where another was asked for, and are to come out so again ([`LoftRules`] says so).
     fn is_plain(&self) -> bool {
         let rules = self.rules;
-        // (the last two rules say nothing of it)
+        // (these three rules say nothing of it)
         let older = rules
             .with_mitre_chords(false)
-            .with_curve_spacing_at_ends(false);
+            .with_curve_spacing_at_ends(false)
+            .with_leave_from_free(false);
         (older == LoftRules::as_saved()
             || rules.curve_spacing
             || rules.cubic_ends

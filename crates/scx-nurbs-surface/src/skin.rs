@@ -1229,26 +1229,29 @@ fn through<const D: usize>(
         }
         Ok(most)
     };
-    let reach = || {
-        (rows.points().iter())
-            .map(|p| p.iter().map(|x| x * x).sum::<f64>().sqrt())
-            .fold(0.0_f64, f64::max)
-            * (1.0 + gamma(D + 2))
-    };
-    let finite = |out: f64| {
+    // The bound below from its parts. Each part is divided by itself, since a product of two small
+    // numbers can vanish where its quotient by a third doesn't; a quotient that vanishes still is less
+    // than the least number, added back.
+    let of = |d_a: f64, d_w: f64, lo: f64| -> Result<f64> {
+        let overflows = SkinError::Through(DeviationError::BoundOverflows);
+        let mut reach = 0.0_f64;
+        for p in rows.points() {
+            reach = reach.max(deviation::norm_up(p).ok_or(overflows)?);
+        }
+        let out = (d_a / lo + reach * (d_w / lo)) * (1.0 + gamma(6)) + 4.0 * f64::from_bits(1);
         if out.is_finite() {
             Ok(out)
         } else {
-            Err(SkinError::Through(DeviationError::BoundOverflows))
+            Err(overflows)
         }
     };
     let (Some(swp), Some(sw)) = (s.weighted_points(), s.weights()) else {
         let (Some(wp), Some(w)) = (rows.weighted_points(), rows.weights()) else {
             return columns(s.points(), rows.points());
         };
-        // The bound below with W' = 1 everywhere, which needs no division.
+        // The bound below with W' = 1 everywhere.
         let d_w = w.iter().fold(0.0_f64, |m, x| m.max((1.0 - x).abs())) * (1.0 + gamma(1));
-        return finite((columns(s.points(), wp)? + reach() * d_w) * (1.0 + gamma(4)));
+        return of(columns(s.points(), wp)?, d_w, 1.0);
     };
     let unit: Vec<f64>;
     let (wp, w) = if let (Some(wp), Some(w)) = (rows.weighted_points(), rows.weights()) {
@@ -1274,5 +1277,5 @@ fn through<const D: usize>(
     if lo.is_nan() || lo <= 0.0 {
         return Err(SkinError::WeightsLost);
     }
-    finite((d_a + reach() * d_w) / lo * (1.0 + gamma(4)))
+    of(d_a, d_w, lo)
 }

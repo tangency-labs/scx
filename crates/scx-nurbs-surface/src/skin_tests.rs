@@ -782,3 +782,61 @@ fn a_surface_is_measured_with_the_weights_of_both() {
         Err(e) => assert_eq!(e, SkinError::WeightsLost),
     }
 }
+
+/// Coordinates whose squares vanish count all the same: sections from (0, 0, z) to (m, 0, z) at z = 0 and
+/// m, of weights 1 / m, have the control columns of the unit square once multiplied out, and are all but
+/// a whole diagonal from it. The expected bounds are the distance at (1, 1), `sqrt(2) (1 - m)`.
+#[test]
+fn a_tiny_section_s_reach_is_not_lost() {
+    let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let square = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 1.0],
+    ];
+    let net = Net::new(2, 2, square).unwrap();
+    for m in [1e-200, 1e-160, 1e-154, 1e-100, 1e-3] {
+        let across = [0.0, m].map(|z| {
+            let ends = vec![[0.0, 0.0, z], [m, 0.0, z]];
+            NurbsCurve::new(line.clone(), ends, Some(vec![1.0 / m; 2])).unwrap()
+        });
+        let sections = CompatibleCurves::from_curves(&across).unwrap();
+        let apart = 2.0_f64.sqrt() * (1.0 - m);
+        let surface = NurbsSurface::new(line.clone(), line.clone(), net.clone(), None).unwrap();
+        let got = measured(surface, &sections, &[0.0, 1.0]).unwrap().through;
+        assert!(got >= apart && got < 1.5, "{m}: {got} under {apart}");
+        // The same with the weights of one written out: too far apart to divide, or no smaller.
+        let ones = Some(Net::new(2, 2, vec![1.0; 4]).unwrap());
+        let surface = NurbsSurface::new(line.clone(), line.clone(), net.clone(), ones).unwrap();
+        match measured(surface, &sections, &[0.0, 1.0]) {
+            Ok(got) => assert!(got.through >= apart, "{m}: {} under {apart}", got.through),
+            Err(e) => assert_eq!(e, SkinError::WeightsLost),
+        }
+    }
+}
+
+/// A reach and a difference of weights whose product vanishes are still a distance once divided by the
+/// least weight: weights 5/4 of the sections' on control points 4/5 of theirs are m / 5 away.
+#[test]
+fn a_tiny_reach_over_tiny_weights_is_not_lost() {
+    let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    for (m, w) in [
+        (1e-200, 1e-130),
+        (1e-160, 1e-150),
+        (1.0, 1e-200),
+        (1e-200, 1.0),
+    ] {
+        let rows = vec![[0.0; 3], [m, 0.0, 0.0], [0.0; 3], [m, 0.0, 0.0]];
+        let sections = CompatibleCurves::new(line.clone(), 2, rows, Some(vec![w; 4])).unwrap();
+        let near = vec![[0.0; 3], [0.0; 3], [0.8 * m, 0.0, 0.0], [0.8 * m, 0.0, 0.0]];
+        let surface = NurbsSurface::new(
+            line.clone(),
+            line.clone(),
+            Net::new(2, 2, near).unwrap(),
+            Some(Net::new(2, 2, vec![1.25 * w; 4]).unwrap()),
+        );
+        let got = measured(surface.unwrap(), &sections, &[0.0, 1.0]).unwrap();
+        assert!(got.through >= 0.19999 * m, "{m} {w}: {}", got.through);
+    }
+}

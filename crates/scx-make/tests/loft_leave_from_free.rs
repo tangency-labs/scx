@@ -28,8 +28,15 @@ use scx_record::write_text;
 use scx_surface::Surface;
 
 const NEW: LoftRules = LoftRules::for_new_loft();
-/// What 0.13.0 stores with a new loft.
-const STORED_BY_0_13: LoftRules = NEW.with_leave_from_free(false);
+/// What 0.13.0 stores with a new loft, each rule by its name: one added since is not among them.
+const STORED_BY_0_13: LoftRules = LoftRules::as_saved()
+    .with_steady_halves(true)
+    .with_curve_spacing(true)
+    .with_cubic_ends(true)
+    .with_whole_curves(true)
+    .with_own_walls(true)
+    .with_mitre_chords(true)
+    .with_curve_spacing_at_ends(true);
 const FREE: LoftEnd = LoftEnd::Free;
 
 type Stack = [&'static [f64]; 2];
@@ -256,6 +263,32 @@ fn the_arrow_shown_at_an_end_is_what_its_angle_is_measured_from() {
                 "{of:?} {got} {shown} {turn}"
             );
         }
+    }
+}
+
+/// The rule has no bearing on how a loft between two free circles is written: with it alone the walls are
+/// the cone they are without any rule, as a solid and uncapped.
+#[test]
+fn two_free_circles_stay_a_cone_whether_or_not_the_rule_is_asked_for() {
+    let doc = Document::default();
+    let sections = stack([&[20.0, 10.0], &[0.0, 15.0]], 1, 0.0);
+    let saved = LoftRules::as_saved();
+    let written = |rules: LoftRules| {
+        let how = Loft::new(rules);
+        let walls = loft_uncapped(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+        [walls.body, made(&sections, &how).unwrap()].map(|body| {
+            let cones = body
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Cone(_)));
+            (cones.count(), write_text(&body).unwrap())
+        })
+    };
+    for base in [saved, STORED_BY_0_13, saved.with_steady_halves(true)] {
+        let [without, with] = [false, true].map(|on| written(base.with_leave_from_free(on)));
+        assert_eq!(without, with, "{base:?}");
+        // an older rule alone keeps the spline it had, uncapped
+        let cones = usize::from(base != saved.with_steady_halves(true));
+        assert_eq!(without[0].0, cones, "{base:?}");
     }
 }
 

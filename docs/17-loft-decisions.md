@@ -242,6 +242,9 @@ the arrow shown at the end and the body disagree, and an angle of almost 0 jumps
 | -10 degrees | 40,495.152, dips 0.98 below the first circle | 35,608.952 |
 | strength 1.2 | 39,916.159 | 36,167.010 |
 
+- A loft saved before the rule existed keeps its original reference for angle and strength. It is made again by
+  `as_saved()` with each stored rule asked for by itself. A missing `leave_from_free` stays off, even where
+  `curve_spacing_at_ends` is on. A new loft starts with the free wall as built and stores that choice.
 - No angle and a strength of 1 at both ends are the free loft itself.
 - A free wall made again by the heights is turned in the pieces beside the end sections, and the others stay as they are.
   It is taken only where it is proved to rise from the first section to the last still, as with square ends. Circles 10,
