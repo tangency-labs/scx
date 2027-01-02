@@ -1483,11 +1483,12 @@ impl<'a> Work<'a, '_> {
         let mut sure = true;
         let (mut sections, mut all) = (Vec::new(), Vec::new());
         let mut before: Option<Met> = None;
-        let mut missed = false;
+        let (mut missed, mut lost) = (0.0, false);
         for &place in places {
             let Some((v, along, sin)) = self.meet(&own.surface, &other.surface, place.at)? else {
                 // no virtual edge is found from here: there is none, unless other places find one
-                missed = true;
+                missed += place.weight;
+                lost = true;
                 before = None;
                 continue;
             };
@@ -1571,7 +1572,11 @@ impl<'a> Work<'a, '_> {
                 all.push((d, place.weight));
             }
         }
-        if missed {
+        // from the greater part of the run there is no virtual edge: no pair. From some of it, that is no answer
+        if missed > all.iter().map(|x| x.1).sum::<f64>() {
+            return Ok(None);
+        }
+        if lost {
             (low, high) = (0.0, f64::INFINITY);
             (range, virtual_edge) = ([low, high], [low, high]);
         }
@@ -1699,8 +1704,15 @@ impl<'a> Work<'a, '_> {
             let mut all = w.iter().flat_map(|w| at.map(|s| (w, s)));
             all.all(|(w, s)| room_there(w, s, doubt) == found)
         };
-        if found.is_none() || (told(&there, 0.0) && !told(&others, doubt)) {
-            let least = DENSE.div_ceil(side.rails.len().max(1));
+        let finer: &[usize] = if found.is_none() {
+            &[DENSE]
+        } else if way.is_some() && told(&there, 0.0) && !told(&others, doubt) {
+            &[DENSE / 8, DENSE]
+        } else {
+            &[]
+        };
+        for dense in finer {
+            let least = dense.div_ceil(side.rails.len().max(1));
             let mut places = Vec::new();
             let mut whole = true;
             for rail in &side.rails {
@@ -1720,6 +1732,13 @@ impl<'a> Work<'a, '_> {
                 // the finer look bounds what lies between as the coarser one did
                 ends = [ends[0].max(more.range[0]), ends[1].min(more.range[1])];
                 doubt = more.sections.iter().map(|(p, ..)| p.longer).sum();
+            }
+            if found.is_some()
+                && others
+                    .iter()
+                    .all(|w| room_there(w, setback, doubt) == found)
+            {
+                break;
             }
         }
         // Neither what may count or not changes the answer, nor the least or the greatest this setback can be (the full

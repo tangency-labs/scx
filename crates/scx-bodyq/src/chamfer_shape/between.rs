@@ -545,6 +545,13 @@ impl<'a> Work<'a, '_> {
         if within <= 0.0 || misfit(s, None, way, far) > self.approx {
             return Ok(None);
         }
+        // a plane through the axis cuts these in lines
+        if matches!(
+            (s, way),
+            (Surface::Cone(_) | Surface::Cylinder(_), Motion::About(..))
+        ) {
+            return Ok(Some(true));
+        }
         let chord = p.distance(q);
         let Some((at, uv)) = self.foot(s, None, p)? else {
             return Ok(None);
