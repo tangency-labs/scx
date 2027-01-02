@@ -167,3 +167,61 @@ fn a_blind_hole_that_leans_by_little_stays_open_through_the_fill() {
         }
     }
 }
+
+/// A hole in the wall whose mouth lies in the column of a wide hole in the floor ends in that one: the same, whichever
+/// of the two is cut first and however the part was put together, with its faces named in another order.
+#[test]
+fn a_hole_that_comes_out_in_a_wide_one_ends_there_however_the_part_was_made() {
+    let along_y = frame(p3(0.0, 0.0, 0.0), Vec3::Y, Vec3::X);
+    let floor = block([0.0, 0.0, 0.0], [30.0, 30.0, 10.0]);
+    let side = [[15.0, -10.0], [11.0, -18.0], [30.0, -18.0], [30.0, -10.0]];
+    let wall = extrude_on(&along_y, polygon(&side), vec![], 0.0, 30.0);
+    let side = [[-1.0, -10.0], [-1.0, -19.0], [10.5, -19.0], [15.0, -10.0]];
+    let air = extrude_on(&along_y, polygon(&side), vec![], -1.0, 31.0);
+    let tall = block([0.0, 0.0, 0.0], [30.0, 30.0, 18.0]);
+    let small = rod(p3(14.15, 15.0, 11.7), [1.0, 0.0, 0.0], 0.4, [0.9, 6.0]);
+    let wide = |top: f64| rod(p3(13.0, 15.0, 2.0), [0.0, 0.0, 1.0], 1.5, [0.0, top - 2.0]);
+    let foot = |b: &Brep| fillet(b, &[p3(15.0, 2.0, 10.0)], 5.0).unwrap_or_else(|e| panic!("{e}"));
+    // the wide one's way up takes nothing of the wall
+    let up = cut(&wide(30.0), &bar(4.0));
+    let first = cut(&cut(&cut(&foot(&bar(4.0)), &small), &up), &wide(10.5));
+    for (how, part) in [
+        ("drawn", bar(4.0)),
+        ("the wall on the floor", union(&floor, &wall)),
+        ("the floor under the wall", union(&wall, &floor)),
+        ("cut out", cut(&tall, &air)),
+    ] {
+        for small_first in [true, false] {
+            let what = format!("{how}, the small one first {small_first}");
+            let holed = if small_first {
+                cut(&cut(&part, &small), &wide(10.5))
+            } else {
+                cut(&cut(&part, &wide(10.5)), &small)
+            };
+            let made = foot(&holed);
+            full_clean(&made, &what);
+            close(vol(&made), vol(&first), 1e-9, &what);
+        }
+    }
+}
+
+/// A hole in the wall and one in the floor whose lines cross in the fill, neither's mouth in the other's column: both
+/// come out of it, whichever is cut first.
+#[test]
+fn a_hole_of_the_wall_and_one_of_the_floor_that_cross_both_come_out() {
+    for lean in [0.0, 2.0] {
+        let of_wall = rod(
+            p3(15.0 - lean / 4.0, 15.0, 12.0),
+            [1.0, 0.0, 0.0],
+            0.3,
+            [12.0, 8.0],
+        );
+        let of_floor = rod(p3(13.0, 15.2, 10.0), [0.0, 0.0, 1.0], 0.5, [5.0, 20.0]);
+        for blend in [(4.5, true), (4.5, false)] {
+            let holes = [of_wall.clone(), of_floor.clone()];
+            alike(lean, &holes, blend, "wall, floor");
+            let holes = [of_floor.clone(), of_wall.clone()];
+            alike(lean, &holes, blend, "floor, wall");
+        }
+    }
+}

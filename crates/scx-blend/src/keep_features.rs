@@ -220,7 +220,7 @@ use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
-use scx_planar::{Region, RegionBooleanError, RegionOp, Segment};
+use scx_planar::{Place, Region, RegionBooleanError, RegionOp, Segment};
 use scx_surface::{Aim, CurveSurfaceHit, Surface, curve_surface_gap, intersect_curve};
 
 use crate::corner::BlendOptions;
@@ -831,9 +831,13 @@ struct Through {
     undercut: bool,
     /// The other mouth of the bore this is, in the asked edge's other face (row PF8843).
     crossing: Option<Crossing>,
-    /// Whether it leans from the support's normal along its own walls alone ([`own_run`]): then it may meet the
-    /// part before it is out of the fill.
-    slants: bool,
+    /// How it goes on through the fill.
+    goes: Goes,
+    /// The middle of its mouth's box on the support; `None` where the support is no plane.
+    middle: Option<Point3>,
+    /// Whether the middle of its mouth lies in the prism of a cut in the edge's other face that runs another way: it
+    /// comes out in that one, and ends there ([`open_into_others`]).
+    ends_in_other: bool,
     /// The cosine of the prism's lean from the support's normal.
     square: f64,
     /// Whether the frame's z goes the way of the support's own normal; `None` where the support is no plane.
@@ -844,6 +848,16 @@ struct Through {
     /// bore's other mouth ([`pair_mouths`]), which that prism runs on through, or a mouth that
     /// lies whole in it ([`open_into_others`], row PF8696).
     opened: Option<usize>,
+}
+
+/// How a cut's prism goes on through a concave round's fill.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Goes {
+    /// Straight up from the support, or as a bore across the corner.
+    Up,
+    /// Leaning from the support's normal along its own walls alone ([`own_run`]): it may meet the part before it is
+    /// out of the fill.
+    Slanting,
 }
 
 /// A straight bore with a mouth in each face of a concave asked edge (row PF8843).
@@ -1832,7 +1846,8 @@ fn carried_or_refused(f: &Feature) -> Result<(), InsertError> {
 /// The two mouths lie on the faces of one concave edge, so the one can lie in the other's prism
 /// only where the faces meet at less than a right angle, and never each in the other's: seen
 /// square to either face, a mouth on the other comes nearer the edge. A mouth of a cut that goes on along its
-/// own walls ([`Through::slants`]) is opened so only where the other runs along the same line.
+/// own walls ([`Goes::Slanting`]) is opened so only where the other runs along the same line. Where the middle
+/// of its mouth lies in the prism of one that runs another way it is marked as [`Through::ends_in_other`] instead.
 ///
 /// Mouths may lie so in a row, each in the next one's prism, and the first need not lie in the last's:
 /// only a cut that keeps its own prism opens another, so every second one of such a row does.
@@ -1854,6 +1869,7 @@ fn open_into_others(
         .collect();
     // for each cut, those whose prisms hold its mouth
     let mut over: Vec<(usize, FaceId, Vec<usize>)> = Vec::new();
+    let mut ending: Vec<usize> = Vec::new();
     for (i, (f, edge)) in features.iter().zip(of_edge).enumerate() {
         // a bore across the corner is open along its own axis, by its own prism or its other mouth's; one whose other
         // mouth is no kept cut's (in a counterbore's shoulder) by a wider prism along that axis too (row PF8899)
@@ -1884,8 +1900,30 @@ fn open_into_others(
             }
             // one that runs on along its own walls leaves the prism of a cut that runs another way
             let lines = [mouth, prism].map(|t| Vec3::from(t.frame.z()));
-            if mouth.slants && lines[0].cross(lines[1]).length() > HAIR {
-                continue;
+            let not_told = |why| match why {
+                RegionBooleanError::Exhausted(x) => InsertError::Exhausted(x),
+                RegionBooleanError::Stopped => InsertError::Stopped,
+                why => InsertError::Kept {
+                    face: f.support,
+                    cause: KeepError::MouthNotTold {
+                        support: f.support,
+                        other: g.support,
+                        why,
+                    },
+                },
+            };
+            if lines[0].cross(lines[1]).length() > HAIR {
+                if let Some(middle) = mouth.middle
+                    && prism.base == g.support
+                {
+                    budget.charge(1)?;
+                    if in_footprint(prism, middle, res).map_err(not_told)? {
+                        ending.push(i);
+                    }
+                }
+                if mouth.goes == Goes::Slanting {
+                    continue;
+                }
             }
             if let Some(c) = mouth.crossing {
                 // read square to its own run, so it is told only along that; the prism may start in a boss's end
@@ -1898,23 +1936,17 @@ fn open_into_others(
                 continue;
             }
             budget.charge(1)?;
-            if mouth_in_prism(mouth, prism, res, budget, cx).map_err(|why| match why {
-                RegionBooleanError::Exhausted(x) => InsertError::Exhausted(x),
-                RegionBooleanError::Stopped => InsertError::Stopped,
-                why => InsertError::Kept {
-                    face: f.support,
-                    cause: KeepError::MouthNotTold {
-                        support: f.support,
-                        other: g.support,
-                        why,
-                    },
-                },
-            })? {
+            if mouth_in_prism(mouth, prism, res, budget, cx).map_err(not_told)? {
                 by.push(k);
             }
         }
         if !by.is_empty() {
             over.push((i, f.support, by));
+        }
+    }
+    for i in ending {
+        if let Some(t) = features.get_mut(i).and_then(|f| f.through.as_mut()) {
+            t.ends_in_other = true;
         }
     }
     // a prism that is not built opens nothing: a cut is told only once all over it are, and is opened
@@ -1951,6 +1983,29 @@ fn open_into_others(
         over = left;
     }
     Ok(())
+}
+
+/// Whether `p`, seen along the prism of the cut `prism`, lies in its footprint or on its rim, to within the zone.
+///
+/// # Errors
+///
+/// [`RegionBooleanError::Undecided`] where that is not told.
+fn in_footprint(
+    prism: &Through,
+    p: Point3,
+    res: scx_num::units::Resolution,
+) -> Result<bool, RegionBooleanError> {
+    let d = p - prism.frame.origin();
+    let at = Point2::new(
+        d.dot(Vec3::from(prism.frame.x())),
+        d.dot(Vec3::from(prism.frame.y())),
+    );
+    let foot = Region::new(prism.segs.clone(), Vec::new(), res)
+        .map_err(|_| RegionBooleanError::Undecided)?;
+    let place = foot
+        .classify(at)
+        .map_err(|_| RegionBooleanError::Undecided)?;
+    Ok(place != Place::Outside)
 }
 
 /// Whether the mouth of the cut `mouth` lies whole in the prism `prism` on another plane, to
@@ -4303,6 +4358,18 @@ fn through(
     // square to the support over all of the prism its own frame reads the mouth as it is
     let leans = |run: Vec3| run.cross(normal).length() * run_out > zone * 1e-3;
     let slants = crossing.is_none() && run.is_some_and(|(run, _)| leans(run));
+    let mut hull = scx_num::extent2d::Hull2d::EMPTY;
+    for b in segs.iter().filter_map(Segment::bounds) {
+        hull.add_extent(b);
+    }
+    let middle = crossing
+        .is_none()
+        .then(|| hull.finish())
+        .flatten()
+        .map(|b| {
+            let (x, y) = (0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y));
+            frame.origin() + Vec3::from(frame.x()) * x + Vec3::from(frame.y()) * y
+        });
     let (up, frame, segs) = match run {
         Some((run, other)) if leans(run) => {
             let turned = along_run(&frame, &segs, run, zone);
@@ -4323,7 +4390,9 @@ fn through(
         square: up.dot(normal).abs(),
         along: Some(up.dot(normal) > 0.0),
         crossing,
-        slants,
+        goes: if slants { Goes::Slanting } else { Goes::Up },
+        middle,
+        ends_in_other: false,
         base: support,
         opened: None,
     })
@@ -9104,11 +9173,14 @@ fn kept_in_steps(
         at = less;
     }
     // the cuts under a fill: the round less its fill in each cut's prism, `R0 \ (C \ B)`. Where a prism first comes
-    // out of the fill is read with the cuts of its own support closed: of two that cross in the fill the one opened
-    // first would part the other's run, and what lies past the crossing would stay (scx issue 4036). One that comes
-    // out in a cut of the edge's other face ends there
-    let mut closed: Option<(FaceId, Brep)> = None;
-    for (i, f) in kept.features.iter().enumerate() {
+    // out of the fill is read with all of them closed: of two that cross in the fill the one opened first would part
+    // the other's run, and what lies past the crossing would stay (scx issue 4036). A cut whose mouth lies in the
+    // prism of another ends in that one, so those come last and are read with the others open
+    let ends = |f: &Feature| f.through.as_ref().is_some_and(|t| t.ends_in_other);
+    let features = || kept.features.iter().enumerate();
+    let in_turn = (features().filter(|(_, f)| !ends(f))).chain(features().filter(|(_, f)| ends(f)));
+    let mut closed: Option<(bool, Brep)> = None;
+    for (i, f) in in_turn {
         let Some(Through {
             frame,
             segs,
@@ -9238,7 +9310,7 @@ fn kept_in_steps(
         let taken = op(
             since,
             &tool.body,
-            (closed.as_ref().filter(|(on, _)| *on == f.support)).map_or(&at, |(_, b)| b),
+            (closed.as_ref().filter(|(last, _)| *last == ends(f))).map_or(&at, |(_, b)| b),
             BooleanOp::Intersect,
             cx,
         )
@@ -9289,7 +9361,7 @@ fn kept_in_steps(
                 near = Some(piece);
             }
         }
-        if f.through.as_ref().is_some_and(|t| t.slants) {
+        if f.through.as_ref().is_some_and(|t| t.goes == Goes::Slanting) {
             // what is taken over a mouth ends at a face of the part, or with the prism: the cut meets the part
             // before it is out of the fill. Not where the prism, run on behind the mouth, crosses another cut. The
             // face that a cut opened with this one lies in counts too: no part of it is left in the prism
@@ -9370,8 +9442,8 @@ fn kept_in_steps(
             )
         })?;
         let before = std::mem::replace(&mut at, step.body);
-        if closed.as_ref().is_none_or(|(on, _)| *on != f.support) {
-            closed = Some((f.support, before));
+        if closed.as_ref().is_none_or(|(last, _)| *last != ends(f)) {
+            closed = Some((ends(f), before));
         }
     }
     // and where one cut opens another, after them: that mouth may cross the line the round ends on
@@ -10619,7 +10691,7 @@ struct Heights {
 /// past it, and `None` says that the fill ends below the bore's floor, so nothing stands in it. That is so of a
 /// boss `put_back` with its bores open; in one that stayed on the body the deletion filled the bore, and the prism
 /// always goes.
-/// The prism of a cut that leans along its own walls ([`Through::slants`]) goes past the front of its walls' boxes at least:
+/// The prism of a cut that leans along its own walls ([`Goes::Slanting`]) goes past the front of its walls' boxes at least:
 /// its mouth may reach further out than the fill.
 /// A hole in a round rolled onto ([`rolled`]) is read from its mouth: the prism always goes, past the front of
 /// its walls' certified boxes, which hold the whole mouth.
@@ -10655,7 +10727,7 @@ fn fill_heights(
         blind,
         base,
         along,
-        slants,
+        goes,
         ..
     }) = &f.through
     else {
@@ -10763,7 +10835,7 @@ fn fill_heights(
     let fill = if on_boss {
         let mouth = if on_round { front } else { 0.0 };
         fill.max(mouth + PAST_MOUTH * body.resolution().zone().mm())
-    } else if *slants && front >= fill {
+    } else if *goes == Goes::Slanting && front >= fill {
         // the mouth leans to the run, and its upper rim may lie past the fill: the run clears all of it
         front + PAST_MOUTH * body.resolution().zone().mm()
     } else {
