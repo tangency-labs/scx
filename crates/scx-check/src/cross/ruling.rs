@@ -610,26 +610,23 @@ pub(super) fn near_trim(
     if joined > allowed {
         return None;
     }
-    let slope = if blend {
-        Some(along_blend(surface, wall, n, along, &mut step)?)
-    } else {
-        None
+    let slope = match surface {
+        Surface::Cylinder(c) => Ivl::from(travel(n, c.frame().z().as_vec(), 0., 1.)?),
+        _ => along_blend(surface, wall, n, along, &mut step)?,
     };
     let sides = [(above, low), (below, high)];
     let cap = allowed * 0.25;
-    // For a blend with travel factor m we need
+    // With travel factor m we need
     // m (past + reach + gap) + gap <= allowed. Use the resulting
-    // target only to guide a search. The interval test below still
+    // goal only to guide a search. The interval test below still
     // has to certify the measured upper bound for the whole wall.
-    let target = slope.map(|m| {
-        sides
-            .into_iter()
-            .filter(|&(_, reach)| reach <= allowed)
-            .map(|(past, reach)| (allowed - m.hi * (past + reach)) / (1. + m.hi))
-            .fold(0., f64::max)
-            .min(cap)
-    });
-    if target.is_some_and(|goal| goal <= 0.) {
+    let goal = sides
+        .into_iter()
+        .filter(|&(_, reach)| reach <= allowed)
+        .map(|(past, reach)| (allowed - slope.hi * (past + reach)) / (1. + slope.hi))
+        .fold(0., f64::max)
+        .min(cap);
+    if goal <= 0. {
         return None;
     }
     let mut gap = joined;
@@ -652,53 +649,33 @@ pub(super) fn near_trim(
         if on != interval {
             return None;
         }
-        // Decided by the wall: a placed blend is read as its exact net, whose
-        // rail is its boundary row and whose traced trim composes over the
-        // knot cells; a cylinder's image is bounded by its derivatives.
-        if let Some(goal) = target {
-            let trim = match q {
-                Curve2::Nurbs(trim) => trim.knots().len(),
-                _ => 0,
-            };
-            let edge = match curve {
-                Curve::Nurbs(edge) => edge.knots().len(),
-                _ => 0,
-            };
-            // The search sorts both knot sequences before its first unit.
-            let work = u64::try_from(edge.checked_add(trim)?).ok()?;
-            budget.charge(work).ok()?;
-            let aim = scx_surface::Aim::near(goal);
-            let bound =
-                scx_surface::pcurve_edge_gap(surface, q, curve, on, aim, budget, stop).ok()?;
-            if bound.upper() > goal {
-                return None;
-            }
-            gap = gap.max(bound.upper());
-            continue;
+        // One bound for either wall, by the gap's closed forms where the trim has one: a placed
+        // blend is read as its exact net, whose rail is its boundary row and whose traced trim
+        // composes over the knot cells; a cylinder's arc or spline over its own chart.
+        let trim = match q {
+            Curve2::Nurbs(trim) => trim.knots().len(),
+            _ => 0,
+        };
+        let edge = match curve {
+            Curve::Nurbs(edge) => edge.knots().len(),
+            _ => 0,
+        };
+        // The search sorts both knot sequences before its first unit.
+        let work = u64::try_from(edge.checked_add(trim)?).ok()?;
+        budget.charge(work).ok()?;
+        let aim = scx_surface::Aim::near(goal);
+        let bound = scx_surface::pcurve_edge_gap(surface, q, curve, on, aim, budget, stop).ok()?;
+        if bound.upper() > goal {
+            return None;
         }
-        gap = gap.max(super::band::image_gap(
-            surface,
-            q,
-            curve,
-            (on.min(), on.max()),
-            cap,
-            cap,
-            || {
-                stop.check().ok()?;
-                budget.charge(1).ok()
-            },
-        )?);
+        gap = gap.max(bound.upper());
     }
     for (past, reach) in sides {
         if reach > allowed {
             continue;
         }
         let depth = Ivl::from(reach) + Ivl::from(gap);
-        let dist = match (surface, slope) {
-            (Surface::Cylinder(c), _) => travel(n, c.frame().z().as_vec(), past, depth.hi)?,
-            (_, Some(mult)) => ((Ivl::from(past) + depth) * mult).hi,
-            _ => return None,
-        };
+        let dist = ((Ivl::from(past) + depth) * slope).hi;
         if (Ivl::from(dist) + Ivl::from(gap)).hi <= allowed {
             return Some(());
         }
