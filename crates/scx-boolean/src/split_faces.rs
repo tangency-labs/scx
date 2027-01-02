@@ -72,7 +72,7 @@ use std::sync::Arc;
 use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
-use scx_curve::circle_gap::{conic_terms, distance_range, same_circle};
+use scx_curve::circle_gap::{circle_on_arc, conic_terms, distance_range, same_circle};
 use scx_curve::{Curve, Curve2, Meeting, enclosure_units};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Proofs, Recorded};
@@ -876,19 +876,16 @@ fn merged(points: &mut Vec<Point>, p: &Point, coin: f64) -> usize {
 /// Where `curve` over `t` meets the plane through `o` with unit normal `n`, in closed
 /// form: the parameters (a line's root of its affine distance; a conic's roots of
 /// `c + p cos s + q sin s = 0`, `s = atan2(q, p) +- acos(-c / hypot(p, q))`).
-/// `Meet::Along` when the curve lies in the plane; `None` for a kind with no closed form.
-/// A NURBS section, which [`closed`] has shown not to lie in the plane, is taken by [`spline_roots`].
-fn plane_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Option<Meet<f64>> {
+/// `None` for a kind with no closed form. For a curve that lies in the plane they say nothing:
+/// [`closed`] asks that first. A NURBS section is taken by [`spline_roots`].
+fn plane_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Option<Vec<f64>> {
     if let Curve::Nurbs(_) = curve {
         return spline_roots(curve, t, o, n, coin);
     }
     let (lo, hi) = distance_range(curve, t, o, n)?;
-    if lo >= -coin && hi <= coin {
-        return Some(Meet::Along);
-    }
     let mut out = Vec::new();
     if lo > coin || hi < -coin {
-        return Some(Meet::At(out));
+        return Some(out);
     }
     if let Curve::Line(_) = curve {
         let lin = |p: Point3| (p - o).dot(n);
@@ -897,7 +894,7 @@ fn plane_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Opt
             let f = (a / (a - b)).clamp(0.0, 1.0);
             out.push(t.min() + (t.max() - t.min()) * f);
         }
-        return Some(Meet::At(out));
+        return Some(out);
     }
     let (c, p, q) = conic_terms(curve, o, n)?;
     let r = scx_num::fmath::hypot(p, q);
@@ -911,7 +908,7 @@ fn plane_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Opt
             }
         }
     }
-    Some(Meet::At(out))
+    Some(out)
 }
 
 /// Where a NURBS `curve` over `t`, one that does not lie in it, meets the plane through `o` with
@@ -920,7 +917,7 @@ fn plane_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Opt
 /// none, the ends within `coin`. An end within `coin` beside a crossing is [`at_ends`]' to mark.
 /// `None` where the count is not proved (more than one crossing, or none proved), as for a kind
 /// with no closed form.
-fn spline_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Option<Meet<f64>> {
+fn spline_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Option<Vec<f64>> {
     let off = |p: Point3| (p - o).dot(n);
     let (a, b) = (t.min(), t.max());
     let (da, db) = (off(curve.point(a)), off(curve.point(b)));
@@ -944,12 +941,12 @@ fn spline_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Op
                     hi = mid;
                 }
             }
-            return Some(Meet::At(vec![0.5 * (lo + hi)]));
+            return Some(vec![0.5 * (lo + hi)]);
         }
         1 if !out.is_empty() => {}
         _ => return None,
     }
-    Some(Meet::At(out))
+    Some(out)
 }
 
 /// The plane of the tool face `c` came from, as its origin and unit normal.
@@ -990,49 +987,89 @@ enum Meet<T> {
     AlongTo(Vec<T>),
 }
 
+/// The plane to read a cut against the cut `y` of a plane tool by, and whether the distance from it
+/// is the distance from `y`'s line: on a planar face (`frame`) the upright plane through that line,
+/// for the tool's own, leaning on the face, is near places far from its cut. Off a planar face
+/// the tool's plane, which says no more than where its cut can be. `None` for another tool's cut,
+/// and for a cut on a planar face that is no line (the tool lies in the face).
+fn cut_plane(
+    held: &[Option<Held<'_>>],
+    y: &Cut,
+    frame: Option<&Frame>,
+) -> Option<((Point3, Vec3), bool)> {
+    let tool = tool_plane(held, y)?;
+    let Some(frame) = frame else {
+        return Some((tool, false));
+    };
+    let Curve::Line(line) = &y.curve else {
+        return None;
+    };
+    let n = frame.z().as_vec().cross(line.direction());
+    let size = n.length();
+    (size > 0.0).then(|| ((y.curve.point(y.t.min()), n * (1.0 / size)), true))
+}
+
 /// What the closed form says of where `c` and `d` cross: the points (each on both), from
-/// one cut's curve against the other's tool plane, or `Meet::Along` when they share a
+/// one cut's curve against the plane of the other ([`cut_plane`]), or `Meet::Along` when they share a
 /// stretch; `None` when neither pairing has a closed form. Where they start at one of `points`
-/// together and the one is shown to stay within `coin` of the other's plane from there to where it
-/// crosses it ([`stays`]), they share that stretch.
-// perf: one more range of distances for each crossing of two cuts that end at one point.
+/// together and the one is shown to stay within `coin` of the other from there to where it
+/// crosses it ([`keeps_to`]), they share that stretch.
+///
+/// Near the other's plane is near the other only on a planar face, against the upright plane. On
+/// any other face a stretch is shared where it is shown beside the other cut itself
+/// ([`shared`]), and every crossing outside such a stretch is kept.
+// perf: one more range of distances for each crossing of two cuts that end at one point, and off a
+// planar face a proof along each stretch of a cut that lies in the other's plane.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "`crossed`'s tables and the work's limits"
+)]
 fn closed(
     held: &[Option<Held<'_>>],
     c: &Cut,
     d: &Cut,
+    frame: Option<&Frame>,
     points: &[Point],
     coin: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Meet<Point3>>, BooleanError> {
     for (x, y) in [(c, d), (d, c)] {
-        let Some((o, n)) = tool_plane(held, y) else {
+        let Some(((o, n), upright)) = cut_plane(held, y, frame) else {
             continue;
         };
-        let along =
-            matches!(x.curve, Curve::Nurbs(_)) && stays(&x.curve, x.t, (o, n), coin, budget, stop)?;
-        let roots = if along {
-            Meet::Along
-        } else if let Some(roots) = plane_roots(&x.curve, x.t, o, n, coin) {
-            roots
-        } else {
-            continue;
-        };
-        let Meet::At(roots) = roots else {
-            // x lies in y's plane, so both are pieces of the face's section by that plane:
-            // they overlap where they share more than an end (PF2809: a cut inside the other
-            // from a shared end has its middle off the other's when it is the shorter); else
-            // they do not meet.
+        let level = stays(&x.curve, x.t, (o, n), coin, budget, stop)?;
+        if level && upright {
+            // All of x is within the coincidence of y's line: they overlap where they share more
+            // than an end (PF2809: a cut inside the other from a shared end has its middle
+            // off the other's when it is the shorter); else they do not meet.
             return Ok(Some(if pieces_overlap(c, d, coin, budget, stop)? {
                 Meet::Along
             } else {
                 Meet::At(Vec::new())
             }));
+        }
+        let (along, whole) = if level {
+            shared(x, y, coin, budget, stop)?
+        } else {
+            (Vec::new(), false)
         };
-        let (mut at, mut shared) = (Vec::with_capacity(roots.len()), false);
+        if whole {
+            return Ok(Some(Meet::Along));
+        }
+        let Some(roots) = plane_roots(&x.curve, x.t, o, n, coin) else {
+            // All of y beside x leaves x no other place to meet it.
+            if !along.is_empty() && shared(y, x, coin, budget, stop)?.1 {
+                return Ok(Some(Meet::Along));
+            }
+            continue;
+        };
+        let (mut at, mut run) = (Vec::with_capacity(roots.len()), !along.is_empty());
         for s in roots {
             let p = x.curve.point(s);
-            if !on_cut(y, p, coin, budget, stop)? {
+            if along.iter().any(|a| a.min() <= s && s <= a.max())
+                || !on_cut(y, p, coin, budget, stop)?
+            {
                 continue;
             }
             at.push(p);
@@ -1042,23 +1079,137 @@ fn closed(
                     && y.ends.is_some_and(|e| e.contains(&k))
                     && let Some(over) = Extent1d::new(t.min(s), t.max(s))
                 {
-                    shared |= stays(&x.curve, over, (o, n), coin, budget, stop)?;
+                    run |= keeps_to(x, over, y, coin, budget, stop)?;
                 }
             }
         }
-        return Ok(Some(if shared {
-            Meet::AlongTo(at)
-        } else {
-            Meet::At(at)
-        }));
+        return Ok(Some(if run { Meet::AlongTo(at) } else { Meet::At(at) }));
     }
     Ok(None)
 }
 
+/// The parameter in `c`'s span of its place nearest `p`.
+fn foot_in(c: &Cut, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<f64, BooleanError> {
+    let (lo, hi) = (c.t.min(), c.t.max());
+    let mut best = param(c, p, budget, stop)?.clamp(lo, hi);
+    // A place a rounding before a conic's start is read a whole turn on.
+    for s in [lo, hi] {
+        if c.curve.point(s).distance(p) < c.curve.point(best).distance(p) {
+            best = s;
+        }
+    }
+    Ok(best)
+}
+
+/// The error of a proof along a curve, as this module's.
+fn of_curve(e: &scx_curve::CurveError) -> BooleanError {
+    match e {
+        scx_curve::CurveError::Exhausted(x) => BooleanError::of_budget(*x),
+        scx_curve::CurveError::Stopped => BooleanError::Cancelled,
+        _ => defect(),
+    }
+}
+
+/// Whether all of `x` over `over` is shown to lie within `coin` of the cut `y`, its ends
+/// included: of a straight cut by the hull's distance from the segment, of an arc by the circles' closed form, else
+/// by a path of pairs along both ([`Curve::proved_along_paid`]). `false` proves nothing.
+fn keeps_to(
+    x: &Cut,
+    over: Extent1d,
+    y: &Cut,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    pay(1, budget, stop)?;
+    let (from, to) = (x.curve.point(over.min()), x.curve.point(over.max()));
+    if let Curve::Line(_) = y.curve {
+        if let Curve::Line(_) = x.curve {
+            // The distance from a segment is convex: its most is at an end.
+            return Ok(on_cut(y, from, coin, budget, stop)? && on_cut(y, to, coin, budget, stop)?);
+        }
+        let segment = [y.curve.point(y.t.min()), y.curve.point(y.t.max())];
+        return (x.curve.near_segment(&over, segment, coin, budget, stop))
+            .map(|d| d.is_some())
+            .map_err(|e| of_curve(&e));
+    }
+    if let (Curve::Circle(a), Curve::Circle(b)) = (&x.curve, &y.curve)
+        && circle_on_arc(a, over, b, y.t, coin)
+    {
+        return Ok(true);
+    }
+    // The places on `y` of the two ends. Where `y` closes, a place at its join is at both its ends,
+    // and the middle tells which way the stretch runs.
+    let (lo, hi) = (y.t.min(), y.t.max());
+    let join = y.curve.point(lo);
+    let closes = join.distance(y.curve.point(hi)) <= coin;
+    let mut places = [Vec::new(), Vec::new()];
+    for (out, p) in places.iter_mut().zip([from, to]) {
+        out.push(foot_in(y, p, budget, stop)?);
+        if closes && join.distance(p) <= coin {
+            out.extend([lo, hi]);
+        }
+    }
+    let middle = x.curve.point(over.min() + 0.5 * (over.max() - over.min()));
+    let middle = foot_in(y, middle, budget, stop)?;
+    let [starts, ends] = &places;
+    for &a in starts {
+        for &b in ends {
+            if closes && !(a.min(b) < middle && middle < a.max(b)) {
+                continue;
+            }
+            let (from, to) = ([over.min(), a], [over.max(), b]);
+            if (x.curve)
+                .proved_along_paid(&y.curve, from, to, coin, budget, stop)
+                .map_err(|e| of_curve(&e))?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The stretches of `x` between its ends and the places of `y`'s ends on it that are longer than
+/// `coin` and shown to lie within it of `y` ([`keeps_to`]), and whether they are all of `x`.
+fn shared(
+    x: &Cut,
+    y: &Cut,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Extent1d>, bool), BooleanError> {
+    let mut breaks = vec![x.t.min(), x.t.max()];
+    for u in [y.t.min(), y.t.max()] {
+        let q = y.curve.point(u);
+        if on_cut(x, q, coin, budget, stop)? {
+            breaks.push(foot_in(x, q, budget, stop)?);
+        }
+    }
+    breaks.sort_by(f64::total_cmp);
+    let (mut out, mut whole) = (Vec::new(), true);
+    for (&a, &b) in breaks.iter().zip(breaks.iter().skip(1)) {
+        let Some(over) = Extent1d::new(a, b).filter(|t| t.length() > 0.0) else {
+            continue;
+        };
+        let [p, m, q] = [a, 0.5 * (a + b), b].map(|t| x.curve.point(t));
+        if p.distance(m).max(p.distance(q)) <= coin {
+            continue;
+        }
+        // The middle first: it tells most stretches that leave.
+        if on_cut(y, m, coin, budget, stop)? && keeps_to(x, over, y, coin, budget, stop)? {
+            out.push(over);
+        } else {
+            whole = false;
+        }
+    }
+    whole &= !out.is_empty();
+    Ok((out, whole))
+}
+
 /// Whether `c` and `d`, found to share a stretch, are that stretch whole: the same ends
-/// (or both a whole turn with none), and points along each lying on the other. Two
-/// sections of one face lying in one tool's plane are pieces of one curve, the face's
-/// section by that plane, so their ends and a point inside settle it.
+/// (or both a whole turn with none), and each shown to lie within `coin` of the other between them
+/// ([`keeps_to`]), or of the ends they share, which each cut's own may be `coin` from.
 fn same_stretch(
     c: &Cut,
     d: &Cut,
@@ -1074,6 +1225,7 @@ fn same_stretch(
     if !ends {
         return Ok(false);
     }
+    // Readings prove nothing, but one off the other settles it.
     for (x, y) in [(c, d), (d, c)] {
         for f in [0.25, 0.5, 0.75] {
             let s = x.t.min() + (x.t.max() - x.t.min()) * f;
@@ -1082,7 +1234,16 @@ fn same_stretch(
             }
         }
     }
-    Ok(true)
+    if c.ends.is_none() {
+        return Ok(shared(c, d, coin, budget, stop)?.1);
+    }
+    if keeps_to(c, c.t, d, coin, budget, stop)? {
+        return Ok(true);
+    }
+    let balls = [c.t.min(), c.t.max()].map(|t| (c.curve.point(t), coin));
+    (c.curve)
+        .proved_together(&c.t, &d.curve, &d.t, coin, &balls, budget, stop)
+        .map_err(|e| of_curve(&e))
 }
 
 /// Whether two pieces of one curve (two arcs of one circle, two stretches of one line, two
@@ -1280,20 +1441,25 @@ fn crossed(
                             && on_cut(d, p, coin, budget, cx.stop)?;
                         Meet::At(if on { vec![p] } else { Vec::new() })
                     }
-                    None => match closed(held, c, d, points, coin, budget, cx.stop)? {
-                        Some(m) => m,
-                        None => match planar_meets(c, i, d, j, frame.as_ref(), budget, cx)? {
+                    None => {
+                        match closed(held, c, d, frame.as_ref(), points, coin, budget, cx.stop)? {
                             Some(m) => m,
-                            None => space_meets(c, d, coin, budget, cx.stop)?
-                                .map(|(m, o)| {
-                                    owed = owed.or(o);
-                                    m
-                                })
-                                .ok_or_else(|| {
-                                    unsupported(SplitUnsupported::Crossing { tools: pair, face })
-                                })?,
-                        },
-                    },
+                            None => match planar_meets(c, i, d, j, frame.as_ref(), budget, cx)? {
+                                Some(m) => m,
+                                None => space_meets(c, d, coin, budget, cx.stop)?
+                                    .map(|(m, o)| {
+                                        owed = owed.or(o);
+                                        m
+                                    })
+                                    .ok_or_else(|| {
+                                        unsupported(SplitUnsupported::Crossing {
+                                            tools: pair,
+                                            face,
+                                        })
+                                    })?,
+                            },
+                        }
+                    }
                 };
                 let at = match meet {
                     Meet::At(at) => at,
@@ -1529,7 +1695,7 @@ fn stays(
 /// such a cut, the crossing is the end of both their cuts, and a rounding can put its root past
 /// the one and before the other, so [`plane_roots`] has it in neither. An end beside a crossing
 /// already marked is that crossing and not a second one where all of its own cut between them is
-/// shown to lie within `coin` of the plane ([`stays`]); where that isn't shown, both are marked.
+/// shown to lie within `coin` of the plane's cut ([`keeps_to`]); where that isn't shown, both are marked.
 // perf: on a face cut by a plane and another tool, a unit for each distance of an end of another
 // tool's cut from a plane's, and for each other place of a cut that ends on one. The entries of the
 // lists read, every face's cuts, the ends, a cut's marks and the cuts that end at a point, are a
@@ -1613,7 +1779,7 @@ fn at_ends<'a>(
                 if tip(d.t.min()) || tip(d.t.max()) || !on_cut(d, p, coin, budget, stop)? {
                     continue;
                 }
-                if !beside(at, k, &met, points, marks, (o, normal), coin, budget, stop)? {
+                if !beside(at, k, &met, points, marks, d, coin, budget, stop)? {
                     marks.get_mut(m).ok_or_else(defect)?.push(k);
                     met.insert(k);
                 }
@@ -1624,7 +1790,7 @@ fn at_ends<'a>(
 }
 
 /// Whether one of the cuts `at` that end at the point `k` has another point of `met` on it, an end
-/// or a mark, and is shown to stay within `coin` of the plane from `k` to there.
+/// or a mark, and is shown to stay within `coin` of the cut `d` from `k` to there.
 #[allow(
     clippy::too_many_arguments,
     reason = "[`at_ends`]' tables and the work's limits"
@@ -1635,7 +1801,7 @@ fn beside(
     met: &BTreeSet<usize>,
     points: &[Point],
     marks: &[Vec<usize>],
-    plane: (Point3, Vec3),
+    d: &Cut,
     coin: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -1659,7 +1825,7 @@ fn beside(
                 param(c, q, budget, stop)?.clamp(c.t.min(), c.t.max())
             };
             if let Some(over) = Extent1d::new(t.min(s), t.max(s))
-                && stays(&c.curve, over, plane, coin, budget, stop)?
+                && keeps_to(c, over, d, coin, budget, stop)?
             {
                 return Ok(true);
             }
@@ -2216,8 +2382,8 @@ mod tests {
             Vec3::Y,
             1e-5,
         ) {
-            Some(Meet::At(at)) => at,
-            _ => panic!("its crossings"),
+            Some(at) => at,
+            None => panic!("its crossings"),
         };
         // y = 3 t (1 - t)^2 - t^3 but for the hair: zero where 3 (1 - t)^2 = t^2.
         let far = 3.0_f64.sqrt() / (1.0 + 3.0_f64.sqrt());
