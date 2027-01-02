@@ -5614,11 +5614,11 @@ fn plan_body(
                     // on over it and back onto its own face (the pin's rollover splits the
                     // rail at each tangent crossing, `ProcessRollOver`)
                     // row PF12924: over a seam onto a net the crossing is read already, and only
-                    // the roll-on past it is left to find
+                    // the roll-on past it is left to find, round a closed chain and toward an open
+                    // one's end (#3416: a corner's round written as a spline)
                     let unlinked = !neighbours
                         && rolled.is_none()
                         && unsettled.is_none()
-                        && chain.is_closed()
                         && !one_closed(&chain)
                         && leaves_unlinked(&mut next_runs, k, ev, &ls, budget, stop)?;
                     let rolled = match rolled {
