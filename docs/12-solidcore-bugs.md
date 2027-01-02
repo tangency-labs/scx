@@ -11454,3 +11454,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin b30d8bc706, run in the case lab on the same part with its front a sweep): 14.574159 without the ball and 14.569822 with it, valid, the round cut off at the roof in a sharp edge.
 - scx: 14.398575 with and without the ball. Until #4726 the ball gave 14.569824.
 - Row: PF13998. Evidence: scx-blend `tests/bitten_round.rs`.
+
+### `control-point-edit-folds-a-sheet`
+
+- Input: a flat plate from (0, 0) to (10, 10), a cubic spline sheet of 4 by 4 control points; its control point (0, 1) moved by 40 along x.
+- Truth: the plate folds over itself. At v = 1/3 the edit makes `x = 10 u + 160/9 (1 - u)^3`, which runs back from u = 0. It does so for every move past 7.5.
+- solidcore (pin b30d8bc706, read, not run): `surface_cvs::stays_solid` judges only a body that was a closed solid, so a sheet is returned unchecked.
+- scx: refused as `NetRefusal::FaceFolds`. Until #4981 it built the folded sheet without a word.
+- Row: PF14225. Evidence: scx-local `tests/sc_edit_face.rs`.
