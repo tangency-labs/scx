@@ -37,11 +37,12 @@
 
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, StepBudget};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, VertexId,
 };
 use scx_curve::{Circle, Curve};
+use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -417,35 +418,82 @@ pub(crate) fn with_pinched_rims(
         }
         Err(_) => return Ok(Pinched::FellBack),
     };
-    let mut done = sharp.kind().then(moved);
+    let moved = sharp.kind().then(moved);
+    let Report { work: before, .. } = moved.report;
+    let mut reads = Reads::after(before, cx);
+    let cut = cut_in(moved, (&holes, &corners), d, *cx.doc, &mut reads);
+    let read = reads.left.used() - before;
+    let Some(mut done) = cut else {
+        cx.scratch.note_unreported(read);
+        return reads.ended.map_or(Ok(Pinched::FellBack), Err);
+    };
+    done.report.extend(Report::empty(read));
+    Ok(Pinched::Built(Box::new(done)))
+}
+
+/// What the cuts read on the moved body, all on one budget.
+struct Reads<'s> {
+    left: StepBudget,
+    stop: &'s Stop,
+    /// The stop or the spent budget that a read ended at.
+    ended: Option<OffsetError>,
+}
+
+impl<'s> Reads<'s> {
+    /// On what `before`, the work of the steps before, leaves of the budget.
+    fn after(before: u64, cx: &Cx<'s>) -> Self {
+        let mut left = cx.budget();
+        left.record(before);
+        Self {
+            left,
+            stop: cx.stop,
+            ended: None,
+        }
+    }
+
+    /// The parameters of `p` on `surface`; `None` where they are not read.
+    fn foot(&mut self, surface: &Surface, p: Point3) -> Option<Point2> {
+        match surface.invert(p, None, None, &mut self.left, self.stop) {
+            Ok(found) => Some(found.foot().at),
+            Err(e) => {
+                self.ended = OffsetError::of_spent(e.kind());
+                None
+            }
+        }
+    }
+
+    /// Whether the face `f` of `body` holds `p`, not where that is not decided; `None` at a stop or a
+    /// spent budget.
+    fn holds(&mut self, body: &Brep, f: FaceId, p: Point3) -> Option<bool> {
+        match scx_bodyq::face_contains(body, f, p, &mut self.left, self.stop) {
+            Ok(holds) => Some(holds),
+            Err(e) => {
+                self.ended = OffsetError::of_spent(e.kind());
+                self.ended.is_none().then_some(false)
+            }
+        }
+    }
+}
+
+/// `moved` with the dimples of `holes` and then `corners` cut into it; `None` where one of the two does
+/// not come off.
+fn cut_in(
+    moved: Done<Offset>,
+    (holes, corners): (&[holes::Hole], &[Corner]),
+    d: f64,
+    doc: Document,
+    reads: &mut Reads<'_>,
+) -> Option<Done<Offset>> {
+    let mut done = moved;
     if !holes.is_empty() {
-        let Some((made, changes)) = holes::dimpled(&done.body, &holes, d, *cx.doc, cx.stop) else {
-            return Ok(Pinched::FellBack);
-        };
+        let (made, changes) = holes::dimpled(&done.body, holes, d, doc, reads)?;
         done = done.then(Done::new(made, changes, Report::empty(0)));
     }
     if !corners.is_empty() {
-        // on what the steps before left of the budget
-        let Report { work: before, .. } = done.report;
-        let mut left = cx.budget();
-        left.record(before);
-        let mut ended = None;
-        let mut foot = |s: &Surface, p: Point3| match s.invert(p, None, None, &mut left, cx.stop) {
-            Ok(found) => Some(found.foot().at),
-            Err(e) => {
-                ended = OffsetError::of_spent(e.kind());
-                None
-            }
-        };
-        let made = cornered(&done.body, &corners, d, *cx.doc, &mut foot);
-        let read = left.used() - before;
-        let Some((made, changes)) = made else {
-            cx.scratch.note_unreported(read);
-            return ended.map_or(Ok(Pinched::FellBack), Err);
-        };
-        done = done.then(Done::new(made, changes, Report::empty(read)));
+        let (made, changes) = cornered(&done.body, corners, d, doc, reads)?;
+        done = done.then(Done::new(made, changes, Report::empty(0)));
     }
-    Ok(Pinched::Built(Box::new(done)))
+    Some(done)
 }
 
 /// `sense` read against the face's outward normal: as it is where the face's front is its
@@ -568,14 +616,13 @@ fn arc_edge(
 /// per rim, the top's offset takes the short arc of radius `rho` at height `d` in place of its
 /// square corner, each cylinder the end meridian in place of its part past the arc's end, the
 /// cylinders' common edge is cut at the apex, and the torus patch closes the three. `None`
-/// where any part of it is not found or the body does not finish. `foot` gives the parameters of a
-/// point of a patch.
+/// where any part of it is not found or the body does not finish.
 fn cornered(
     o: &Brep,
     corners: &[Corner],
     d: f64,
     doc: Document,
-    foot: &mut impl FnMut(&Surface, Point3) -> Option<Point2>,
+    reads: &mut Reads<'_>,
 ) -> Option<(Brep, Changes)> {
     let tol = o.resolution().xsect().mm();
     let mut draft = o.edit();
@@ -732,7 +779,7 @@ fn cornered(
             let half = 0.5 * dip;
             let probe =
                 rim.centre + mid * (rho - d * fmath::sin(half)) + a * (d * fmath::cos(half));
-            let uv = foot(&surface, probe)?;
+            let uv = reads.foot(&surface, probe)?;
             let n = surface.normal(uv, [Approach::Above; 2])?.as_vec();
             let torus_front_out = n.dot(probe - (rim.centre + mid * rho)) > 0.0;
             let outside = if top_front_out {
@@ -819,5 +866,48 @@ mod tests {
         };
         assert!(matches!(grown(Why::Exhausted), Err(OffsetError::Exhausted)));
         assert!(matches!(grown(Why::Ceiling), Ok(Pinched::FellBack)));
+    }
+
+    /// The moved plane over each rim of a hole and the foot on its skin are read on the one budget of the
+    /// cuts: what that takes is enough, on any less it is spent, and a stop is a stop.
+    #[test]
+    fn a_holes_dimples_are_read_on_the_budget_of_the_cuts() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let size = [40.0, 30.0, 10.0].map(mm);
+        let plate = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc)).unwrap();
+        let at = Frame::new(Point3::new(20.0, 15.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let pin = scx_make::cylinder(&at, mm(2.0), mm(12.0), &mut PlainCx::new().cx(&doc)).unwrap();
+        let op = scx_boolean::BooleanOp::Subtract;
+        let holed =
+            scx_boolean::boolean(&plate.body, &pin.body, op, &mut PlainCx::new().cx(&doc)).unwrap();
+        let holes = holes::pinched_holes(&holed.body, 3.0);
+        assert_eq!(holes.len(), 1);
+        let cx = &mut PlainCx::new();
+        let round = crate::Join::Round;
+        let grown = crate::offset_sheet(&plate.body, mm(3.0), round, &mut cx.cx(&doc)).unwrap();
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        let cut = |grant: u64, stop: &Stop| {
+            let mut own = PlainCx::with_budget(grant);
+            let mut reads = Reads::after(0, &own.cx_stopping(&doc, stop));
+            let made = holes::dimpled(&grown.body, &holes, 3.0, doc, &mut reads);
+            let faces = made.map(|(b, _)| b.faces().count());
+            (faces, reads.ended, reads.left.used())
+        };
+        let (faces, _, cost) = cut(u64::MAX, &go);
+        // a skin over each rim
+        assert_eq!(faces, Some(grown.body.faces().count() + 2));
+        assert_eq!(cut(cost, &go), (faces, None, cost));
+        for grant in 0..cost {
+            let (made, ended, _) = cut(grant, &go);
+            assert_eq!(
+                (made, ended),
+                (None, Some(OffsetError::Exhausted)),
+                "{grant}"
+            );
+        }
+        let (made, ended, _) = cut(cost, &halt);
+        assert_eq!((made, ended), (None, Some(OffsetError::Stopped)));
     }
 }
