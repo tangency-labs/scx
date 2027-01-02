@@ -36,7 +36,6 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, RegionOp, Segment};
-use scx_surface::Surface;
 
 use super::{Piece, Purse, Reading, Side, along, empty, frame_along, rounding, side_solid, term};
 use crate::error::OffsetError;
@@ -348,8 +347,7 @@ pub(super) struct Found {
 }
 
 /// What [`Found`] tells of the concave `pairs` of `sides`, the faces' sides by `of_face`, for the wall
-/// `w > 0` with `opened` open. Where no face is open a half ball on a flat face keeps a hollow of its
-/// own ([`crate::thin::own_hollows`]), so its pair is none of the necks.
+/// `w > 0` with `opened` open.
 ///
 /// # Errors
 ///
@@ -383,17 +381,6 @@ pub(super) fn find(
                 found.necks.push((a, b, section));
             }
         }
-    }
-    let ball = |i: &usize| matches!(sides.get(*i), Some(Side::Ball { .. }));
-    if opened.is_empty() && found.necks.iter().any(|(a, b, _)| ball(a) || ball(b)) {
-        let each = body.faces().len() + body.edges().len();
-        purse.pay(cx.stop, body.faces().len())?;
-        let balls = (body.faces()).filter(|f| matches!(f.surface(), Surface::Sphere(_)));
-        purse.pay(cx.stop, balls.count().saturating_mul(each))?;
-        let own: BTreeSet<usize> = (crate::thin::own_hollows(body, w).iter())
-            .filter_map(|f| of_face.get(f).copied())
-            .collect();
-        (found.necks).retain(|(a, b, _)| !own.contains(a) && !own.contains(b));
     }
     Ok(found)
 }
@@ -603,7 +590,7 @@ mod tests {
         while matches!(halts(last), Err(OffsetError::Stopped)) {
             last += 1;
         }
-        assert!(last > 3, "{name}: {last}");
+        assert!(last > 1, "{name}: {last}");
         assert!(halts(last).unwrap(), "{name}");
     }
 

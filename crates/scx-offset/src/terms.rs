@@ -2526,8 +2526,8 @@ mod tests {
     }
 
     /// The wall at, past and short of the dome's radius: a ball the wall takes whole is an
-    /// empty term, never a ball of the radius past zero. Short of it the dome keeps the ball
-    /// that is left, above the box's cavity.
+    /// empty term, never a ball of the radius past zero. Short of it the box's cavity goes on into the
+    /// ball that is left, rounded about the dome's rim.
     #[test]
     fn a_ball_the_wall_takes_whole_is_empty() {
         let doc = Document::default();
@@ -2547,7 +2547,12 @@ mod tests {
             let made = by_terms(&body, &shut, Outer::own(&body, &shut), -w, &mut 0, &mut cx)
                 .unwrap()
                 .unwrap_or_else(|| panic!("dome {r}: no reading"));
-            let ball = 4.0 / 3.0 * PI * left * left * left;
+            let ball = if r > w {
+                PI * (r * r * w - PI * r * w * w / 2.0 + 2.0 / 3.0 * w * w * w)
+                    + 2.0 / 3.0 * PI * left * left * left
+            } else {
+                0.0
+            };
             let want = 4000.0 + 2.0 / 3.0 * PI * r * r * r - 18.0 * 18.0 * 8.0 - ball;
             let got = vol(&made.body);
             assert!(

@@ -493,9 +493,8 @@ fn closed_shell_of_a_plate_with_a_pad_as_wide_as_two_walls() {
 }
 
 /// A hemispherical dome on a thick plate: a wall as thick as the dome's radius leaves it solid
-/// over the plate's cavity (research 80 `PM1-3ac as built`, the pin's #23036); a thinner one
-/// leaves the ball the dome holds at that depth, a void of its own above the plate's
-/// (research 88 `PF611 as built`).
+/// over the plate's cavity (research 80 `PM1-3ac as built`, the pin's #23036); a thinner one, from
+/// half the radius on, has one hollow under both, rounded about the rim (D218).
 #[test]
 fn closed_shell_of_a_plate_with_a_dome_keeps_it_solid_at_its_radius() {
     let plate = blk([-15.0, -15.0, 0.0], [30.0, 30.0, 14.0]);
@@ -515,7 +514,8 @@ fn closed_shell_of_a_plate_with_a_dome_keeps_it_solid_at_its_radius() {
     );
     for w in [4.9, 4.0] {
         let plate = (30.0 - 2.0 * w) * (30.0 - 2.0 * w) * (14.0 - 2.0 * w);
-        let ball = 4.0 / 3.0 * PI * (5.0 - w) * (5.0 - w) * (5.0 - w);
+        let ball = PI * (25.0 * w - 2.5 * PI * w * w + 2.0 / 3.0 * w * w * w)
+            + 2.0 / 3.0 * PI * (5.0 - w) * (5.0 - w) * (5.0 - w);
         truth(&shelled(&body, w), 12_600.0 + dome - plate - ball, 1e-9);
     }
 }

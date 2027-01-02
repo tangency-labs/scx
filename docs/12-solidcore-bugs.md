@@ -11200,15 +11200,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF13967): right at 3.1, 3.5, 5 and 8, and for the second pair, within 1e-6 of the volume. Up to 0.11.0 the first pair gave 5567.949 and 6821.445, the second 3406.201.
 - Row: PF13967. Evidence: scx-offset `tests/shell_parted_edges.rs`.
 
-### `closed-shell-under-a-cap-keeps-two-hollows`
+### `closed-shell-under-a-dome-keeps-two-hollows`
 
-**A closed shell of a block with a cap of a ball on top leaves solid between two hollows that is thicker than the wall; with a face open it builds the one hollow.**
+**A closed shell of a block with a half ball or a flatter cap on top leaves solid between two hollows that is thicker than the wall; with a face open it builds the one hollow.**
 
-- Input: a block 60 x 40 x 25 and a ball of radius 4 whose centre lies 1 under the top, shelled closed by 3. And the same block with the centre 1 over the top, shelled closed by 1.5, where the moved ball only touches the moved top.
-- Truth, by an integral over the section: 25175.518649 and 13699.044308, the hollow being every point at least the wall from the surface beside the rim.
-- solidcore (pin ad0b97bd24): 25196.634211 for the first, valid, with two hollows; with the bottom open 19667.518649, one hollow and right. It refuses the second; by 2.4 it builds that body right, 20885.928092.
-- scx (PF13967): right in all of them within 1e-6 of the volume. Up to 0.11.0 the first gave 25196.634211 and the second was refused.
-- Row: PF13967. Evidence: scx-offset `tests/shell_parted_edges.rs`. A half ball, its centre in the top, keeps its two hollows in a closed shell in both (solidcraft#22788).
+- Input: a block 60 x 40 x 25 and a ball of radius 4 whose centre lies in the top, shelled closed by 2 and 2.4; 1 under the top, by 3. And the same block with the centre 1 over the top, shelled closed by 1.5, where the moved ball only touches the moved top.
+- Truth, by an integral over the section: 17742.956835 and 20840.162411, 25175.518649, and 13699.044308, the hollow being every point at least the wall from the surface beside the rim.
+- solidcore (pin ad0b97bd24): the half ball is refused by 2, where the two hollows touch, and has 20867.476002 by 2.4; the cap has 25196.634211; both valid, with two hollows. With the bottom open 16176.866412 and 19667.518649, one hollow and right. It refuses the last; by 2.4 it builds that body right, 20885.928092.
+- scx (PF13967): right in all of them within 1e-6 of the volume. Up to 0.13.0 the closed ones came out as solidcore's.
+- The two hollows were a choice (solidcraft#22788); D218 (2027-01-01) gives every dome one, in new shells and in saved designs, which change when they are opened.
+- Row: PF13967. Evidence: scx-offset `tests/shell_parted_edges.rs`, `tests/pin_move_pm1_3a.rs`.
 
 ### `seam-a-hair-beside-an-edge-refused`
 

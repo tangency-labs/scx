@@ -9,12 +9,15 @@
 
 use std::sync::Arc;
 
-use scx_brep::op::Proofs;
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::fmath::{cos, sin};
+use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_offset::{Join, offset_faces};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, offset_faces, shell};
 use scx_surface::Surface;
 
 use crate::sc_b11::{block, cylinder, shelled, sphere, torus, union, vol, with_cx};
@@ -44,8 +47,20 @@ fn some_on_nets(b: &Brep, picked: impl Fn(&Surface) -> bool) -> Brep {
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
-/// The closed shell of `b` by each wall has the volume beside it and a clean full check.
+/// The hollows of `b`: its regions without material but the outside.
+fn hollows(b: &Brep) -> usize {
+    let outside = b.outside().id();
+    (b.regions())
+        .filter(|r| !r.is_solid() && r.id() != outside)
+        .count()
+}
+
+/// The closed shell of `b` by each wall has the volume beside it, one hollow and a clean full check.
 fn holds(name: &str, b: &Brep, rows: &[(f64, f64)]) {
+    holds_with(name, b, rows, 1);
+}
+
+fn holds_with(name: &str, b: &Brep, rows: &[(f64, f64)], count: usize) {
     let mut wrong = Vec::new();
     for &(wall, want) in rows {
         match shelled(b, &[], wall) {
@@ -53,10 +68,13 @@ fn holds(name: &str, b: &Brep, rows: &[(f64, f64)]) {
                 let got = vol(&made);
                 let report =
                     with_cx(|cx| scx_check::check(&made, cx, scx_check::Scope::Full).unwrap());
-                let hollows = made.shells().len() - 1;
+                let hollows = hollows(&made);
                 println!("{name} {wall}: {got:.6} for {want:.6}, {hollows} hollows");
-                if (got - want).abs() > 1e-6 * want || !report.list.is_empty() {
-                    wrong.push(format!("{wall}: {got} for {want}, {:?}", report.list));
+                if (got - want).abs() > 1e-6 * want || !report.list.is_empty() || hollows != count {
+                    wrong.push(format!(
+                        "{wall}: {got} for {want}, {hollows} hollows, {:?}",
+                        report.list
+                    ));
                 }
             }
             Err(e) => {
@@ -87,8 +105,13 @@ const RINGS: [(f64, f64); 8] = [
 #[test]
 fn two_stacked_rings_have_one_hollow() {
     let [a, b] = rings();
-    holds("rings", &union(&a, &b), &RINGS);
-    holds("rings, the other first", &union(&b, &a), &RINGS);
+    for (name, b) in [
+        ("rings", union(&a, &b)),
+        ("rings, the other first", union(&b, &a)),
+    ] {
+        holds(name, &b, &RINGS[..6]);
+        holds_with(name, &b, &RINGS[6..], 2);
+    }
 }
 
 #[test]
@@ -108,9 +131,10 @@ fn two_balls_have_one_hollow() {
         (3.1, 5_028.656_465),
         (3.5, 5_465.850_079),
         (5.0, 6_734.126_348),
-        (8.0, 7_798.501_979),
     ];
     holds("balls", &b, &rows);
+    // the rounding about the circle where they meet, of radius 7.141, closes the way
+    holds_with("balls", &b, &[(8.0, 7_798.501_979)], 2);
     // the axis beside the balls' own poles
     let b = union(&sphere([8.4, 0.0, 11.2], 10.0), &sphere([0.0; 3], 10.0));
     holds("balls on a slant", &b, &rows[1..3]);
@@ -120,11 +144,8 @@ fn two_balls_have_one_hollow() {
 /// of each ball is a hollow of its own, both rounded towards the other. The same however the axis lies.
 #[test]
 fn two_unlike_balls_are_rounded_wherever_their_axis_lies() {
-    let rows = [
-        (3.0, 2_903.145_184),
-        (3.8, 3_353.053_112),
-        (3.9, 3_401.166_033),
-    ];
+    let rows = [(3.0, 2_903.145_184), (3.8, 3_353.053_112)];
+    let closed = [(3.9, 3_401.166_033)];
     let d = 106.0_f64.sqrt();
     let big = sphere([0.0; 3], 10.0);
     for c in [
@@ -137,12 +158,10 @@ fn two_unlike_balls_are_rounded_wherever_their_axis_lies() {
         [4.0, 9.0, 3.0],
     ] {
         let small = sphere(c, 4.0);
-        holds(&format!("{c:?}"), &union(&big, &small), &rows);
-        holds(
-            &format!("{c:?}, the small one first"),
-            &union(&small, &big),
-            &rows[2..],
-        );
+        let [b, turned] = [union(&big, &small), union(&small, &big)];
+        holds(&format!("{c:?}"), &b, &rows);
+        holds_with(&format!("{c:?}, closed"), &b, &closed, 2);
+        holds_with(&format!("{c:?}, the small one first"), &turned, &closed, 2);
     }
 }
 
@@ -194,12 +213,20 @@ fn domed(over: f64) -> Brep {
     )
 }
 
-/// At 1.5 the ball moved by the wall only touches the moved top. The closed shell of a half ball on a
-/// flat face alone keeps two hollows (`pin_move_pm1_3a`); with the bottom open it has one as well.
+/// At 1.5 over its half, and at 2 for the half ball, the ball moved by the wall only touches the moved
+/// top. solidcore keeps two hollows under a half ball and a cap in a closed shell (D218).
 #[test]
 fn a_dome_has_one_hollow_with_its_block() {
     let higher = [(1.5, 13_699.044_308), (2.4, 20_885.928_093)];
     holds("a dome over its half", &domed(1.0), &higher);
+    let half = [
+        (2.0, 17_742.956_835),
+        (2.4, 20_840.162_411),
+        (3.0, 25_218.254_656),
+        (3.9, 31_203.551_753),
+        (3.999, 31_820.573_884),
+    ];
+    holds("a half ball", &domed(0.0), &half);
     let lower = [(2.5, 21_553.113_368), (3.0, 25_175.518_649)];
     holds("a cap", &domed(-1.0), &lower);
     let open = [
@@ -218,14 +245,40 @@ fn a_dome_has_one_hollow_with_its_block() {
     }
 }
 
-/// The same with the block's flat faces on splines, the half ball's two hollows too.
+/// The same with the block's flat faces on splines.
 #[test]
 fn a_dome_on_a_block_of_splines_is_as_on_the_plain_one() {
-    for (over, want) in [(1.0, 20_885.928_093), (0.0, 20_867.476_002)] {
+    for (over, want) in [(1.0, 20_885.928_093), (0.0, 20_840.162_411)] {
         let plain = domed(over);
         holds("a dome", &plain, &[(2.4, want)]);
         let nets = some_on_nets(&plain, |s| matches!(s, Surface::Plane(_)));
         holds("a dome on a block of nets", &nets, &[(2.4, want)]);
+    }
+}
+
+/// The ball's poles and its seam in the top, along and across it, and at angles round boxes do not
+/// have: one answer.
+#[test]
+fn a_half_balls_hollow_is_the_same_wherever_its_seam_lies() {
+    let base = block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]);
+    let o = Point3::new(0.0, 0.0, 25.0);
+    for (z, turn) in [
+        (Vec3::X, 0.0),
+        (Vec3::X, 0.613),
+        (Vec3::Y, 1.226),
+        (Vec3::Z, 0.613),
+        (Vec3::new(0.0, 0.6, 0.8), 1.9),
+        (-Vec3::Z, 0.0),
+    ] {
+        let hint = if z == Vec3::X { Vec3::Y } else { Vec3::X };
+        let first = Frame::new(o, z, hint).unwrap();
+        let (x, y) = (first.x().as_vec(), first.y().as_vec());
+        let f = Frame::new(o, z, x * cos(turn) + y * sin(turn)).unwrap();
+        let ball = with_cx(|cx| scx_make::sphere(&f, Length::from_mm(4.0), cx).unwrap().body);
+        let name = format!("poles along {z:?}, turned {turn}");
+        for b in [union(&base, &ball), union(&ball, &base)] {
+            holds(&name, &b, &[(2.4, 20_840.162_411)]);
+        }
     }
 }
 
@@ -310,5 +363,31 @@ fn every_face_moved_in_leaves_no_parted_body() {
     for wall in [1.6, 2.5] {
         let got = moved(wall);
         assert!(got.is_err(), "{wall}: {got:?}");
+    }
+}
+
+/// The shell of `b` by `wall` on a budget of `grant`, with its work.
+fn on_grant(b: &Brep, wall: f64, grant: u64) -> Result<(f64, u64), ErrorKind> {
+    let (doc, settings) = (Document::default(), Settings::new().with_budget(grant));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    (shell(b, &[], Length::from_mm(-wall), Join::Extend, &mut cx))
+        .map(|d| (vol(&d.body), d.report.work))
+        .map_err(|e| e.kind())
+}
+
+/// With a thin post the offset of what is left without it is refused before its terms are read: that
+/// work and the post's removal are on the shell's one budget and in its report.
+#[test]
+fn a_dome_and_a_thin_post_are_paid_to_the_unit() {
+    let post = cylinder([20.0, 0.0, 25.0], [0.0, 0.0, 1.0], 1.0, 6.0);
+    let plain = on_grant(&domed(0.0), 2.4, u64::MAX).unwrap().1;
+    let b = union(&domed(0.0), &post);
+    let (made, work) = on_grant(&b, 2.4, u64::MAX).unwrap();
+    println!("plain {plain}, with a post {work}");
+    assert_eq!(on_grant(&b, 2.4, work), Ok((made, work)));
+    for grant in [work - 1, work / 10 * 9, work / 2, work / 4, 0] {
+        let short = on_grant(&b, 2.4, grant);
+        assert_eq!(short, Err(ErrorKind::Exhausted), "{grant} of {work}");
     }
 }

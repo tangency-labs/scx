@@ -182722,3 +182722,6 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+## PF13967 as built (01-02, area-lab-stack-ring-3): one hollow under every dome
+
+- `offset::thin_features::{dome_void, domes}` -> replaced by `scx_offset::terms::neck` (D218, #4671): a closed shell's hollow goes on under a dome, rounded about its rim, once the wall is half the dome's radius or more. `thin::{voids_touch, dome_inset, dome_voids}` and `OffsetError::VoidsTouch` are gone; `thin_features::{steps, taking_off}` stay ported for thin pins alone. The earlier entries on them (12-06, 12-07) tell what stood before.

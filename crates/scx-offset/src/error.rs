@@ -1189,17 +1189,6 @@ pub enum OffsetError {
         /// How the loops meet.
         contact: WallContact,
     },
-    /// A closed inward shell whose dome (a sphere face standing only on planes, holding its
-    /// material inside) keeps its inset ball as a void of its own, and that ball touches the
-    /// main cavity's inset of one of those planes at one point: the two voids would meet there
-    /// and bound no manifold solid (the pin's `ShellVoidsTouch`, solidcraft#22788;
-    /// [`crate::thin`]).
-    VoidsTouch {
-        /// The dome's face, of the input.
-        face: FaceId,
-        /// Where the two voids touch.
-        at: Point3,
-    },
     /// An inward shell where two planar faces face each other across material exactly twice
     /// the wall apart, so that their insets meet on one plane (a square boss inset by half its
     /// width): the material between them has no offset left (the pin's `WallsMeetAcross`,
@@ -1348,7 +1337,6 @@ impl OffsetError {
             | Self::PastSide { .. }
             | Self::MissesWall { .. }
             | Self::WallsTouch { .. }
-            | Self::VoidsTouch { .. }
             | Self::BossInsetsPart { .. }
             | Self::WallsMeetAcross { .. }
             | Self::NoRoom { .. }
@@ -1412,7 +1400,6 @@ impl OffsetError {
             Self::PastSide { .. } => "offset_past_side",
             Self::MissesWall { .. } => "offset_misses_wall",
             Self::WallsTouch { .. } => "offset_walls_touch",
-            Self::VoidsTouch { .. } => "offset_voids_touch",
             Self::BossInsetsPart { .. } => "offset_boss_insets_part",
             Self::WallsMeetAcross { .. } => "offset_walls_meet_across",
             Self::NoRoom { .. } => "offset_no_room",
@@ -1605,9 +1592,6 @@ impl fmt::Display for OffsetError {
                     "two loops of an offset face touch without crossing, so the offset walls would meet there"
                 }
             }),
-            Self::VoidsTouch { .. } => f.write_str(
-                "a dome's inset ball would touch the main cavity at one point, so the two voids would meet there",
-            ),
             Self::WallsMeetAcross { largest, .. } => write!(
                 f,
                 "the wall reaches half the width between two opposite faces of a boss; the largest wall that fits is {}",
@@ -1711,7 +1695,6 @@ impl scx_brep::Located for OffsetError {
             Self::MissesWall {
                 face, wall, vertex, ..
             } => [face.loci(), wall.loci(), vertex.loci()].concat(),
-            Self::VoidsTouch { face, at } => [face.loci(), at.loci()].concat(),
             Self::TangentEndOutside { edge, at, cause } => {
                 [edge.loci(), at.loci(), cause.at().loci()].concat()
             }
