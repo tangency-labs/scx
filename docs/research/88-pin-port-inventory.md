@@ -19500,7 +19500,7 @@ Mapping:
 
 **Rows.** 9 ledger rows: 5 from `not-ported` and 3 from `partial` (`extend_by_param_dist`, p1 `extend_to`, `eval_pt_derivs_unbounded`) to `ported`; 1 (`combined_weight`) to `replaced`.
 
-**The pin's join on unequal knots across (slice 2 follow-up).** Slice 2's `NurbsSurface::joined` refuses two surfaces whose knot vectors across the joint differ. A probe of the pin's `srf_tool::p3::join` on two biquadratic nets with across knots `[0,0,0,0.5,1,1,1]` and `[0,0,0,0.2,1,1,1]` gave a surface on the first one's knots whose second half is up to 0.0486 off the second surface, at tolerance 1e-6. The distance was found by solving for the second surface's parameters. The pin does not make the pair compatible first, so there is nothing to port; the refusal stays. The fault is `bug:surface-join-ignores-second-knots-across` in docs/12.
+**The pin's join on unequal knots across (slice 2 follow-up).** Slice 2's `NurbsSurface::joined` refuses two surfaces whose knot vectors across the joint differ. A probe of the pin's `srf_tool::p3::join` on two biquadratic nets with across knots `[0,0,0,0.5,1,1,1]` and `[0,0,0,0.2,1,1,1]` gave a surface on the first one's knots whose second half is up to 0.0486 off the second surface, at tolerance 1e-6. The distance was found by solving for the second surface's parameters. The pin does not make the pair compatible first, so there is nothing to port; the refusal stays. The fault is `surface-join-ignores-second-knots-across`, listed in docs/12 as fixed since.
 ## blend-feet port slice 3 as built (2026-12-04): spans and ends on several joints (PF590), the planar room on spans (PF592)
 
 **What changed (scx-weld).**
@@ -20328,7 +20328,7 @@ Area builder blend-exec, branch `area-blend-exec-6`. Slice 5 left `insert::refit
 
 Area builder blend-exec, branch `area-blend-exec-5`. Coordinator ruling 12-04: a `BandsCross` refusal asks `bands_fit` (the pin's `creation_bands_meet`) and, where it names no fit, stands; `insert::refit` no longer runs on it.
 
-**Why.** A probe of every `refit` call over scx-blend's tests and both corpora (after slice 4): 21 calls. The 13 on a band crossing that ended where they began (laws, pairs within a few reaches of touching, `issue_1073`'s posts) only cost trial builds. The four that changed it were `pm1_3cbd`'s neighbouring rounds past their crossing, named too large at 1.8503; the pin builds those mitred (`bug:crossing-rounds-mitred`), and names no fit for neighbours (they share a vertex). They are now refused at the crossing, `x = 30 - r`, `y = ±(20 - r)` on the top face.
+**Why.** A probe of every `refit` call over scx-blend's tests and both corpora (after slice 4): 21 calls. The 13 on a band crossing that ended where they began (laws, pairs within a few reaches of touching, `issue_1073`'s posts) only cost trial builds. The four that changed it were `pm1_3cbd`'s neighbouring rounds past their crossing, named too large at 1.8503; the pin builds those mitred (`crossing-rounds-mitred` (entry since taken out)), and names no fit for neighbours (they share a vertex). They are now refused at the crossing, `x = 30 - r`, `y = ±(20 - r)` on the top face.
 
 **Left in `refit`** (each a row to fix, then `refit` goes): a draft that is not a body at a sliver narrower than the reach (`sub_reach::rounds_at_the_reach_are_refused_with_the_fit`, `basin_walls::a_round_that_uses_both_faces_up_takes_them_whole`, a boss foot within a reach of touching), and a rib that ends at no rail's end, named too small (`too_large::a_round_within_the_tolerance_of_a_crease_names_the_least_that_builds`, one fillets-corpus case).
 
@@ -39196,7 +39196,7 @@ sampled: none. retries: none (a route chosen by the surface's kind; no fallback)
 - **Probe.** The pin's `solidcore_ops::offset::shell` on a 20 box with a centred 6 cube void, open
   at its top: t -1 2356, t -2 4392, t +1 2380, 17 faces each. The truths are 2140, 4176 and 2316
   (outer wall plus the void's wall): the pin drops the void's faces and fills it
-  (`bug:shell-of-hollow-body-fills-its-void`).
+  (`shell-of-hollow-body-fills-its-void` (fixed in the pin since)).
 - **scx.** Keeps its typed refusal (`ShellWhy::Shells`), as good as the pin here (the pin's body
   is wrong). Building the truth is beyond the pin (a void's own offset wall): post-parity.
 - Tests added: scx-offset `offset_shell::a_hollow_body_shelled_again_is_refused_by_name`. None
@@ -40815,8 +40815,8 @@ sampled: none. retries: none. slow-downs: none (a few comparisons per window). s
   surfaces, for any surface kinds: Tangent is TangentNeighbours, a budget or stop is passed on, anything else
   NotEnclosed (the pin's `tangent_all_along` within `ang_tol`).
 - Moved (defeature_replay_count): extended_surface_9_Platte and its feat_rb0 variant NeighbourCount (pin=built) ->
-  match-truth (the base's truth, 8 pi 2.1^2 18 of void less than the pin's base, `bug:inside-out-void-shells-counted-
-  as-material`; feat_rb0 changes only the feature body's rebuild, so its base shares the truth, added to FE_TRUTH).
+  match-truth (the base's truth, 8 pi 2.1^2 18 of void less than the pin's base,
+  `bug:inside-out-void-shells-counted-as-material`; feat_rb0 changes only the feature body's rebuild, so its base shares the truth, added to FE_TRUTH).
   No other row moved.
 - Changed test (on purpose): scx-blend identify::a_ball_corner_is_one_chain_from_each_of_its_four_faces asked the
   ball corner's removal to stay unsupported (helper `not_yet`, removed as unused); no band closes it and the route now
@@ -64052,7 +64052,7 @@ PF2288 named 9 count rows that differed between batch runs of one build. Cause: 
   The corner face is then the exact `Surface::Torus` about `K`'s axis (major `R + r` for a ball outside `K`, minor `r`). `u`'s seam is placed opposite the corner, and `z` runs from `T` toward the tube. Otherwise the face is the Coons fill as before, now in `coons_face`, which was moved out of `corner` unchanged. The route is decided from the shapes up front, with no retry.
 - **Why.** The pin's one pass builds this torus as a rational biquadratic patch (pin 88f26488b8: below `R_fold` the single-pass ConcaveNByN already builds the exact saddle torus). The pin's probe gives volume rel -1.1e-16 against Pappus. scx's Coons fill of the same four sides (all of which lie on the torus) was 4.08e-7 off in its interior.
 - **Pin -> scx.** `create_corner_patch_default_with` (concave N x N part) -> `concave_nxn::coons_face` + `concave_nxn::ring_torus` (partial as before: the torus case now matches the pin exactly).
-- **Results.** The boss on a plate at 45 degrees, r 2, R 1 (below the fold 1.2398) builds `[15, 34, 22]` with one torus face, Full-check clean, rel < 1e-9 against Pappus (was 4.08e-7). The other mixed_saddle tests are unchanged. The concave N x N bodies of `t_blend_replay` (`beside_a_net_round`, `on_a_curved_face`, `on_a_sphere`, `on_a_nurbs_face`) each have four plane-`T` corners where a ball of 0.5 rolls round a 0.5 upright (major 1, a quarter turn). These are now the torus: +3.48e-4 per corner and +1.392e-3 per body, exact to 1e-9 (`scx_mass` error). The six `Own` regression volumes at `K` 1.0 are re-blessed. The `Pin` rows still pass at 1e-5, and every body now sits a further 1.39e-3 over the pin (`bug:concave-nxn-ring-corner-below-torus`, Suspected, face-level probe owed).
+- **Results.** The boss on a plate at 45 degrees, r 2, R 1 (below the fold 1.2398) builds `[15, 34, 22]` with one torus face, Full-check clean, rel < 1e-9 against Pappus (was 4.08e-7). The other mixed_saddle tests are unchanged. The concave N x N bodies of `t_blend_replay` (`beside_a_net_round`, `on_a_curved_face`, `on_a_sphere`, `on_a_nurbs_face`) each have four plane-`T` corners where a ball of 0.5 rolls round a 0.5 upright (major 1, a quarter turn). These are now the torus: +3.48e-4 per corner and +1.392e-3 per body, exact to 1e-9 (`scx_mass` error). The six `Own` regression volumes at `K` 1.0 are re-blessed. The `Pin` rows still pass at 1e-5, and every body now sits a further 1.39e-3 over the pin (`concave-nxn-ring-corner-below-torus` (cleared, no bug), Suspected, face-level probe owed).
 - **Tests.** `mixed_saddle::boss_corner_below_the_fold_meets_pappus` is un-ignored (it was ignored on PF2253) and now also asserts the pin's counts and one torus face. Removed: none.
 - sampled: none. retries: none. slow-downs: none (the boss test runs 26.5% fewer instructions). solidcore bugs: concave-nxn-ring-corner-below-torus (Suspected). pin-shape: none.
 ## accuracy-narrow-1 slice 1 as built (12-06, area-accuracy-narrow-1-1): stated accuracies narrowed before a Boolean (PF2284)
@@ -64129,7 +64129,7 @@ sampled: none. retries: none. slow-downs: none (no caller; `spindle_round` is on
 
 ## repin-group-9 slice 1 as built (12-06, area-repin-group9-1): PF2308 face-level probe of the plane-T ring torus corners
 
-- **Question.** RG6-2 left `bug:concave-nxn-ring-corner-below-torus` Suspected: are the pin's plane-`T` concave N x N corners of the `t_blend_replay` concave N x N bodies (a ball of 0.5 rolling on a plane round a 0.5 upright) below the exact ring torus?
+- **Question.** RG6-2 left `concave-nxn-ring-corner-below-torus` (cleared, no bug) Suspected: are the pin's plane-`T` concave N x N corners of the `t_blend_replay` concave N x N bodies (a ball of 0.5 rolling on a plane round a 0.5 upright) below the exact ring torus?
 - **Probe.** A pin probe at ba1011fe0d builds each body as the PF1664 probe does (`box_diff_cyl`-type block with its `+x` side a cylinder, a sphere or a bulged spline wall, less the L-step, `K` rounded 0.3 or 1.0, every other edge 0.5 but the side's seam). It reads every face of the result through `FaceSurface::of` and measures a 41 x 41 grid over the face's domain against the torus about the upright's axis (major 1, minor 0.5). The recorded pin volumes come back to 1e-12 (cylinder 20 at `K` 0.3 and 1.0, cylinder 8 at 1.0, sphere 12 at 1.0, spline 2.0 at 1.0).
 - **Answer.** Each body has **two** such corners, on the faces `y = 5` and `z = 5`, not four as RG6-2 wrote (scx's built body has the same two `Surface::Torus` corners, centres (0.5, 4.5, 0.5) about `y` and (0.5, 1.5, 4.5) about `z`). The pin's corner face there is a rational spline whose grid points are all within 2.1e-15 of the torus: the exact ring torus, as scx's. So the entry is cleared and moved to "Looked at and not bugs" in docs/12. RG6-2's +1.392e-3 per body is two corners, not four. The 8.9e-3 to 1.3e-2 by which the pin's bodies sit under scx's at `K` 1.0 (the `Own` rows) comes from the curved-`T` corner (PF1712), not from these.
 - **Changed.** docs/12 (entry moved to "Looked at and not bugs", index line dropped); the `CornerVolume::Own` doc in `scx-difftest` `t_blend_replay.rs` (two corners, and the pin's faces are the same tori). No code or test behaviour changed.
