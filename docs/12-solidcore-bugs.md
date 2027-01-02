@@ -435,6 +435,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`jacobi-short-tangent-by-size`](#jacobi-short-tangent-by-size): eigenvalues of a symmetric matrix of 4 or more rows can be wrong, or NaN, where a tiny entry stands between equal diagonal ones.
 - [`small-point-set-fit-direction`](#small-point-set-fit-direction): the best-fit line and plane of a small set of points can have a wrong direction, with no error.
 - [`small-symmetric-matrix-eigenvectors`](#small-symmetric-matrix-eigenvectors): the eigenvectors of a symmetric matrix of small entries can be wrong.
+- [`almost-parallel-planes-line-off-both`](#almost-parallel-planes-line-off-both): the line of two almost parallel planes lies off both.
 - [`far-solution-hides-a-contradiction`](#far-solution-hides-a-contradiction): a quadratic programme with no solution can be reported as solved.
 - [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
 - [`sin-cos-reduction-by-point-tau`](#sin-cos-reduction-by-point-tau): the certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.
@@ -4217,6 +4218,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore (read in its source, `eigen_system_jacobi`; not run for this entry): the sweeps end when the entries off the diagonal sum to less than 1e-12, whatever the size of the rest. `small-point-set-fit-direction` is this fault in the two fits. scx had the same sweeps until PR #4770: on a matrix with entries below 6e-6 the least vector was 0.026 rad off.
 - scx: a matrix with no entry of 1/4 or more is multiplied by a power of two first. From 1/4 to 2^14 it is swept as it is, so two eigenvalues within about 1e-12 of each other can still have wrong vectors there.
 - Evidence: PR #4770; scx-num `jacobi_small_covariance`, `jacobi_follows_the_size_of_the_matrix`.
+
+### `almost-parallel-planes-line-off-both`
+
+**The line of two almost parallel planes, and the corner of three almost dependent ones, lies off the planes.**
+
+- Input: the planes through (300.1, 200.3, 100.7) with normal (1, 2, 2) and through (300.6, 200.05, 100.7) with normal (1.000001, 1.999999, 2).
+- Truth: a point of the line is on both planes. Its place along them is uncertain at such an angle, its distance from them is not.
+- solidcore (read in its source, `intersect_three_planes`; not run for this entry): Cramer's rule, whose rounding is divided by the determinant. scx had the same rule until PR #4771, and its point was 7.0e-9 off.
+- scx: an elimination with pivots where the determinant of the unit normals is below 1/16; the point is at most 2.2e-14 off.
+- Evidence: PR #4771; scx-algo `the_line_of_almost_parallel_planes_is_on_both`, `almost_parallel_planes_meet_on_both`.
 
 ### `far-solution-hides-a-contradiction`
 
