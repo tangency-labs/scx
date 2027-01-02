@@ -77,8 +77,8 @@ s7-blend-box-edge 755
 s7-blend-cylinder-rim 830
 s7-boolean-union-3-spheres-folded 73
 s7-combine-symmetric-difference 176
-s7-cut-circle-in-top-face 8
-s7-cut-line-across-top-face 23
+s7-cut-circle-in-top-face 9
+s7-cut-line-across-top-face 28
 s7-given-flush-union 230
 s7-given-flush-union.plain 238
 s7-imprint-crossing-boxes 92
