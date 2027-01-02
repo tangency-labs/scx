@@ -25,7 +25,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{self, Region, Span};
 
 use crate::sc::b3::{chamfer_ask, edge_at, round_ask};
-use crate::sc::{common, cut, extrude_in, frame, mm, polygon, sound, union, vol, with_cx};
+use crate::sc::{
+    common, cut, cylinder, extrude_in, frame, mm, polygon, sound, union, vol, with_cx,
+};
 
 /// The profile `ring` in `y` and `z` along `x`, from `x[0]` to `x[1]`.
 fn along_x(ring: &[[f64; 2]], x: [f64; 2]) -> Brep {
@@ -708,6 +710,26 @@ fn a_short_grant_of_the_held_blend_is_spent_as_such() {
     }
 }
 
+/// What an outline of x and y over the heights `z` shares with one of x and z over the depths `y`.
+fn post((plan, z): (&[[f64; 2]], [f64; 2]), (front, y): (&[[f64; 2]], [f64; 2])) -> Brep {
+    let (up, out, x) = ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let level = extrude_in(
+        &frame([0.0; 3], up, x),
+        polygon(plan),
+        Vec::new(),
+        z[0],
+        z[1],
+    );
+    let upright = extrude_in(
+        &frame([0.0; 3], out, x),
+        polygon(front),
+        Vec::new(),
+        -y[1],
+        -y[0],
+    );
+    common(&level, &upright)
+}
+
 /// A post with two leaning walls on the back edge's end, every face a spline: with a run-on asked there alone, the
 /// faces are put on their planes, and there no wall of the post ends the blend any more. The slight slope still
 /// holds the corner of the two picks. By hand: both edges rounded on the part without the slope, then the slope's
@@ -718,26 +740,21 @@ fn nets_put_on_their_planes_are_held_by_the_slope_too() {
     let corner = 42.0 + 24.0 * 6.0 / 34.0;
     // the back edge's height at the post
     let h = 18.0 - 28.0 * fmath::tan(1.0_f64.to_radians()) * (60.0 - corner) / (66.0 - corner);
-    let level = extrude_in(
-        &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
-        polygon(&[[61.6, 32.0], [99.0, 32.0], [99.0, 42.0], [57.6, 42.0]]),
-        Vec::new(),
-        h - 6.0,
-        h + 6.0,
+    let post = post(
+        (
+            &[[61.6, 32.0], [99.0, 32.0], [99.0, 42.0], [57.6, 42.0]],
+            [h - 6.0, h + 6.0],
+        ),
+        (
+            &[
+                [58.8, h - 6.0],
+                [99.0, h - 6.0],
+                [99.0, h + 6.0],
+                [61.2, h + 6.0],
+            ],
+            [32.0, 42.0],
+        ),
     );
-    let upright = extrude_in(
-        &frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
-        polygon(&[
-            [58.8, h - 6.0],
-            [99.0, h - 6.0],
-            [99.0, h + 6.0],
-            [61.2, h + 6.0],
-        ]),
-        Vec::new(),
-        -42.0,
-        -32.0,
-    );
-    let post = common(&level, &upright);
     let [_, plain, wall] = &beside.bodies;
     let old = (EndStyle::AsBefore, Proofs::Sample);
     let both = blended(plain, &[(beside.top, 1.0), (beside.back, 1.0)], true, old).unwrap();
@@ -759,19 +776,75 @@ fn nets_put_on_their_planes_are_held_by_the_slope_too() {
         }],
         ..BlendOptions::default()
     };
+    rounds_take_to(&nets, [beside.top, beside.back], &opts, by_hand);
+}
+
+/// Rounds the edges at `picks` by 1 in one request, in both orders and with both kinds of proof: a sound body of the
+/// volume `want`.
+fn rounds_take_to(body: &Brep, [first, second]: [Point3; 2], opts: &BlendOptions, want: f64) {
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        for picks in [[beside.top, beside.back], [beside.back, beside.top]] {
-            let edges = picks.iter().map(|p| edge_at(&nets, *p)).collect();
+        for picks in [[first, second], [second, first]] {
+            let edges = picks.iter().map(|p| edge_at(body, *p)).collect();
             let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let made = blend_with(&nets, &[round_ask(edges, 1.0)], &opts, &mut cx).unwrap();
-            sound("held on planes", &made.done.body);
+            let made = blend_with(body, &[round_ask(edges, 1.0)], opts, &mut cx).unwrap();
+            sound("two rounds", &made.done.body);
             let left = vol(&made.done.body);
-            assert!(
-                (left - by_hand).abs() < 1e-6,
-                "{proofs:?} {picks:?}: {left}"
-            );
+            assert!((left - want).abs() < 1e-6, "{proofs:?} {picks:?}: {left}");
         }
+    }
+}
+
+/// The rim of a hole near a long leaning wall, and the plate's front edge that ends at a post with two leaning
+/// walls, rounded in one request: the rim's round is cut off by its wall, the front's runs on into both walls of the
+/// post. By hand over the depth `t`: the round takes `u = 1 - sqrt(2 t - t^2)` of the plate's top there.
+#[test]
+fn a_rim_by_a_leaning_wall_and_an_edge_into_two_walls_in_one_request() {
+    let plate = boxed([0.0, 0.0, -10.0], [200.0, 30.0, 0.0]);
+    let wall = [[20.0, 0.0], [30.0, 0.0], [30.0, 10.0], [22.0, 10.0]];
+    let wall = along_x(&wall, [0.0, 200.0]);
+    let hole = cylinder([106.25, 16.5, -5.0], [0.0, 0.0, 1.0], 3.0, 5.0);
+    let post = post(
+        (
+            &[[20.0, -3.0], [61.2, -3.0], [58.8, 3.0], [20.0, 3.0]],
+            [-4.0, 5.0],
+        ),
+        (
+            &[[20.0, -4.0], [59.2, -4.0], [61.0, 5.0], [20.0, 5.0]],
+            [-3.0, 3.0],
+        ),
+    );
+    let part = union(&cut(&union(&plate, &wall), &hole), &post);
+
+    // midpoints over the angle, where t = 1 - cos and u = 1 - sin
+    let (n, mut takes) = (20_000, 0.0);
+    let step = core::f64::consts::FRAC_PI_2 / f64::from(n);
+    for i in 0..n {
+        let (s, c) = fmath::sin_cos((f64::from(i) + 0.5) * step);
+        let (t, u) = (1.0 - c, 1.0 - s);
+        // the ring about the hole, less what the wall carried on down holds of it
+        let (wide, off) = (3.0 + u, 3.5 - 0.2 * t);
+        let held = if off < wide {
+            wide * wide * fmath::acos(off / wide) - off * (wide * wide - off * off).sqrt()
+        } else {
+            0.0
+        };
+        let ring = core::f64::consts::PI * (wide * wide - 9.0) - held;
+        // the front edge from the wall of the post that stands farther out, 140 + max(0.4 y, 0.2 t) long
+        let turn = u.min(0.5 * t);
+        let front = 140.0 * u + 0.2 * t * turn + 0.2 * (u * u - turn * turn);
+        takes += (ring + front) * s * step;
+    }
+    assert!((takes - 34.373_307_154).abs() < 1e-6, "{takes}");
+
+    let opts = BlendOptions {
+        ends: EndStyle::RunOn,
+        ..BlendOptions::default()
+    };
+    let picks = [Point3::new(103.25, 16.5, 0.0), Point3::new(130.0, 0.0, 0.0)];
+    let nets = scx_bodyq::nurbs_twin(&part, &[]).unwrap().body;
+    for body in [&part, &nets] {
+        rounds_take_to(body, picks, &opts, vol(body) - takes);
     }
 }
