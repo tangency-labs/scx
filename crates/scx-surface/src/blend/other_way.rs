@@ -96,6 +96,7 @@ impl Blend {
                     cliff_curve: hl.cliff_curve.clone(),
                     cliff_span: hl.cliff_span,
                     min_effective_r: hl.min_effective_r,
+                    section: hl.section,
                 })
             }),
         }

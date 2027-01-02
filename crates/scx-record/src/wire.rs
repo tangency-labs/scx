@@ -186,7 +186,13 @@ pub(crate) const ROOM: usize = 1024;
 /// - 42: the code of an owed proof ([`Owed`]) takes two bytes in binary, where it took one: the
 ///   first 256 were used up (row PF13705). The seventh version whose body layout differs, and only
 ///   in bytes: text names a proof by its word, as it did. The codes given before are the same numbers.
-pub const FORMAT_VERSION: u16 = 42;
+/// - 43: adds the surface kind 18, `blend_hold_envelope` (`SurfaceKind::BlendHoldEnvelope`), a
+///   round held on a sharp edge whose sections are the rolling-ball envelope's characteristic
+///   circles (`HoldSection::Envelope`, #4848). Kind 17 (`blend_hold_line`, since version 41) keeps
+///   its great-arc section (`HoldSection::GreatCircle`) so faces saved under versions 41–42 read
+///   back with their original shape and stay great-arc when rewritten; kind 18 is refused under
+///   headers older than 43.
+pub const FORMAT_VERSION: u16 = 43;
 
 /// The first format version whose binary form holds an [`Owed`]'s code in two bytes.
 pub(crate) const OWED_WIDE_SINCE: u16 = 42;

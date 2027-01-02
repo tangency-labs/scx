@@ -51,6 +51,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{
     CanalError, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin, SpineMap,
 };
+use scx_surface::blend::HoldSection;
 use scx_surface::{
     Cone, Cylinder, Definition, Motion, Plane, ProceduralError, Sphere, Surface, SurfaceError,
     Torus,
@@ -144,6 +145,7 @@ tags! {
         BlendCoarse = 15, "blend_coarse";
         BlendSpined = 16, "blend_spined";
         BlendHoldLine = 17, "blend_hold_line";
+        BlendHoldEnvelope = 18, "blend_hold_envelope";
     }
 }
 
@@ -1190,7 +1192,11 @@ fn put_surface<S: Sink>(surface: &Surface, w: &mut S) -> Result<(), WriteError> 
         }
         Surface::Procedural(p) => match p.definition() {
             Definition::Blend(b) if !b.base().blend().two_sided() => {
-                w.tag(SurfaceKind::BlendHoldLine);
+                let kind = match b.base().blend().hold_line().map(|h| h.section) {
+                    Some(HoldSection::GreatCircle) => SurfaceKind::BlendHoldLine,
+                    _ => SurfaceKind::BlendHoldEnvelope,
+                };
+                w.tag(kind);
                 w.line();
                 crate::blend::put_hold_line(w, b)
             }
@@ -1310,18 +1316,23 @@ fn take_surface<R: Source>(r: &mut R) -> Result<Surface, ReadError> {
             }
             take_blend_face(r, inner, at, Some(pieces))
         }
-        SurfaceKind::BlendHoldLine => {
-            if r.version().is_some_and(|v| v < 41) {
+        SurfaceKind::BlendHoldLine | SurfaceKind::BlendHoldEnvelope => {
+            let (since, section) = if kind == SurfaceKind::BlendHoldEnvelope {
+                (43, HoldSection::Envelope)
+            } else {
+                (41, HoldSection::GreatCircle)
+            };
+            if r.version().is_some_and(|v| v < since) {
                 return Err(ReadError::new(
                     at,
                     ReadCause::BadTag {
                         record: SurfaceKind::RECORD,
-                        found: SurfaceKind::BlendHoldLine.code().into(),
+                        found: kind.code().into(),
                     },
                 ));
             }
             r.line();
-            crate::blend::take_hold_line(r, at)
+            crate::blend::take_hold_line(r, at, section)
         }
         SurfaceKind::Sweep => {
             r.line();
