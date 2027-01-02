@@ -88,7 +88,11 @@
 //!   [ends the solve](EvalError::ends_solve) is always propagated unchanged,
 //!   also where upstream ignores or retries a failed evaluation (so callers that
 //!   reach unported code report "deferred" instead of a different result).
-//! - `SolveByBisection` recursion is a loop (same arithmetic and order).
+//! - `SolveByBisection` recursion is a loop (same arithmetic and order). It ends where the
+//!   midpoint is an end of the bracket. Upstream ends it where the two are less than
+//!   `1e-24 |t|` apart: two floats that differ are never that near, so that is the same test,
+//!   but for an end at 0 (or nearer to it than about `1e-300`), where `1e-24 |t|` is 0 and
+//!   nothing is less: there upstream evaluates the same midpoint until the levels run out.
 //! - [`IterQueue1d::try_new`] (caller-chosen sizes) returns `InvalidInput` when the
 //!   slots cannot be allocated or would take more than
 //!   [`scx_num::limits::MAX_ALLOC_BYTES`] (upstream's `SetSize` fails softly and `Add`
@@ -118,7 +122,7 @@ use scx_num::domain::{Clamp, ParamDomain};
 use scx_num::error::Limit;
 use scx_num::extent1d::Extent1d;
 use scx_num::limits::try_filled;
-use scx_num::math::{EFF_ZERO, EFF_ZERO_SQ};
+use scx_num::math::EFF_ZERO;
 use scx_num::tol::in_tol;
 
 /// `ZEPS` of `SolveByBrent`.
@@ -735,10 +739,8 @@ impl<C: Converged1d> LocalSolve1d<C> {
             }
             let mid_t = lower_t + frac * (upper_t - lower_t);
 
-            let scale = 1.0 * mid_t.abs();
-            if (mid_t - upper_t).abs() < EFF_ZERO_SQ * scale
-                || (mid_t - lower_t).abs() < EFF_ZERO_SQ * scale
-            {
+            // the floats between the ends are used up
+            if mid_t == upper_t || mid_t == lower_t {
                 return Ok(if lower_f.abs() < upper_f.abs() {
                     Sample {
                         t: lower_t,
@@ -1605,6 +1607,37 @@ mod tests {
             .unwrap();
         assert!(m.t.abs() < 1e-6);
         assert!(m.f > 0.0 && m.f == cap(m.t).unwrap().0);
+    }
+
+    /// Where `F` jumps over 0, no midpoint is a root: the search ends when the bracket holds no
+    /// more floats, wherever the jump is, and not only when the levels run out. At 0 the bracket
+    /// goes through the small floats first, about a thousand halvings.
+    #[test]
+    fn bisection_ends_at_a_jump_at_zero() {
+        let levels = 10_000;
+        for (at, most) in [(1.0, 70), (-5.0, 70), (1e-12, 120), (0.0, 1_200)] {
+            for below in [-1.0, -2.0] {
+                let mut calls = 0;
+                let jump = |t: f64| {
+                    calls += 1;
+                    Ok::<_, TestErr>(if t > at { 1.0 } else { below })
+                };
+                let lo = Sample {
+                    t: at - 1.0,
+                    f: below,
+                };
+                let hi = Sample {
+                    t: at + 1.7,
+                    f: 1.0,
+                };
+                let r = LocalSolve1d::new()
+                    .solve_by_bisection(jump, lo, hi, levels)
+                    .unwrap();
+                assert!(calls <= most, "{at} {below}: {calls} calls");
+                let near = [at.next_down(), at, at.next_up()];
+                assert!(near.contains(&r.t), "{at} {below}: {}", r.t);
+            }
+        }
     }
 
     #[test]
