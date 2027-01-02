@@ -161,6 +161,7 @@ fn routed(
         asks,
         corner_at(body, plan, v),
         opts,
+        &mut crate::planar_fill::flow::CornerFits::default(),
         &mut budget,
         &Stop::new(),
     );

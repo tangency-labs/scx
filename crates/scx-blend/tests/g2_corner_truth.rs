@@ -38,7 +38,9 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{Fullness, Section, SmoothOrder};
+use scx_nurbs::Approach;
+use scx_surface::Surface;
+use scx_surface::blend::{Fullness, LeadIn, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn p(x: f64, y: f64, z: f64) -> Point3 {
@@ -451,4 +453,120 @@ fn a_certified_minimum_variation_fill_is_g2_and_symmetric() {
     .unwrap();
     let off = off_symmetry(&got, &turn);
     assert!(off < 1e-12, "{off}");
+}
+
+/// The corner of the block of side 40 with a lead-in of `length` on its three edges, each touching
+/// a circle of 1, set back `radii` of its ball, or as the blend chooses: a sound solid of one fill.
+fn lead_in_corner(length: f64, radii: Option<f64>) -> Blended {
+    let lead_in = LeadIn::new(length).unwrap();
+    let body = block_of(40.0);
+    let corner = vertex_at(&body, p(40.0, 40.0, 40.0));
+    let mids = [
+        p(20.0, 40.0, 40.0),
+        p(40.0, 20.0, 40.0),
+        p(40.0, 40.0, 20.0),
+    ];
+    let edges = mids.map(|q| edge_at(&body, q));
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Touches(mm(1.0)),
+        section: Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::LeadIn(lead_in),
+        },
+    };
+    let opts = BlendOptions {
+        setbacks: radii.map_or(vec![], |k| {
+            edges
+                .map(|edge| SetBack {
+                    edge,
+                    vertex: Some(corner),
+                    distance: mm(k * (1.0 + 0.91 * length)),
+                })
+                .to_vec()
+        }),
+        ..BlendOptions::default()
+    };
+    let doc = Document::with_resolution(body.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = blend_with(&body, &[ask], &opts, &mut cx).unwrap();
+    let report = scx_check::check(&got.done.body, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{length}: {report:?}");
+    assert_eq!(got.fills().len(), 1);
+    got
+}
+
+/// A cube's corner of three rounds with a lead-in, short, usual and longest, set back as the blend
+/// chooses: G2 at all 24 seams and rails, and 3-fold symmetric to `1e-12`.
+#[test]
+fn a_lead_in_corner_is_g2_at_every_seam_and_turns_into_itself() {
+    let turn = Affine::rotation(
+        p(40.0, 40.0, 40.0),
+        Vec3::new(1.0, 1.0, 1.0),
+        2.0 * core::f64::consts::PI / 3.0,
+    )
+    .unwrap();
+    for length in [0.3, 1.0, 3.0] {
+        let got = lead_in_corner(length, None);
+        assert_eq!(all_seams_g2(&got), 24, "{length}");
+        let off = off_symmetry(&got, &turn);
+        assert!(off < 1e-12, "{length}: {off}");
+    }
+}
+
+/// What `of` makes of each point of a 40 x 40 grid inside each of `faces`' uv boxes.
+fn on_grid(got: &Blended, faces: &[FaceId], of: &mut dyn FnMut(&Surface, Point2)) {
+    let b = &got.done.body;
+    for &f in faces {
+        let bx = trimmed_face(b, f).unwrap().uv_bounds();
+        let surface = b.face(f).unwrap().surface();
+        for (i, j) in (1..40).flat_map(|i| (1..40).map(move |j| (i, j))) {
+            let at = |lo: f64, hi: f64, i: i32| lo + (hi - lo) * f64::from(i) / 40.0;
+            let u = at(bx.min().x, bx.max().x, i);
+            of(surface, Point2::new(u, at(bx.min().y, bx.max().y, j)));
+        }
+    }
+}
+
+/// The largest curvature on the grid, of either sign.
+fn sharpest(got: &Blended, faces: &[FaceId]) -> f64 {
+    let mut most = 0.0_f64;
+    on_grid(got, faces, &mut |surface, uv| {
+        let bends = surface.principal_curvatures(uv, [Approach::Above; 2]);
+        most = bends.unwrap().iter().fold(most, |m, k| m.max(k.abs()));
+    });
+    most
+}
+
+/// How many times as sharply the fill bends as its three rounds, and its distance from the block's
+/// own corner.
+fn bend_and_depth(got: &Blended) -> [f64; 2] {
+    let fill = got.fills()[0].faces().to_vec();
+    let made = got.made.iter().map(scx_blend::MadeFace::face);
+    let rounds: Vec<FaceId> = made.filter(|f| !fill.contains(f)).collect();
+    assert_eq!(rounds.len(), 3);
+    let mut depth = f64::INFINITY;
+    on_grid(got, &fill, &mut |surface, uv| {
+        depth = depth.min((surface.point(uv) - p(40.0, 40.0, 40.0)).length());
+    });
+    [sharpest(got, &fill) / sharpest(got, &rounds), depth]
+}
+
+/// The rounds of a square corner with alike lead-ins run on through it as one shape: it bends
+/// hardly more sharply than they do, and it takes off as much of the corner as they take off the
+/// edges. The ball of their size is `sqrt(3) - 1 = 0.732` from the corner, and a lead-in's corner
+/// is a little deeper, as its outlines are rounded. A fill that only spans the gap between the
+/// rounds lies 1.1 deep at the shortest of these lengths and 3.5 at the longest, and it bends
+/// twice as sharply as the shortest's rounds do.
+#[test]
+fn a_lead_in_corner_is_one_shape_with_its_rounds() {
+    let ball = 3.0_f64.sqrt() - 1.0;
+    for length in [0.2, 0.5, 1.0, 2.0, 3.0] {
+        for radii in [None, Some(1.5)] {
+            let [bend, depth] = bend_and_depth(&lead_in_corner(length, radii));
+            assert!(bend < 1.15, "{length} {radii:?}: {bend}");
+            assert!(depth > ball && depth < 0.82, "{length} {radii:?}: {depth}");
+        }
+    }
 }

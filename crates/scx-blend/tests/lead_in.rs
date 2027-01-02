@@ -661,3 +661,122 @@ fn a_lead_in_on_splines_is_the_one_on_the_faces_they_are() {
         );
     }
 }
+
+/// The top outline of a plate, rounded all round, ends each round in the mitre with the next. A
+/// round's section stops short on the plane halving the corner, so along an outline of length `P`
+/// the plate loses `area R^2 P - 2 moment R^3 (sum of cot(a/2))` over the outline's inside angles
+/// `a`; a corner that turns inwards has its `cot(a/2)` below zero and loses more.
+#[test]
+fn a_lead_in_round_a_plates_top_meets_itself_in_mitres() {
+    let touched = 2.0;
+    let ring = |n: u32| -> Vec<Point2> {
+        (0..n)
+            .map(|i| TAU * f64::from(i) / f64::from(n))
+            .map(|t| Point2::new(30.0 * cos(t), 30.0 * sin(t)))
+            .collect()
+    };
+    let ell = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 15.0],
+        [15.0, 15.0],
+        [15.0, 40.0],
+        [0.0, 40.0],
+    ];
+    let ell = ell.map(|[x, y]| Point2::new(x, y)).to_vec();
+    let half = |n: f64| PI * (n - 2.0) / (2.0 * n);
+    let cot = |a: f64| cos(a) / sin(a);
+    let plates = [
+        // the outline, its length, and its sum of cot(a/2)
+        (ring(3), 90.0 * sin(PI / 3.0) * 2.0, 3.0 * cot(half(3.0))),
+        (ring(6), 180.0, 6.0 * cot(half(6.0))),
+        (ell, 160.0, 5.0 - 1.0),
+    ];
+    for ((outline, around, cots), (length, area, moment)) in plates.into_iter().zip(LEFT_OUT) {
+        let body = prism(&outline);
+        let (whole, _) = volume_of(&body, 1e-12);
+        let top = edges_where(&body, |q| (q.z - 40.0).abs() < 1e-9);
+        let sides = outline.len();
+        assert_eq!(top.len(), sides);
+        let got = sound(&body, top, touched, length);
+        assert_eq!(got.faces().count(), 2 * sides + 2, "{length}");
+        let (v, e) = volume_of(&got, 1e-10);
+        let lost = area * powi(touched, 2) * around - 2.0 * moment * powi(touched, 3) * cots;
+        let want = whole - lost;
+        assert!(
+            (v - want).abs() <= 1e-8 * want + e,
+            "{sides} sides, {length}: {v} (error {e}) against {want}"
+        );
+    }
+}
+
+/// The cube of side `h` with a corner at the origin.
+fn cube(h: f64) -> Brep {
+    made::block(&Frame::WORLD, [mm(h); 3], &Document::default())
+        .unwrap()
+        .body
+}
+
+/// The rounds of three edges are set back twice their ball from the corner where each edge has room
+/// for that at both ends. On a shorter edge each end takes half of it less a twentieth of the ball,
+/// and never less than the 1.5 balls every other section is set back. All twelve edges of such a
+/// cube build, short ones too.
+#[test]
+fn a_lead_in_corner_is_set_back_twice_its_ball_where_there_is_room() {
+    let (touched, length) = (2.0, 1.0);
+    let ball = 1.91 * touched;
+    for (side, want) in [(3.05, 1.5), (3.3, 1.6), (3.7, 1.8), (4.1, 2.0), (9.0, 2.0)] {
+        let h = side * ball;
+        let body = cube(h);
+        let all: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+        let even = Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::Unimodal,
+        };
+        for (size, on, want) in [
+            (Size::Touches(mm(touched)), section(length), want),
+            (Size::Radius(mm(ball)), section(length), want),
+            (Size::Radius(mm(ball)), even, 1.5),
+        ] {
+            let asks = [BlendAsk {
+                edges: all.clone(),
+                size,
+                section: on,
+            }];
+            let opts = BlendOptions::default();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let tol = body.resolution().approx();
+            let planned = plan(&body, &asks, tol, &mut budget, &stop).unwrap();
+            assert_eq!(planned.corners().len(), 8);
+            for corner in planned.corners() {
+                let set =
+                    setbacks(&body, &planned, &asks, corner, &opts, &mut budget, &stop).unwrap();
+                assert_eq!(set.len(), 3);
+                for s in set {
+                    let got = s.chosen.mm() / ball;
+                    assert!((got - want).abs() < 1e-9, "{side}: {got} against {want}");
+                }
+            }
+        }
+        sound(&body, all, touched, length);
+    }
+}
+
+/// Three rounds meet at a corner whose two walls stand at 72, 75 or 78 degrees, at any length of
+/// lead-in. Set back 1.5 balls, most of these had no fill whose nets keep from turning back.
+#[test]
+fn a_lead_in_corner_between_walls_under_a_right_angle_is_filled() {
+    for degrees in [72.0, 75.0, 78.0] {
+        let body = wedge(degrees);
+        let a = f64::to_radians(degrees);
+        let at = [
+            Point3::new(15.0, 0.0, 40.0),
+            Point3::new(15.0 * cos(a), 15.0 * sin(a), 40.0),
+            Point3::new(0.0, 0.0, 20.0),
+        ];
+        let edges = at.map(|q| edge_through(&body, q)).to_vec();
+        for length in [0.2, 0.5, 0.7, 1.0, 3.0] {
+            sound(&body, edges.clone(), 1.0, length);
+        }
+    }
+}

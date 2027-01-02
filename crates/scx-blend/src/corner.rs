@@ -41,7 +41,8 @@
 //! and edge `j` (a round or a sharp edge, whose rail is zero) at angle `θ`, the least
 //! distance along `i` at which `i`'s section clears `j`'s rail is
 //! `(rail_j + rail_i cos θ) / sin θ`; the default is `max(1.5 r, least + r/4)`, the
-//! distances measured on the app's three-edge corners (research 80, `BL21`). An asked
+//! distances measured on the app's three-edge corners (research 80, `BL21`), and up to `2 r` for
+//! a lead-in, whose corner needs the room ([`default_radii`]). An asked
 //! [`SetBack`] overrides the default and is refused below the least, and past the edge's
 //! room: its length less the far end's claim (the setback asked there, else the far corner's
 //! own least, where its rails cut the round) and a margin of a thousand edge tolerances.
@@ -94,7 +95,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
-use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
+use scx_surface::blend::{ExactRound, Fullness, Measure, NetFit, Section};
 use scx_surface::{Aim, PcurveError, Plane, Sphere, Surface, curve_surface_gap, pcurve_of};
 
 pub use swept::SweptRefusal;
@@ -8020,7 +8021,7 @@ pub(crate) fn closed_setbacks(
             ..
         } = clearing(body, plan, asks, blended, e, v)?;
         let r = mine.radius;
-        let default = (1.5 * r).max(least + 0.25 * r);
+        let default = (default_radii(body, plan, asks, e, r) * r).max(least + 0.25 * r);
         let chosen = match opts.asked(e, v) {
             // a setback at the crossing leaves the rails crossing at their ends, with no
             // corner region between them: it must reach past it (the pin's `past_crossing`,
@@ -8339,6 +8340,36 @@ pub(crate) fn rail_lines(
         *slot = (face, line, into_face(body, face, e, v)?);
     }
     Ok(out)
+}
+
+/// How many of its radius `r` round `e` is set back from a corner by default: 1.5, and for a
+/// lead-in ([`Fullness::LeadIn`]) up to 2.
+///
+/// At a square corner of three alike lead-ins the planes' own corners are rounded by the section,
+/// at the size the setback leaves room for ([`crate::planar_fill::flow`]): at 2 the size is the
+/// rounds' own, at 1.5 half of it. Every other corner is filled by a patch that has to turn past
+/// the rails' crossing, and set back 1.5 it bends up to twice as sharply as the rounds; set back
+/// 2, no more than they do from a lead-in of 1 up. An edge too short for 2 at both its ends gives
+/// each end half its length less a twentieth of the radius, so a strip of the round is left
+/// between them, and never less than the 1.5 of every other section.
+fn default_radii(body: &Brep, plan: &Plan, asks: &[BlendAsk], e: EdgeId, r: f64) -> f64 {
+    let leads_in = ask_of(plan, asks, e).is_some_and(|a| {
+        matches!(
+            a.section,
+            Section::Smooth {
+                fullness: Fullness::LeadIn(_),
+                ..
+            }
+        )
+    });
+    let half = || {
+        let [a, b] = body.edge(e)?.ends();
+        Some((body.vertex(a)?.point() - body.vertex(b)?.point()).length() / 2.0)
+    };
+    match half() {
+        Some(half) if leads_in && r > 0.0 => (half / r - 0.05).clamp(1.5, 2.0),
+        _ => 1.5,
+    }
 }
 
 /// The rule's `default` setback along round `e` of radius `r` held to its `room` less a

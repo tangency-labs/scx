@@ -35,6 +35,9 @@
 //! patches' control nets do not turn back (the body check's own test, [`net_turns_back`]),
 //! and that has the shape the caller asks where one does: at a corner of one convexity, bent
 //! one way ([`certify`]); where no degree is, the least that builds.
+//!
+//! **Lead-ins.** A square corner of three alike lead-in rounds has a shape to follow, not the
+//! least energy: [`flow`] fits the same patches to it.
 
 use scx_algo::bernstein::{Bernstein2, Bernstein3};
 use scx_num::budget::{Budget, Stop};
@@ -56,6 +59,7 @@ use crate::fill::{FillError, defect};
 pub(crate) mod affine;
 pub(crate) mod certify;
 pub(crate) mod curved;
+pub(crate) mod flow;
 pub(crate) mod graph;
 pub(crate) mod mvs;
 mod saddle;
@@ -320,8 +324,13 @@ pub(crate) struct Work<'a> {
 impl Work<'_> {
     /// One unit of work.
     pub(crate) fn unit(&mut self) -> Result<(), FillError> {
+        self.units(1)
+    }
+
+    /// Charges `units` at once: what a kept result took when it was made.
+    pub(crate) fn units(&mut self, units: u64) -> Result<(), FillError> {
         self.stop.check().map_err(|_| PatchError::Stopped)?;
-        self.budget.charge(1).map_err(PatchError::Exhausted)?;
+        self.budget.charge(units).map_err(PatchError::Exhausted)?;
         Ok(())
     }
 }
@@ -356,47 +365,72 @@ pub(crate) fn planar_fill(
     let ngon = Polygon::new(sides.len());
     let mut turned_back = false;
     // the least degree that built without the shape asked
-    let mut built: Option<PlanarFill> = None;
+    let mut least: Option<PlanarFill> = None;
     for degree in ACROSS..=MOST {
         work.unit()?;
         let maps = maps(&rows, &ngon, degree)?;
         let Some(nets) = fair(sides, &maps, tolerance)? else {
             continue;
         };
-        // a degree past one that built is tried only for its shape: a refusal of its own
-        // leaves the one that built
-        let refused = |why| built.clone().ok_or(FillError::Planar(why));
-        if !saddle::faces_one_way(sides, &nets, work)? {
-            return refused(PlanarFillRefusal::MayFold);
-        }
-        let (setbacks, interior) = nets.split_at(sides.len());
-        for (patch, part) in setbacks.iter().zip(interior) {
-            let gap = patch.first(1.0, 0.25)?.0 - part.first(1.0, 0.5)?.0;
-            if !above(tolerance, gap.length()) {
-                return refused(PlanarFillRefusal::MissesInterior);
-            }
-        }
-        let surfaces: Vec<_> = nets.iter().map(HomNet::surface).collect::<Result<_, _>>()?;
-        if surfaces.iter().any(net_turns_back) {
-            turned_back = true;
-            continue;
-        }
-        let shaped = shape(&nets, work)?;
-        let fill = PlanarFill {
+        let mut fill = match built(
+            sides,
             nets,
-            surfaces,
             degree,
-            shaped,
+            tolerance,
+            &|s| !net_turns_back(s),
+            work,
+        )? {
+            Ok(fill) => fill,
+            Err(PlanarFillRefusal::NetTurnsBack) => {
+                turned_back = true;
+                continue;
+            }
+            // a degree past one that built is tried only for its shape: a refusal of its own
+            // leaves the one that built
+            Err(why) => return least.ok_or(FillError::Planar(why)),
         };
-        if shaped {
+        fill.shaped = shape(&fill.nets, work)?;
+        if fill.shaped {
             return Ok(fill);
         }
-        built.get_or_insert(fill);
+        least.get_or_insert(fill);
     }
-    built.ok_or(FillError::Planar(if turned_back {
+    least.ok_or(FillError::Planar(if turned_back {
         PlanarFillRefusal::NetTurnsBack
     } else {
         PlanarFillRefusal::NoInteriorMap
+    }))
+}
+
+/// The fill of `nets`, not found to have a shape, or why they are none: one may fold, a setback
+/// patch misses the interior or a surface is not `sound`, which is that its net turns back.
+fn built(
+    sides: &[FillSide],
+    nets: Vec<HomNet>,
+    degree: usize,
+    tolerance: f64,
+    sound: &dyn Fn(&NurbsSurface<3>) -> bool,
+    work: &mut Work<'_>,
+) -> Result<Result<PlanarFill, PlanarFillRefusal>, FillError> {
+    if !saddle::faces_one_way(sides, &nets, work)? {
+        return Ok(Err(PlanarFillRefusal::MayFold));
+    }
+    let (setbacks, interior) = nets.split_at(sides.len());
+    for (patch, part) in setbacks.iter().zip(interior) {
+        let gap = patch.first(1.0, 0.25)?.0 - part.first(1.0, 0.5)?.0;
+        if !above(tolerance, gap.length()) {
+            return Ok(Err(PlanarFillRefusal::MissesInterior));
+        }
+    }
+    let surfaces: Vec<_> = nets.iter().map(HomNet::surface).collect::<Result<_, _>>()?;
+    if !surfaces.iter().all(sound) {
+        return Ok(Err(PlanarFillRefusal::NetTurnsBack));
+    }
+    Ok(Ok(PlanarFill {
+        nets,
+        surfaces,
+        degree,
+        shaped: false,
     }))
 }
 
@@ -599,6 +633,9 @@ struct Polygon {
     corners: Vec<Point2>,
     /// At each corner, the sum of its two sides' unit directions.
     fields: Vec<Vec2>,
+    /// At each corner, how the curves that leave the sides along the fields bend; not at all but
+    /// for [`flow`].
+    bends: Vec<Vec2>,
 }
 
 impl Polygon {
@@ -617,7 +654,11 @@ impl Polygon {
                 Some(unit(b, after) + unit(before, b))
             })
             .collect();
-        Self { corners, fields }
+        Self {
+            bends: vec![Vec2::ZERO; n],
+            corners,
+            fields,
+        }
     }
 }
 
@@ -641,10 +682,15 @@ fn maps(rows: &[[Vec<[f64; 4]>; 3]], ngon: &Polygon, d: usize) -> Result<Vec<Pat
         let s = ngon.fields.get(m % n).copied();
         s.ok_or(defect("a field of the fill's domain"))
     };
+    let bend = |m: usize| {
+        let s = ngon.bends.get(m % n).copied();
+        s.ok_or(defect("a field of the fill's domain"))
+    };
     let mut out = Vec::with_capacity(2 * n);
     for (m, rows) in rows.iter().enumerate() {
         let [b0, b1] = [corner(m)?, corner(m + 1)?];
         let [s0, s1] = [field(m)?, field(m + 1)?];
+        let [t0, t1] = [bend(m)?, bend(m + 1)?];
         let q = rows.first().map_or(0, |r| r.len().saturating_sub(1)).max(d);
         let mut pts = Vec::with_capacity((ACROSS + 1) * (q + 1));
         for row in rows {
@@ -656,6 +702,7 @@ fn maps(rows: &[[Vec<[f64; 4]>; 3]], ngon: &Polygon, d: usize) -> Result<Vec<Pat
             adds: edge_adds(
                 [line([b0.x, b1.x])?, line([b0.y, b1.y])?],
                 [line([s0.x, -s1.x])?, line([s0.y, -s1.y])?],
+                [line([t0.x, t1.x])?, line([t0.y, t1.y])?],
                 d,
                 q,
             )?,
@@ -718,12 +765,13 @@ pub(crate) fn product(
 
 /// What each monomial adds to a setback patch's net, of degree `q` along the side: nothing to
 /// the round's rows, and to the last three the rows that give the patch at `u = 1` the
-/// monomial's value, its derivative against the field `[dx, dy]` and its second one along it,
-/// on the domain's side `[x, y]`.
+/// monomial's value, its derivative against the field `[dx, dy]` and its second one along the
+/// curve that leaves so and bends by `[ex, ey]`, on the domain's side `[x, y]`.
 #[allow(clippy::cast_precision_loss)] // a monomial's exponents, at most 9
 fn edge_adds(
     [x, y]: [Bernstein2; 2],
     [dx, dy]: [Bernstein2; 2],
+    [ex, ey]: [Bernstein2; 2],
     d: usize,
     q: usize,
 ) -> Result<Vec<Vec<f64>>, FillError> {
@@ -754,6 +802,8 @@ fn edge_adds(
             (fa * (fa - 1.0), 2, 0, &xx),
             (2.0 * fa * fb, 1, 1, &xy),
             (fb * (fb - 1.0), 0, 2, &yy),
+            (fa, 1, 0, &ex),
+            (fb, 0, 1, &ey),
         ])?;
         let mut add = vec![0.0; 3 * (q + 1)];
         for (slope, turn) in [(0.4, 0.05), (0.2, 0.0), (0.0, 0.0)] {
@@ -1111,12 +1161,21 @@ impl Jets {
 
     /// `R_uu`, `R_uv`, `R_vv` of the coordinate.
     pub(crate) fn second(&self, net: &[f64]) -> [f64; 3] {
+        let [_, _, _, uu, uv, vv] = self.of(net);
+        [uu, uv, vv]
+    }
+
+    /// `R`, `R_u`, `R_v`, `R_uu`, `R_uv`, `R_vv` of the coordinate.
+    fn of(&self, net: &[f64]) -> [f64; 6] {
         let [h, hu, hv, huu, huv, hvv] = sums(&self.bases, net);
         let [w, wu, wv, wuu, wuv, wvv] = self.w;
         let r = h / w;
         let ru = (hu - r * wu) / w;
         let rv = (hv - r * wv) / w;
         [
+            r,
+            ru,
+            rv,
             (huu - 2.0 * ru * wu - r * wuu) / w,
             (huv - ru * wv - rv * wu - r * wuv) / w,
             (hvv - 2.0 * rv * wv - r * wvv) / w,

@@ -1093,6 +1093,62 @@ fn a_weighted_pcurve_needs_no_search() {
     assert!(!PcurveOnCells(&field(&n, &p, &c)).composes());
 }
 
+/// The end of a round of a section of degree 8 where a patch of degree 12 goes on from it: the
+/// edge is the section with its degree raised, and its pcurve the straight one a fit gives as a
+/// cubic, 45 in all. It is proved in a few units, where the search needs many times that;
+/// moved off by a known distance, the gap is that distance.
+#[test]
+fn a_rounds_end_under_a_patch_of_a_high_degree_needs_no_search() {
+    use scx_nurbs::bezier::elevate;
+    // a quarter circle of radius 2 as homogeneous points, along `z` by 3
+    let w = FRAC_1_SQRT_2;
+    let quarter = [
+        [2.0, 0.0, 0.0, 1.0],
+        [2.0 * w, 2.0 * w, 0.0, w],
+        [0.0, 2.0, 0.0, 1.0],
+    ];
+    let raised = |by: usize| {
+        let points = elevate(&quarter, by).unwrap();
+        let w: Vec<f64> = points.iter().map(|h| h[3]).collect();
+        let points: Vec<_> = points.iter().map(|h| [h[0] / h[3], h[1] / h[3]]).collect();
+        (points, w)
+    };
+    let bezier = |p: usize| {
+        let mut knots = vec![0.0; p + 1];
+        knots.extend(vec![1.0; p + 1]);
+        KnotVector::new(p, knots).unwrap()
+    };
+    let (across, weights) = raised(6);
+    let rows = (0..4).flat_map(|i| across.iter().map(move |&[x, y]| [x, y, f64::from(i)]));
+    let n = NurbsSurface::new(
+        bezier(3),
+        bezier(8),
+        Net::new(4, 9, rows.collect()).unwrap(),
+        Some(Net::new(4, 9, weights.repeat(4)).unwrap()),
+    )
+    .unwrap();
+    let p = uv_curve((0..4).map(|i| [1.0, f64::from(i) / 3.0]).collect());
+    let (edge, weights) = raised(10);
+    let reach = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+    for off in [0.0, 1e-6] {
+        let points = edge.iter().map(|&[x, y]| [x, y, 3.0 + off]).collect();
+        let c = Curve::Nurbs(Arc::new(weighted(points, weights.clone(), 1.0)));
+        let aim = Aim::Width(1e-9);
+        let mut few = Budget::new(8);
+        let s = crate::Surface::Nurbs(Arc::new(n.clone()));
+        let b = super::super::pcurve_edge_gap(&s, &p, &c, &reach, aim, &mut few, &Stop::new());
+        let b = b.unwrap();
+        assert!(
+            b.lower <= off + 1e-14 && off - 1e-14 <= b.upper,
+            "{b:?} at {off}"
+        );
+        assert!(b.upper - b.lower <= 1e-9, "{b:?}");
+        let f = field(&n, &p, &c);
+        let mut same = Budget::new(256);
+        assert!(super::super::search(&f, &[0.0, 1.0], aim, &mut same, &Stop::new()).is_err());
+    }
+}
+
 /// Weights [`SPREAD`] apart over a net of several cells: whatever is left to the search, the
 /// bracket holds the gap.
 #[test]

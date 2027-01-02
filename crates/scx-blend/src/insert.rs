@@ -27760,10 +27760,11 @@ fn once_routed(
     let mut retried: Vec<Owed> = Vec::new();
     // each setback corner's fill (row BL14d), or its refusal, before any face is read
     let mut fills = Vec::new();
+    let mut fits = crate::planar_fill::flow::CornerFits::default();
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
         if let CornerRoute::ViaSetback { event, why, .. } = route {
-            let fill =
-                corner_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(|cause| {
+            let fill = corner_fill(body, plan, asks, c, opts, &mut fits, budget, cx.stop).map_err(
+                |cause| {
                     // a corner no fill takes: the pin builds no Setback there (`classify_setback`;
                     // rows BL14g, PF1005)
                     // a join of unequal radii no fill takes names the smaller as the size
@@ -27800,7 +27801,8 @@ fn once_routed(
                             cause,
                         },
                     }
-                })?;
+                },
+            )?;
             // setbacks solved on nets owe their proof in either mode (row PF6266)
             for owed in fill.hole.setbacks.iter().filter_map(|s| s.owed) {
                 cx.scratch.owe(owed, None);
