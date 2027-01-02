@@ -8971,36 +8971,72 @@ pub(crate) fn blend_asked(
             cx,
         );
     }
-    // row PF7424: the splits of one surface on the faces of a flat corner asked are no edges of
-    // the solid: taken out before a chamfer that runs over one is read as leaving its face
-    if opts.mixed_chamfers == MixedChamfers::Flat {
-        let size = cx.doc.resolution().approx().mm();
-        let beside =
-            crate::mixed::chamfer_pair::faces_at(body, asks, size, &mut cx.budget(), cx.stop)
-                .map_err(chamfer_pair_halted)?;
-        if !beside.is_empty()
-            && let Some(clean) = crate::own_splits::beside(body, asks, opts, &beside, cx)?
-        {
-            let opts = BlendOptions {
-                edge_turns: clean.turns,
-                edge_extensions: clean.extensions,
-                ..opts.clone()
-            };
-            let Blended {
-                done,
-                made,
-                corners,
-                ends: _,
-            } = blend_asked(&clean.body, &clean.asks, &opts, earlier, cx)?;
-            let corners = made_corner::traced(corners, &clean.changes);
-            let changes = clean.changes.then(done.changes, &done.body, |o| o);
-            return Ok(Blended::new(
-                Done::new(done.body, changes, done.report),
-                made,
-                corners,
-            ));
-        }
+    if opts.mixed_chamfers != MixedChamfers::Flat {
+        return blend_as_split(body, asks, opts, earlier, cx);
     }
+    // row PF7424: the splits of one surface on the faces of a flat corner asked are no edges of
+    // the solid: taken out before a chamfer that runs over one is read as leaving its face. One budget
+    // for that reading and the blend after it, whether a split comes out or not
+    let mut left = cx.budget();
+    let clean = unsplit_at_flats(body, asks, opts, &mut left, cx);
+    let read = left.used();
+    cx.scratch.note_charged(read);
+    let clean = clean?;
+    on_the_rest(left, read, cx, |cx| {
+        let Some(clean) = clean else {
+            return blend_as_split(body, asks, opts, earlier, cx);
+        };
+        let opts = BlendOptions {
+            edge_turns: clean.turns,
+            edge_extensions: clean.extensions,
+            ..opts.clone()
+        };
+        let Blended {
+            done,
+            made,
+            corners,
+            ends: _,
+        } = blend_asked(&clean.body, &clean.asks, &opts, earlier, cx)?;
+        let corners = made_corner::traced(corners, &clean.changes);
+        let changes = clean.changes.then(done.changes, &done.body, |o| o);
+        Ok(Blended::new(
+            Done::new(done.body, changes, done.report),
+            made,
+            corners,
+        ))
+    })
+}
+
+/// The body without the splits of one surface on the faces of the corners a flat face may close
+/// ([`crate::own_splits::beside`]); `None` where there is no such corner, or none comes out.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`] of the readings, all on `budget`.
+pub(crate) fn unsplit_at_flats(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<crate::own_splits::Clean>, InsertError> {
+    let size = cx.doc.resolution().approx().mm();
+    let beside = crate::mixed::chamfer_pair::faces_at(body, asks, size, budget, cx.stop)
+        .map_err(chamfer_pair_halted)?;
+    if beside.is_empty() {
+        return Ok(None);
+    }
+    crate::own_splits::beside(body, asks, opts, &beside, budget, cx)
+}
+
+/// [`blend_asked`] once the splits at its flat corners are out: those left stay.
+pub(crate) fn blend_as_split(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     crate::law_split::zero_ends(body, asks)?;
     // a radius law on a closed edge that ends at another radius than it starts at, refused
     // before the edges are prepared (the pin's `refuse_law_ends_apart`)

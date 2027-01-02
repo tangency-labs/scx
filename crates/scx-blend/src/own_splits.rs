@@ -1105,7 +1105,8 @@ fn joined(
 /// ask, so every ask keeps an edge and its place. `None` where nothing comes out.
 ///
 /// Work: one comparison of two surfaces per edge of `beside` and of the pieces reached from them,
-/// and one edit of the body; two edge readings at each vertex left with two edges, all on one budget.
+/// and one edit of the body; two edge readings at each vertex left with two edges. The proofs and the
+/// readings are on `budget`, which the blend after them goes on with.
 ///
 /// # Errors
 ///
@@ -1116,15 +1117,10 @@ pub(crate) fn beside(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     beside: &[FaceId],
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<Option<Clean>, InsertError> {
-    let mut budget = cx.budget();
-    let read = read_beside(body, asks, beside, &mut budget, cx);
-    // charged also where a reading ran out
-    let spent = budget.used();
-    drop(budget);
-    cx.scratch.note_charged(spent);
-    let Some((found, at)) = read? else {
+    let Some((found, at)) = read_beside(body, asks, beside, budget, cx)? else {
         return Ok(None);
     };
     Ok(taken_out(

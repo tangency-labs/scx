@@ -223,13 +223,13 @@ fn survivors(into: &BTreeMap<FaceId, FaceId>, made: &mut [MadeFace], corners: &m
 
 /// What `work` gives on an allowance of its own: `cap` units, or what `budget` has left where
 /// that is less. A merge is optional, so work that needs more than `cap` is the pair's to decline;
-/// whatever it did, declined or not, is charged to `budget`, whose own end is the caller's. The request
-/// that passes `cap` is for work not done, so where `budget` has more than `cap`, no more is charged.
+/// whatever it did, declined, stopped or not, is charged to `budget`, whose own end is the caller's. The
+/// request that passes `cap` is for work not done, so where `budget` has more than `cap`, no more is charged.
 ///
 /// # Errors
 ///
 /// [`InsertError::Exhausted`] where `budget` runs out, [`InsertError::Stopped`] where `stop` is
-/// set.
+/// set, also where both hold.
 pub(crate) fn share<T>(
     budget: &mut Budget,
     cap: u64,
@@ -239,14 +239,16 @@ pub(crate) fn share<T>(
     let left = budget.remaining();
     let mut own = Budget::new(cap.min(left));
     let got = work(&mut own);
-    stop.check().map_err(|_| InsertError::Stopped)?;
     // past what `budget` had left exactly where that, and not a smaller `cap`, ended the work
     let used = if cap < left {
         own.used().min(cap)
     } else {
         own.used()
     };
-    budget.charge(used).map_err(InsertError::Exhausted)?;
+    // paid on every way out; the stop is the answer before the budget's end
+    let paid = budget.charge(used);
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    paid.map_err(InsertError::Exhausted)?;
     Ok(got)
 }
 

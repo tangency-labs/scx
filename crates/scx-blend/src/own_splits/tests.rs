@@ -450,6 +450,95 @@ fn a_round_past_a_spline_split_on_a_part_of_its_work_is_out_of_budget() {
     assert_eq!(within(work).unwrap(), whole);
 }
 
+/// The upright of an L cut by 1 and its foot filled by 2, closed by a flat face, with the floor in three pieces
+/// (the splits come out) and in one (none does): the reading of the splits and the blend after it are on one
+/// budget. Each alone has enough in a limit that is one short of the two together.
+#[test]
+fn a_flat_corner_s_splits_and_its_blend_share_one_budget() {
+    use crate::insert::{blend_as_split, blend_asked, unsplit_at_flats};
+    use crate::plan::Earlier;
+
+    let parts = [
+        block([0.0; 3], [30.0, 20.0, 10.0]),
+        block([0.0, 0.0, 10.0], [10.0, 20.0, 20.0]),
+    ];
+    let whole = with_cx(|cx| boolean(&parts[0], &parts[1], BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let pieces = [11.0, 10.5].into_iter().fold(whole.clone(), |b, x| {
+        split(&b, 10.0, [x, 0.0, 0.0], [1.0, 0.0, 0.0])
+    });
+    assert_eq!((whole.faces().len(), pieces.faces().len()), (8, 10));
+    let opts = BlendOptions {
+        mixed_chamfers: crate::MixedChamfers::Flat,
+        ..BlendOptions::default()
+    };
+    let doc = Document::default();
+    let go = Stop::new();
+    for (b, splits) in [(&pieces, true), (&whole, false)] {
+        let cut = |at: [f64; 3], d: f64| BlendAsk {
+            edges: vec![near(b, at)],
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+            section: Section::Chord,
+        };
+        let picked = [cut([10.0, 0.0, 20.0], 1.0), cut([10.0, 10.0, 10.0], 2.0)];
+        // the reading alone
+        let mut budget = Budget::unlimited();
+        let clean = with_cx(|cx| unsplit_at_flats(b, &picked, &opts, &mut budget, cx)).unwrap();
+        let read = budget.charged();
+        assert_eq!(clean.is_some(), splits);
+        assert!(read > 0);
+        // the whole blend, or what is blended after the reading
+        let run = |limit: u64, after: bool, stop: &Stop| {
+            let (settings, mut scratch) = (Settings::new().with_budget(limit), Scratch::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let made = match &clean {
+                _ if !after => blend_asked(b, &picked, &opts, Earlier::default(), cx),
+                Some(c) => blend_asked(&c.body, &c.asks, &opts, Earlier::default(), cx),
+                None => blend_as_split(b, &picked, &opts, Earlier::default(), cx),
+            };
+            made.map(|made| {
+                let Done { body, report, .. } = made.done;
+                let faces: Vec<_> = body.faces().map(|f| (f.id(), f.surface())).collect();
+                let edges: Vec<_> = body.edges().map(|e| (e.id(), e.shape())).collect();
+                let n = [
+                    body.faces().len(),
+                    body.edges().len(),
+                    body.vertices().len(),
+                ];
+                (n, format!("{faces:?} {edges:?}"), report.work)
+            })
+        };
+        let free = run(u64::MAX, false, &go).unwrap();
+        let rest = run(u64::MAX, true, &go).unwrap();
+        assert_eq!(free.0, [11, 25, 16]);
+        assert_eq!((&free.1, free.2), (&rest.1, read + rest.2));
+        // the least limit the blend after the reading is made on
+        let (mut short, mut enough) = (0, rest.2);
+        assert_eq!(run(enough, true, &go).unwrap(), rest);
+        while enough - short > 1 {
+            let mid = short + (enough - short) / 2;
+            if run(mid, true, &go).is_ok() {
+                enough = mid;
+            } else {
+                short = mid;
+            }
+        }
+        assert_eq!(run(read + enough, false, &go).unwrap(), free);
+        for limit in [0, read - 1, read, enough, read + enough - 1] {
+            let got = run(limit, false, &go).map(|m| m.0);
+            assert!(
+                matches!(&got, Err(e) if e.kind() == ErrorKind::Exhausted),
+                "{limit} of {read} and {enough}, splits {splits}: {got:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = run(u64::MAX, false, &stop).err().map(|e| e.kind());
+        assert_eq!(got, Some(ErrorKind::Cancelled));
+    }
+}
+
 /// Either of the two may be the spline, in either order of asking.
 #[test]
 fn either_piece_may_be_the_spline() {
