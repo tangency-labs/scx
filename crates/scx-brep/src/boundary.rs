@@ -52,7 +52,7 @@ use crate::record::{EdgeUse, FaceRecord, LoopRecord, UseGeom};
 
 mod clear;
 
-pub use clear::{OnBoundary, UvWay};
+pub use clear::{AsDrawn, OnBoundary, UvWay};
 
 /// Where a uv point lies against a face's region, as far as the enclosures prove.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -835,11 +835,12 @@ impl Boundary {
 }
 
 impl Boundary {
-    /// Where all of `way` lies against the face's region ([`crate::CellSides::side_of_way_by`]).
+    /// Where all of `way` lies against the face's region ([`crate::CellSides::side_of_way_by`]), told from
+    /// the pcurves of the edges `drawn` as they stand ([`crate::CellSides::side_of_way_beside_by`]).
     pub(crate) fn side_way_by<E>(
         &self,
         rec: &FaceRecord,
-        way: &UvWay,
+        way: (&UvWay, Option<AsDrawn<'_>>),
         kept: Option<&mut Enclosed>,
         pay: &mut impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Option<UvSide>, E> {

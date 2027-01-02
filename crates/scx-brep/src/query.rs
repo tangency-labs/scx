@@ -21,7 +21,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use crate::boundary::{Boundary, Enclosed, OnBoundary, UvSide, UvWay};
+use crate::boundary::{AsDrawn, Boundary, Enclosed, OnBoundary, UvSide, UvWay};
 use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box};
 use crate::content::{Pay, in_blocks};
 use crate::id::ShellId;
@@ -1197,7 +1197,29 @@ impl CellSides<'_> {
         mut charge: impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Option<UvSide>, E> {
         let kept = Some(&mut self.kept);
-        Boundary::of(self.rec).side_way_by(self.rec, way, kept, &mut charge)
+        Boundary::of(self.rec).side_way_by(self.rec, (way, None), kept, &mut charge)
+    }
+
+    /// [`CellSides::side_of_way_by`] with the recorded bounds of the edges `drawn` left out: a way that
+    /// closes in on such an edge, nearer than its pcurve is known, is told from that pcurve as it stands.
+    ///
+    /// What is shown is less. A pcurve goes over into its edge, each point straight to the edge's at the same
+    /// parameter, by no more than the bound. So [`UvSide::Inside`] holds of the face that the edges bound but
+    /// for points a pcurve of `drawn` passes over on that way: the way may be past such an edge there, by less
+    /// than the bound. The caller says by [`AsDrawn::most`] how far past is still on the face. The other
+    /// edges, and the gaps between the ends of two uses, are kept clear of with their bounds.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn side_of_way_beside_by<E>(
+        &mut self,
+        way: &UvWay,
+        drawn: AsDrawn<'_>,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        let kept = Some(&mut self.kept);
+        Boundary::of(self.rec).side_way_by(self.rec, (way, Some(drawn)), kept, &mut charge)
     }
 
     /// Whether every point `way` stands for is proved as near the face's boundary as `within` asks: it

@@ -67,7 +67,7 @@ mod use_proof;
 mod view;
 
 pub use body::{FaceNode, FaceTree};
-pub use boundary::{OnBoundary, PaidRegion, UvSide, UvWay};
+pub use boundary::{AsDrawn, OnBoundary, PaidRegion, UvSide, UvWay};
 pub use brep::Brep;
 pub use cells::knot_point;
 pub use changes::{

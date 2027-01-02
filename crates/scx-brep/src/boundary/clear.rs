@@ -27,6 +27,9 @@ use scx_num::jet::CurveJet2;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
+use crate::id::EdgeId;
+use crate::record::EdgeUse;
+
 use super::{
     Boundary, Enclosed, Extent2d, FaceRecord, Lifts, P, Payer, READ_PER_UNIT, Src, UseGeom, UvSide,
     axis_side, box_ivl, part_work,
@@ -65,9 +68,25 @@ pub struct UvWay {
     /// How far the way may lie from the cubic in `u` and in `v`.
     pub off: [f64; 2],
     /// The most `u` and the most `v` change over a unit of length on the surface near the way: what a
-    /// pcurve's own recorded bound comes to in uv. At zero the way is told from the pcurve as it stands,
-    /// as a cell is ([`crate::CellSides::side_of`]).
+    /// pcurve's own recorded bound comes to in uv.
     pub per_length: [f64; 2],
+}
+
+/// Edges whose pcurves a way is told from as they stand ([`crate::CellSides::side_of_way_beside_by`]).
+#[derive(Clone, Copy)]
+pub struct AsDrawn<'a> {
+    /// Whether an edge is one of them.
+    pub edges: &'a dyn Fn(EdgeId) -> bool,
+    /// The largest recorded bound of a use of one, a length: a use with a larger one is kept clear of by it,
+    /// as any other.
+    pub most: f64,
+}
+
+impl AsDrawn<'_> {
+    /// Whether the way is told from the pcurve of `u` as it stands.
+    fn takes(&self, u: &EdgeUse) -> bool {
+        own_bound(u) <= self.most && (self.edges)(u.edge)
+    }
 }
 
 /// How near the boundary a way is asked to be ([`crate::CellSides::is_way_on_boundary_by`]).
@@ -124,7 +143,7 @@ impl Boundary {
     pub(super) fn side_way_paid(
         &self,
         rec: &FaceRecord,
-        way: &UvWay,
+        (way, as_drawn): (&UvWay, Option<AsDrawn<'_>>),
         kept: Option<&mut Enclosed>,
         pay: &mut impl Payer,
     ) -> Option<UvSide> {
@@ -178,7 +197,7 @@ impl Boundary {
                     shift: [u, v],
                     off,
                 };
-                if !self.lift_clear(rec, &lifted, way, &mut steps, pay)? {
+                if !self.lift_clear(rec, &lifted, (way, as_drawn), &mut steps, pay)? {
                     return Some(UvSide::Near);
                 }
             }
@@ -192,7 +211,7 @@ impl Boundary {
         &self,
         rec: &FaceRecord,
         lifted: &Lifted<'_>,
-        way: &UvWay,
+        (way, drawn): (&UvWay, Option<AsDrawn<'_>>),
         steps: &mut u32,
         pay: &mut impl Payer,
     ) -> Option<bool> {
@@ -250,7 +269,14 @@ impl Boundary {
                 let UseGeom::Pcurve { curve, interval } = &u.geom else {
                     return Some(false);
                 };
-                let tube = widened(lifted.off, own_bound(u), per);
+                if drawn.is_some() && !pay.stores(|| 1) {
+                    return None;
+                }
+                let tube = if drawn.is_some_and(|d| d.takes(u)) {
+                    lifted.off
+                } else {
+                    widened(lifted.off, own_bound(u), per)
+                };
                 let whole = ran_on(curve, [interval.min(), interval.max()]);
                 if !lifted.clear_of(way.over, tube, (curve, whole), parts, steps, pay)? {
                     return Some(false);
@@ -472,7 +498,7 @@ impl Compared {
 }
 
 /// The bound a use records for its pcurve, a length.
-fn own_bound(u: &crate::record::EdgeUse) -> f64 {
+fn own_bound(u: &EdgeUse) -> f64 {
     (u.bound.as_deref()).map_or(0.0, |r| r.acc.length().mm())
 }
 

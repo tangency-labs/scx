@@ -169915,9 +169915,11 @@ On an arc that place can lie past the closing extension, half the turn the arc l
   first cut, 44,000 in one blend, 86 % of Prove's instructions and 78 % of Sample's. A first cut that reads near is now asked whole (`Tracer::closing_side`, `CellSides::side_of_way_by`, slice 1's comparison of the two along each other).
 - The comparison reads an edge seen through its wall's chart (`OnChart`), which it gave up on. Such a pcurve changes its formula where the chart's arcs meet (`Chart::breaks`) and at a knot of its curve: the way is cut beside those, and that the
   stretch compared has one formula is proved by an enclosure, not taken from where the break was found.
-- A closing piece is told from the pcurve as it stands, as the cells it replaces are, and not from the pcurve's recorded bound: with the bound no way is told from the edge it ends on.
+- With its pcurve's recorded bound on it no way is told from the edge it ends on. The blended edge alone is therefore read from its pcurve as it stands, and only where that bound is a contact the face allows: a rail inside the pcurve is
+  inside the edge, or the pcurve passes over it on its way to the edge, and then it lies as near the edge's own curve as a foot held on its face may (`Tracer::held_on_face`; the tolerance and the body's zone, 1e-5 together in a blend; `Tracer::drawn_within`, `CellSides::side_of_way_beside_by`). With a larger bound
+  the piece is told with it, and where it reads near it is cut into cells as before. All other edges, and the gaps between two uses, keep their bounds.
 - `Curve::comes_within` asks whether a curve comes within a distance of a point without polishing its foot, and the side an edge's wedge was proved to hold is kept on the body, its work charged again each time it is asked.
-- Tests: scx-brep `boundary::clear::tests::a_way_beside_an_edge_on_a_chart_is_told` and `a_way_that_closes_in_on_an_edges_end_on_the_seam_is_told`; the bound left out is held in `the_ways_tube_and_the_rims_own_bound_are_kept_clear`.
+- Tests: scx-brep `boundary::clear::tests::a_way_beside_an_edge_on_a_chart_is_told` and `a_way_that_closes_in_on_an_edges_end_on_the_seam_is_told`; the contact is held in `a_way_between_an_edge_and_its_pcurve_is_inside_only_where_the_bound_is_allowed` and scx-blend `a_pcurves_bound_may_be_as_large_as_the_contact_but_for_the_walls_bend`.
 ## PF9183 as built (2026-12-25): the free curves and face-based surface models of a STEP file are read (PR #527, #427, #436)
 
 Not a port: scx's own, by maxwxyz. The pin reads neither entity.

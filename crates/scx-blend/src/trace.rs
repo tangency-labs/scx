@@ -6387,6 +6387,22 @@ fn uv_per_length(su: Vec3<Ivl>, sv: Vec3<Ivl>) -> Option<[f64; 2]> {
     per.iter().all(|x| x.is_finite()).then_some(per)
 }
 
+/// The bound of [`Tracer::drawn_within`] for a contact `contact` and partials in `su` and `sv`, which change
+/// `u` and `v` by at most `per` a unit of length, all of it valid within `reach`.
+fn most_drawn(
+    (su, sv): (Vec3<Ivl>, Vec3<Ivl>),
+    per: [f64; 2],
+    reach: [f64; 2],
+    contact: f64,
+) -> f64 {
+    let varies = |d: Vec3<Ivl>| length_up([d.x, d.y, d.z].map(|x| round_up(x.hi - x.lo)));
+    let [u, v] = per.map(Ivl::from);
+    let bends = Ivl::from(varies(su)) * u + Ivl::from(varies(sv)) * v;
+    let most = (Ivl::from(contact) / (Ivl::from(1.0) + Ivl::from(0.5) * bends)).lo;
+    let held = (per.iter().zip(reach)).all(|(p, r)| round_up(2.0 * round_up(most * p)) <= r);
+    if held && most.is_finite() { most } else { 0.0 }
+}
+
 /// One unit of a walk, `stop` polled first.
 fn pay_one(budget: &mut Budget, stop: &Stop) -> Result<(), TraceError> {
     paid(budget, stop, 1)
@@ -17322,7 +17338,8 @@ impl<'a> Tracer<'a> {
     }
 
     /// Where rail `j` of the closing piece `c` over `over` lies against its face's region, as
-    /// [`Self::way_side`] tells it of a span's; [`UvSide::Near`] where nothing is shown.
+    /// [`Self::way_side`] tells it of a span's, but that a rail as near the blended edge's curve as a foot
+    /// held there counts as on the face; [`UvSide::Near`] where nothing is shown.
     fn closing_side(
         &self,
         j: usize,
@@ -17341,20 +17358,62 @@ impl<'a> Tracer<'a> {
             |x: [f64; 3]| 16.0 * f64::EPSILON * x.iter().fold(0.0_f64, |w, c| w.max(c.abs()));
         let off = [most([a.x, m.x, b.x]), most([a.y, m.y, b.y])];
         let controls = [a, third(a, m), third(b, m), b];
-        let Some((whole, _)) = self.uv_way_of(j, controls, off, budget, stop)? else {
+        let Some((whole, cell)) = self.uv_way_of(j, controls, off, budget, stop)? else {
             return Ok(UvSide::Near);
         };
-        // the cells this stands for are told from the edge as its pcurve has it, and so is this: with the
-        // pcurve's own bound on it, no way would be told from the edge it ends on
-        let way = scx_brep::UvWay {
-            over,
-            per_length: [0.0; 2],
-            ..whole
+        let way = scx_brep::UvWay { over, ..whole };
+        // with its pcurve's bound on it no way would be told from the blended edge, which it ends on. Past
+        // that edge by no more than a foot held there may be it is on the face ([`Self::drawn_within`])
+        let drawn = scx_brep::AsDrawn {
+            edges: &|e| self.edge.covers(e),
+            most: self.drawn_within(j, &whole, cell, budget, stop)?,
         };
         let side = self.sides.of(self.face(j)?, |s| {
-            s.side_of_way_by(&way, |n| paid(budget, stop, n))
+            s.side_of_way_beside_by(&way, drawn, |n| paid(budget, stop, n))
         })?;
         Ok(side.unwrap_or(UvSide::Near))
+    }
+
+    /// The largest bound `b` of a pcurve on support `j` by which the pcurve passes, on its straight way in uv
+    /// to its edge, over no point of `way` farther from the edge's curve than a foot held on its face may be;
+    /// `way` lies in `cell`. Zero where none is shown.
+    ///
+    /// That contact is [`Self::held_on_face`]'s, the tolerance and the edge's accuracy, but with the body's
+    /// zone for the accuracy also where the edge records a wider one: the resolution, at the tolerance of a
+    /// blend's own trace.
+    ///
+    /// The pcurve's point `p` lies within `b` of the edge's point `e` at the same parameter, and so does `e`'s
+    /// foot `f` on the support. `p` and `f` are at most `2 b` apart, which is `d <= 2 b per_length` in uv. On the
+    /// chord from `p` to `f` nothing is farther than `b` from `e`. The support over the straight uv segment
+    /// leaves that chord by at most a quarter of what its derivative along the segment varies by, `w_u d_u +
+    /// w_v d_v` for partials in boxes `w_u` and `w_v` across.
+    fn drawn_within(
+        &self,
+        j: usize,
+        way: &scx_brep::UvWay,
+        cell: Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, TraceError> {
+        // feet read moved into the face are not where the rail runs
+        let (Some(support), true) = (
+            self.blend.supports().get(j),
+            self.inward.get(j).is_none_or(|by| *by == Vec2::default()),
+        ) else {
+            return Ok(0.0);
+        };
+        let contact = (self.tol + self.body.resolution().zone().mm()).next_down();
+        // both ends of a segment that passes over the cell are this near it, by twice what is checked below
+        let reach = way.per_length.map(|x| round_up(4.0 * x * contact));
+        let room = Vec2::from(reach);
+        let Some(near) = Extent2d::from_corners(cell.min() - room, cell.max() + room) else {
+            return Ok(0.0);
+        };
+        paid(budget, stop, support.surface().partials_units(near))?;
+        let Some((su, sv)) = support.surface().partials_over(near) else {
+            return Ok(0.0);
+        };
+        Ok(uv_per_length(su, sv).map_or(0.0, |per| most_drawn((su, sv), per, reach, contact)))
     }
 
     /// Whether every one of `points` lies on face `j`'s own parameter seam at a vanishing end,
@@ -22314,6 +22373,48 @@ mod tests {
             matches!(short, Err(TraceError::SpineOffWall { off, .. }) if off > 1e-4),
             "{short:?}"
         );
+    }
+
+    /// A point a pcurve passes over on its way to its edge lies within the contact of that edge's curve
+    /// where the pcurve's bound is at most `most_drawn`: nearly all of the contact, and less on a wall that
+    /// bends within a few of them.
+    #[test]
+    fn a_pcurves_bound_may_be_as_large_as_the_contact_but_for_the_walls_bend() {
+        let tol = 1e-5;
+        // a cylinder of radius `r` about z, `u` its angle and `v` its height, over `turn`
+        let most = |r: f64, turn: f64| {
+            let reach = [4.0 * tol / r, 4.0 * tol].map(|x| 1.5 * x);
+            // less than a quarter turn to either side
+            let (lo, hi) = (-reach[0], turn + reach[0]);
+            let zero = Ivl::from(0.0);
+            let about = |lo: f64, hi: f64| Ivl::new(lo - 1e-15, hi + 1e-15);
+            let sin = about(fmath::sin(lo), fmath::sin(hi));
+            let cos = about(fmath::cos(lo).min(fmath::cos(hi)), 1.0);
+            let su = Vec3::new(sin * Ivl::from(-r), cos * Ivl::from(r), zero);
+            let sv = Vec3::new(zero, zero, Ivl::from(1.0));
+            uv_per_length(su, sv).map_or(0.0, |per| most_drawn((su, sv), per, reach, tol))
+        };
+        for (r, turn, share) in [(10.0, 0.01, 0.99), (1.0, 0.1, 0.9), (1e-4, 0.1, 0.4)] {
+            let b = most(r, turn);
+            assert!(share * tol < b && b < tol, "{r} {turn}: {b:e}");
+            // the edge `b` off the wall's point at the angle 0, any way round
+            for k in 0..64 {
+                let a = f64::from(k) * core::f64::consts::TAU / 64.0;
+                let e = [r + b * fmath::cos(a), b * fmath::sin(a)];
+                let foot = fmath::atan2(e[1], e[0]);
+                for i in 0..=16 {
+                    let at = foot * f64::from(i) / 16.0;
+                    let (x, y) = (r * fmath::cos(at) - e[0], r * fmath::sin(at) - e[1]);
+                    assert!(x * x + y * y <= tol * tol, "{r} {k} {i}");
+                }
+            }
+        }
+        // nothing is known past what the partials were read over
+        let (su, sv) = (Vec3::X, Vec3::Y);
+        let flat = [su, sv].map(|d| Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z)));
+        let of = |reach: f64| most_drawn((flat[0], flat[1]), [1.0; 2], [reach; 2], tol);
+        assert!(of(4.0 * tol) > 0.999 * tol && of(4.0 * tol) <= tol);
+        assert_eq!(of(tol), 0.0);
     }
 
     /// Row `PF14226`: which asks trace a run again, without one. At either end and however many turns on: the

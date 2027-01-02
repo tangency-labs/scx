@@ -97,8 +97,12 @@ fn way(controls: [Point2; 4], off: f64) -> UvWay {
 
 /// The answer and what it cost, a face's boundary read before.
 fn asked(f: &FaceRecord, w: &UvWay) -> (Option<UvSide>, u64) {
+    asked_beside(f, w, None)
+}
+
+fn asked_beside(f: &FaceRecord, w: &UvWay, drawn: Option<AsDrawn<'_>>) -> (Option<UvSide>, u64) {
     let mut paid = 0;
-    let side = Boundary::build(f).side_way_by(f, w, None, &mut |n| {
+    let side = Boundary::build(f).side_way_by(f, (w, drawn), None, &mut |n| {
         paid += n;
         Ok::<_, ()>(())
     });
@@ -184,12 +188,18 @@ fn the_ways_tube_and_the_rims_own_bound_are_kept_clear() {
                 ..way(w, 1e-6)
             };
             assert_eq!(asked(&f, &wide).0, Some(UvSide::Near), "{bound}");
-            // and with none the rim is read as it stands, as by a cell
-            let bare = UvWay {
-                per_length: [0.0; 2],
-                ..way(w, 1e-6)
+            // a rim named is read as it stands where its bound is within the most asked for, no other
+            let named = |id: u32, most: f64| {
+                let edges = |e: EdgeId| e == EdgeId::from_raw(id);
+                let drawn = AsDrawn {
+                    edges: &edges,
+                    most,
+                };
+                asked_beside(&f, &way(w, 1e-6), Some(drawn)).0
             };
-            assert_eq!(asked(&f, &bare).0, Some(UvSide::Inside), "{bound}");
+            assert_eq!(named(0, bound), Some(UvSide::Inside), "{bound}");
+            assert_eq!(named(0, bound.next_down()), Some(side), "{bound}");
+            assert_eq!(named(1, 1.0), Some(side), "{bound}");
         }
     }
 }
@@ -315,7 +325,7 @@ fn the_look_is_paid_for_and_ends_when_told() {
     let granted = |grant: u64| {
         let mut left = grant;
         let mut calls = 0;
-        let got = b.side_way_by(&f, &w, None, &mut |n| {
+        let got = b.side_way_by(&f, (&w, None), None, &mut |n| {
             calls += 1;
             left = left.checked_sub(n).ok_or(calls)?;
             Ok(())
@@ -362,7 +372,7 @@ fn a_window_over_many_knots_is_paid_for_before_it_is_read() {
         );
         move |f: &FaceRecord, pay: &mut dyn FnMut(u64) -> Result<(), u64>| {
             Boundary::build(f)
-                .side_way_by(f, &w, None, &mut |n| pay(n))
+                .side_way_by(f, (&w, None), None, &mut |n| pay(n))
                 .map(|side| side.unwrap() == UvSide::Inside)
         }
     };
@@ -641,6 +651,88 @@ fn a_way_that_closes_in_on_an_edges_end_on_the_seam_is_told() {
                 ..whole
             };
             assert_eq!(asked(&f, &last).0, Some(UvSide::Near));
+        }
+    }
+}
+
+/// A way that runs to the end of an edge whose straight pcurve lies up to `bound` off it. The edge rises
+/// over the pcurve between its ends, the way less: it is inside the pcurve and past the edge. Told from the
+/// pcurve as it stands it reads inside, which is true only as far as the bound is a contact that is allowed.
+#[test]
+fn a_way_between_an_edge_and_its_pcurve_is_inside_only_where_the_bound_is_allowed() {
+    const MOST: f64 = 1e-5;
+    for long in [0.02, 0.1] {
+        for bound in [4.9e-6, 4.9e-5] {
+            let mut uses = polygon(&[(0.0, 0.0), (long, long), (long, long + 1.0), (0.0, 1.0)]);
+            uses[0].bound = Some(Arc::new(
+                Recorded::measured(Length::from_mm(bound)).unwrap(),
+            ));
+            for (k, u) in (0..).zip(&mut uses) {
+                u.edge = EdgeId::from_raw(k);
+            }
+            let f = face(vec![uses]);
+            let edge = |s: f64| Point2::new(long * s, long * s + 4.0 * bound * s * (1.0 - s));
+            // `start` over the pcurve at first, and nearer to it as the square of what is left
+            let rail = |start: f64| {
+                let p = |t: f64, up: f64| {
+                    let x = long * (0.1 + 0.9 * t);
+                    Point2::new(x, x + up)
+                };
+                // the cubic of `start (1 - t)^2`
+                way(
+                    [
+                        p(0.0, start),
+                        p(1.0 / 3.0, start / 3.0),
+                        p(2.0 / 3.0, 0.0),
+                        p(1.0, 0.0),
+                    ],
+                    1e-12,
+                )
+            };
+            let named = |e: EdgeId| e == EdgeId::from_raw(0);
+            let drawn = AsDrawn {
+                edges: &named,
+                most: MOST,
+            };
+            let piece = |start: f64, left: f64| UvWay {
+                over: [1.0 - left, 1.0 - 0.5 * left],
+                ..rail(start)
+            };
+            let between = 6e-6 / 4.9e-6 * bound;
+            // it is past the edge in its middle, and by more than the contact where the bound is
+            let curve = rail(between).curve().unwrap();
+            let past = |t: f64| {
+                let q = curve.point(t);
+                let near = (0..=10_000)
+                    .map(|i| (edge(f64::from(i) * 1e-4) - q).length())
+                    .fold(f64::INFINITY, f64::min);
+                let s = q.x / long;
+                (q.y < edge(s).y).then_some(near)
+            };
+            let most = (0..=100)
+                .filter_map(|i| past(0.01 * f64::from(i)))
+                .fold(0.0, f64::max);
+            assert!(0.5 * bound < most && most <= bound, "{bound:e}: {most:e}");
+            assert_eq!(most <= MOST, bound <= MOST);
+            for left in [1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625] {
+                let w = piece(between, left);
+                assert_eq!(asked(&f, &w).0, Some(UvSide::Near), "{bound:e} {left}");
+                let side = if bound <= MOST {
+                    UvSide::Inside
+                } else {
+                    UvSide::Near
+                };
+                let got = asked_beside(&f, &w, Some(drawn)).0;
+                assert_eq!(got, Some(side), "{long} {bound:e} {left}");
+            }
+            // truly inside: over the pcurve by three times the bound and more, told either way
+            let w = UvWay {
+                over: [0.0, 0.25],
+                ..rail(6.0 * bound)
+            };
+            assert_eq!(asked(&f, &w).0, Some(UvSide::Inside), "{bound:e}");
+            let got = asked_beside(&f, &w, Some(drawn)).0;
+            assert_eq!(got, Some(UvSide::Inside), "{bound:e}");
         }
     }
 }
