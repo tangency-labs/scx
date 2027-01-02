@@ -764,28 +764,12 @@ fn post_in_pieces(v: &[[f64; 3]], pieces: u32, stored: Stored) -> Brep {
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
-/// `b` shelled `t` outward with the face at `at` open is refused in both modes, with that face and a wall's.
-fn refused_by_name(name: &str, b: &Brep, at: [f64; 3], t: f64) {
-    for proofs in [Proofs::Prove, Proofs::Sample] {
-        let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let foot = face_at(b, at);
-        let made = shell(b, &[foot], mm(t), Join::Extend, &mut cx).map(|d| vol(&d.body));
-        let Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. })) = made
-        else {
-            panic!("{name}, {proofs:?}: {made:?}");
-        };
-        assert!(faces.len() == 2 && faces[0] == foot, "{name}: {faces:?}");
-    }
-}
-
 /// The foot of a hollow post and of a leaning one open, both its edges cut into pieces, 480 of them each as straight as a line to the
 /// resolution: both walls end square, by hand, also where the edges are ellipses that are circles to the resolution, or are stored
-/// as nets. 480 pieces stored as nets leave the slab no side to stand on: refused by name, never built slanting (1404.647 for
-/// 1367.874, clean by the full check).
+/// as nets. By hand for the post, x from its axis: six rectangles turned about it, 1367.874 in all. A wall that slants there would
+/// make 1404.647, clean by the full check.
 #[test]
-fn a_foot_cut_into_pieces_ends_its_walls_square_or_is_refused() {
+fn a_foot_cut_into_pieces_ends_its_walls_square() {
     let mut lean = POST;
     lean[4][0] = 8.5;
     let all = [
@@ -810,6 +794,21 @@ fn a_foot_cut_into_pieces_ends_its_walls_square_or_is_refused() {
         let v = post.map(|p| p.map(|x| x * scale));
         let sides = outline(&v);
         let want = 2.0 * PI * walls(&sides, &[5], t, true)[1];
+        if part != "leaning post" {
+            // x from, x to, height: under the base, its rim, over the base to where the foot starts at x = 12, the stem from the
+            // foot's end 7 up, over the top, in the bore
+            let [low, rim, base, stem, top, bore] = [
+                [3.65, 20.35, 0.35],
+                [20.0, 20.35, 5.0],
+                [12.0, 20.35, 0.35],
+                [10.0, 10.35, 8.0],
+                [3.65, 10.35, 0.35],
+                [3.65, 4.0, 15.0],
+            ]
+            .map(|[a, b, h]: [f64; 3]| PI * (b * b - a * a) * h);
+            let hand = (low + rim + base + stem + top + bore) * scale * scale * scale;
+            assert!((want - hand).abs() < 1e-9 * hand, "{want} {hand}");
+        }
         let m = sides[5].unwrap().middle();
         let at = [m[0], 0.0, m[1]];
         for &stored in stored {
