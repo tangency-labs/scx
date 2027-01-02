@@ -376,7 +376,14 @@ impl Made {
             .faces()
             .map(|f| {
                 let face = names.iter().find(|(id, _)| *id == f.id()).map(|(_, n)| *n);
-                (f.id(), Tags::from([Origin { node, face }]))
+                (
+                    f.id(),
+                    Tags::from([Origin {
+                        node,
+                        face,
+                        joined: false,
+                    }]),
+                )
             })
             .collect();
         Self {
@@ -526,17 +533,16 @@ fn picked_face(made: &Made, f: FaceId, set: &Picked) -> bool {
         .is_some_and(|t| t.iter().any(|&o| Case::picks(set, o)))
 }
 
-/// The faces of `made` that `picks` take, in id order; `None` where one takes none.
+/// The faces of `made` that `picks` take ([`Case::moves`]), in id order; `None` where one takes none.
 fn pushed_faces(case: &Case, made: &Made, picks: &[Pick]) -> Option<Vec<FaceId>> {
     let mut all = BTreeSet::new();
     for &p in picks {
-        let set = case.picked(p);
-        let ids = made.body.faces().map(scx_brep::Face::id);
-        let taken: Vec<FaceId> = ids.filter(|&f| picked_face(made, f, &set)).collect();
+        let ids: Vec<FaceId> = made.body.faces().map(scx_brep::Face::id).collect();
+        let taken = case.moves(p, ids.iter().map(|f| made.tags.get(f)));
         if taken.is_empty() {
             return None;
         }
-        all.extend(taken);
+        all.extend(taken.into_iter().filter_map(|i| ids.get(i).copied()));
     }
     Some(all.into_iter().collect())
 }
@@ -1635,8 +1641,8 @@ fn joined_origins(
         for (ta, tb) in &pairs {
             let (na, nb) = (near.contains(ta), near.contains(tb));
             if (na && nb) || (!both && (na || nb)) {
-                joined.extend(ta.iter().copied());
-                joined.extend(tb.iter().copied());
+                let from = ta.iter().chain(*tb);
+                joined.extend(from.map(|&o| Origin { joined: true, ..o }));
             }
         }
         if !joined.is_empty() {
