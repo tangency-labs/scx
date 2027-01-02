@@ -16,7 +16,7 @@
 //!    the strip, the point of the virtual edge is found whose section holds that place, on the two surfaces
 //!    carried on ([`Work::corner`]). Its distance is the setback there. At the strip's ends the distances
 //!    run from nothing to the strip's length, so an end is no side of it. A hole or a slot only
-//!    takes away places.
+//!    takes away places. Where one place finds no such point, the two are no pair.
 //! 3. The pair must be the only one.
 //! 4. Each setback is compared with the full width of its face, counted along the section between its
 //!    virtual edges: the setback, the face to where it first ends, and there the setback of a strip or a round
@@ -1376,15 +1376,14 @@ impl<'a> Work<'a, '_> {
     }
 
     /// The point where `a` and `b` meet whose section, square to both, holds `p`; the section's
-    /// normal there; and the sine of the angle the two meet at. The search starts at `from`.
+    /// normal there; and the sine of the angle the two meet at.
     fn meet(
         &mut self,
         a: &Surface,
         b: &Surface,
         p: Point3,
-        from: Point3,
     ) -> Result<Option<(Point3, Vec3, f64)>, BodyqError> {
-        let (mut at, mut near) = (from, [None, None]);
+        let (mut at, mut near) = (p, [None, None]);
         let scale = 1.0 + p.to_vec().length();
         for _ in 0..STEPS {
             let (Some((qa, ua)), Some((qb, ub))) =
@@ -1499,13 +1498,7 @@ impl<'a> Work<'a, '_> {
         let (mut sections, mut all) = (Vec::new(), Vec::new());
         let mut before: Option<Met> = None;
         for &place in places {
-            // as far from this place as it was from the one before: one or two steps are left
-            let from = before
-                .as_ref()
-                .filter(|last| last.edge == place.edge)
-                .map_or(place.at, |last| place.at + (last.v - last.at));
-            let met = self.meet(&own.surface, &other.surface, place.at, from)?;
-            let Some((v, along, sin)) = met else {
+            let Some((v, along, sin)) = self.meet(&own.surface, &other.surface, place.at)? else {
                 // two faces that meet in an edge do so all along the strip; and on a net every miss is dear
                 return Ok(None);
             };
