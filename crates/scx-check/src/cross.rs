@@ -11705,7 +11705,7 @@ mod tests {
             ..Item::on(&line, s0, s1)
         }];
         let mut budget = Budget::unlimited();
-        let out = pair.crossing(&items, None, &mut budget, &Stop::new());
+        let out = pair.crossing(&items, None, false, &mut budget, &Stop::new());
         (out.unwrap(), budget.used())
     }
 
