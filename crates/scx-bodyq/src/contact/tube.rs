@@ -62,7 +62,10 @@ use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{Part, Source, source};
+use super::wall::{
+    Close, Flat, Rim, Wall, flat_to_wall, rim_of, rim_to_wall, tube_to_wall, wall_to_wall,
+};
+use super::{Of, Part, Piece, Source, source};
 use crate::error::BodyqError;
 
 /// The arcs a split of a circle starts from.
@@ -73,34 +76,45 @@ const START: usize = 256;
 const MOST: usize = 1 << 16;
 
 /// The arcs charged as one unit of work: about what a search spends on a pair it cuts.
-const ARCS_A_UNIT: u64 = 64;
+pub(super) const ARCS_A_UNIT: u64 = 64;
 
 /// What a part is a subset of: points within `r` of a spine, every point of the part exactly `r`
 /// from the spine.
 #[derive(Clone, Copy)]
-struct Tube {
-    spine: Spine,
-    r: f64,
+pub(super) struct Tube {
+    pub(super) spine: Spine,
+    pub(super) r: f64,
 }
 
 #[derive(Clone, Copy)]
-enum Spine {
+pub(super) enum Spine {
     Point(Point3),
     Circle(Circle),
 }
 
 /// A circle: centre, the unit axes of its plane, its unit normal and its radius.
 #[derive(Clone, Copy)]
-struct Circle {
-    o: Point3,
-    x: Vec3,
-    y: Vec3,
-    z: Vec3,
-    r: f64,
+pub(super) struct Circle {
+    pub(super) o: Point3,
+    pub(super) x: Vec3,
+    pub(super) y: Vec3,
+    pub(super) z: Vec3,
+    pub(super) r: f64,
 }
 
 impl Circle {
-    fn point(&self, u: f64) -> Point3 {
+    pub(super) fn of(k: &scx_curve::Circle) -> Option<Self> {
+        let (f, r) = (k.frame(), k.radius().mm());
+        r.is_finite().then_some(Self {
+            o: f.origin(),
+            x: f.x().as_vec(),
+            y: f.y().as_vec(),
+            z: f.z().as_vec(),
+            r,
+        })
+    }
+
+    pub(super) fn point(&self, u: f64) -> Point3 {
         let (s, c) = fmath::sin_cos(u);
         self.o + self.x * (c * self.r) + self.y * (s * self.r)
     }
@@ -124,7 +138,7 @@ impl Circle {
         fmath::hypot(rho - self.r, z)
     }
 
-    fn scale(&self) -> f64 {
+    pub(super) fn scale(&self) -> f64 {
         self.o.to_vec().max_dimension().abs() + self.r
     }
 }
@@ -159,39 +173,62 @@ fn surface_tube(s: &Surface) -> Option<Tube> {
     }
 }
 
-fn part_tube(p: &Part<'_>) -> Option<Tube> {
+/// What a part is to these bounds and those of [`wall`](super::wall).
+enum Round<'a> {
+    Tube(Tube),
+    Wall(Wall),
+    Rim(Rim),
+    Flat(Flat<'a>),
+}
+
+/// Whether [`round`] has an answer to look for: by the kind alone, asked of every pair a search makes. A flat face
+/// only once the search runs `late`: its edges are all read, for what a pair or two of cells mostly settle.
+fn may_be_round(p: &Part<'_>, late: bool) -> bool {
     match p {
-        Part::Cell(c) => surface_tube(c.face.surface()),
-        Part::Piece(e) => match e.span {
-            Some((Curve::Circle(k), _, _)) => {
-                let f = k.frame();
-                let r = k.radius().mm();
-                r.is_finite().then_some(Tube {
-                    spine: Spine::Circle(Circle {
-                        o: f.origin(),
-                        x: f.x().as_vec(),
-                        y: f.y().as_vec(),
-                        z: f.z().as_vec(),
-                        r,
-                    }),
-                    r: 0.0,
-                })
+        Part::Cell(c) => match c.face.surface() {
+            Surface::Sphere(_) | Surface::Torus(_) | Surface::Cylinder(_) | Surface::Cone(_) => {
+                true
             }
-            _ => None,
+            Surface::Plane(_) => late,
+            _ => false,
         },
-        _ => None,
+        Part::Piece(e) => {
+            matches!(e.of, Of::Edge(_))
+                && matches!(e.span, Some((Curve::Circle(_) | Curve::Line(_), _, _)))
+        }
+        _ => false,
     }
 }
 
-/// [`tube_gap`] of each two faces or edges a search meets, the first body's first: it reads only
-/// their surfaces and curves, so it is worked out once.
+fn round<'a>(
+    p: &Part<'a>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Round<'a>>, BodyqError> {
+    Ok(match p {
+        Part::Cell(c) => match c.face.surface() {
+            Surface::Cylinder(_) | Surface::Cone(_) => Wall::of(c.face).map(Round::Wall),
+            Surface::Plane(_) => Flat::of(c.face, budget, stop)?.map(Round::Flat),
+            s => surface_tube(s).map(Round::Tube),
+        },
+        Part::Piece(Piece {
+            of: Of::Edge(e), ..
+        }) => rim_of(*e).map(Round::Rim),
+        _ => None,
+    })
+}
+
+/// The bound of each two faces or edges a search meets, the first body's first: it reads only
+/// their surfaces, curves and reach, so it is worked out once. With it, where the two come that near, until the
+/// search has looked there ([`Tubes::place`]).
 #[derive(Default)]
-pub(super) struct Tubes(BTreeMap<(Source, Source), Option<f64>>);
+pub(super) struct Tubes(BTreeMap<(Source, Source), (Option<f64>, Option<Point3>)>);
 
 impl Tubes {
     /// A lower bound on the distance between a point of `a` and one of `b`, where each is a cell
-    /// of a sphere or ring torus or a piece of an exact circle, and one of them a cell (see the
-    /// module note). `None` for other parts and for a probe's.
+    /// of a sphere, ring torus, cylinder or cone, or a piece of an exact circle or a straight edge, and
+    /// one of them a cell (see the module note, and [`wall`](super::wall)'s); once the search runs `late`, a cell of
+    /// a flat face beside a cylinder or cone too. `None` for other parts and for a probe's.
     ///
     /// # Errors
     /// The budget's and the stop's, between the arcs of a split: nothing is kept then.
@@ -199,24 +236,71 @@ impl Tubes {
         &mut self,
         a: &Part<'_>,
         b: &Part<'_>,
+        late: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, BodyqError> {
-        let (Some(ta), Some(tb)) = (part_tube(a), part_tube(b)) else {
-            return Ok(None);
-        };
-        if ta.r <= 0.0 && tb.r <= 0.0 {
+        if !(may_be_round(a, late) && may_be_round(b, late)) {
             return Ok(None);
         }
         let (Some(sa), Some(sb)) = (source(a), source(b)) else {
             return Ok(None);
         };
-        if let Some(&g) = self.0.get(&(sa, sb)) {
+        if let Some(&(g, _)) = self.0.get(&(sa, sb)) {
             return Ok(g);
         }
-        let g = tube_gap(&ta, &tb, budget, stop)?;
-        self.0.insert((sa, sb), g);
-        Ok(g)
+        // (two edges, or two flat faces, have no bound here, nor a flat face beside an edge or a tube)
+        let wall = |p: &Part<'_>| match p {
+            Part::Cell(c) => matches!(c.face.surface(), Surface::Cylinder(_) | Surface::Cone(_)),
+            _ => false,
+        };
+        let flat = |p: &Part<'_>| matches!(p, Part::Cell(c) if matches!(c.face.surface(), Surface::Plane(_)));
+        let cell = matches!(a, Part::Cell(_)) || matches!(b, Part::Cell(_));
+        if !cell || ((flat(a) || flat(b)) && !(wall(a) || wall(b))) {
+            return Ok(None);
+        }
+        let (ra, rb) = (round(a, budget, stop)?, round(b, budget, stop)?);
+        let (Some(ra), Some(rb)) = (ra, rb) else {
+            self.0.insert((sa, sb), (None, None));
+            return Ok(None);
+        };
+        let of = |c: Option<Close>| (c.map(|c| c.gap), c.map(|c| c.at));
+        let found = match (&ra, &rb) {
+            (Round::Wall(v), Round::Wall(w)) => of(wall_to_wall(v, w, budget, stop)?),
+            (Round::Tube(t), Round::Wall(w)) | (Round::Wall(w), Round::Tube(t)) => {
+                of(tube_to_wall(t, w, budget, stop)?)
+            }
+            (Round::Rim(r), Round::Wall(w)) | (Round::Wall(w), Round::Rim(r)) => {
+                of(rim_to_wall(r, w, budget, stop)?)
+            }
+            (Round::Flat(f), Round::Wall(w)) | (Round::Wall(w), Round::Flat(f)) => {
+                of(flat_to_wall(f, w, budget, stop)?)
+            }
+            (Round::Tube(t), Round::Tube(x)) => (tube_gap(t, x, budget, stop)?, None),
+            (Round::Tube(t), Round::Rim(Rim::Circle(k)))
+            | (Round::Rim(Rim::Circle(k)), Round::Tube(t)) => {
+                let x = Tube {
+                    spine: Spine::Circle(*k),
+                    r: 0.0,
+                };
+                (tube_gap(t, &x, budget, stop)?, None)
+            }
+            _ => (None, None),
+        };
+        self.0.insert((sa, sb), found);
+        Ok(found.0)
+    }
+
+    /// A point beside which the faces or edges of `a` and `b` come as near as [`Tubes::gap`] has found, the first
+    /// time it is asked: beside a ball or a ring at once, else, where it is on a rim of one of them, once the search
+    /// runs `late`.
+    pub(super) fn place(&mut self, a: &Part<'_>, b: &Part<'_>, late: bool) -> Option<Point3> {
+        let place = &mut self.0.get_mut(&(source(a)?, source(b)?))?.1;
+        let tube = |p: &Part<'_>| matches!(p, Part::Cell(c) if matches!(c.face.surface(), Surface::Sphere(_) | Surface::Torus(_)));
+        if place.is_none() || !(late || tube(a) || tube(b)) {
+            return None;
+        }
+        place.take()
     }
 }
 
@@ -275,11 +359,12 @@ fn spine_range(from: &Spine, to: &Spine) -> Option<(f64, f64, f64)> {
     }
 }
 
+/// A stretch of a circle's angle, `mid +- half`, and a lower bound over it: the least first out of a heap.
 #[derive(Clone, Copy)]
-struct Arc {
-    lower: f64,
-    mid: f64,
-    half: f64,
+pub(super) struct Arc {
+    pub(super) lower: f64,
+    pub(super) mid: f64,
+    pub(super) half: f64,
 }
 
 impl PartialEq for Arc {

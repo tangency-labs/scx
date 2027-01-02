@@ -31,7 +31,8 @@
 //! piece), which closes in second order as the parts shrink; for a cell of a sphere or
 //! cylinder, the other part's least reach along the normal less the radius; and for two
 //! round parts (a cylinder or sphere cell, a circle piece, a cell of a face inside a circle) the
-//! gap between their axes or centres less their radii; for a spline edge beside a cylinder, the certified range of its
+//! gap between their axes or centres less their radii; for a cylinder's or cone's face beside a ball, a ring, an edge
+//! or another such face, whichever way they lean, one bound of the two whole faces (`contact/wall.rs`); for a spline edge beside a cylinder, the certified range of its
 //! distance from the axis (`contact/cylinder.rs`), exact along the rims of a coped tube, where
 //! the others close only as the parts shrink all along it (PF6170); and the gap between the
 //! certified ranges along the line of the
@@ -115,6 +116,7 @@ mod ruled;
 mod sampled;
 mod trim;
 mod tube;
+mod wall;
 
 // a search of its own, for every nearest place
 mod places;
@@ -2079,6 +2081,37 @@ struct Best {
     witness: Option<[Mark; 2]>,
 }
 
+/// Keeps the pair of points the parts' faces or edges have beside `at`: its foot on the one, that point's on the
+/// other, and that one's back; from either side.
+fn witness_at(
+    at: Point3,
+    pa: &Part<'_>,
+    pb: &Part<'_>,
+    best: &mut Best,
+    [ends_a, ends_b]: &mut [Ends; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BodyqError> {
+    for from_a in [true, false] {
+        let (own, other, ends_own, ends_other) = if from_a {
+            (pa, pb, &mut *ends_a, &mut *ends_b)
+        } else {
+            (pb, pa, &mut *ends_b, &mut *ends_a)
+        };
+        let Some(s) = onto_part(own, at, ends_own, budget, stop)? else {
+            continue;
+        };
+        let Some(t) = onto_part(other, s.point, ends_other, budget, stop)? else {
+            continue;
+        };
+        let _ = keep_pair(from_a, s, t, best);
+        if let Some(back) = onto_part(own, t.point, ends_own, budget, stop)? {
+            let _ = keep_pair(from_a, back, t, best);
+        }
+    }
+    Ok(())
+}
+
 /// Projects from a start in `pa` or `pb` (a cell's centre inside its face, else a piece's
 /// middle) to the other part's face or edge and back, keeping any pair of points nearer
 /// than `best`. Where two boundaries touch, the projections close on the touching point
@@ -2498,10 +2531,13 @@ fn search_within<'a>(
         }
         if lo <= enough {
             lo = lo.max(lower(&pa, &pb));
-            // a sphere's or ring torus's points all at its radius from a point or circle: closes in one read
-            // what cells close only one by one, such as two linked rings ([`tube`])
+            // a sphere's or ring torus's points all at its radius from a point or circle, a cylinder's or cone's on
+            // one side of what stands in it or about it: closes in one read what cells close only one by one, such
+            // as two linked rings ([`tube`]) or a rod leaned by a hair in a ring ([`wall`])
             if lo < best.upper
-                && let Some(g) = heap.tubes.gap(&pa, &pb, budget, stop)?
+                && let Some(g) = heap
+                    .tubes
+                    .gap(&pa, &pb, heap.queued >= late, budget, stop)?
             {
                 let round = ROUND * (scale(&pa.bx()) + scale(&pb.bx()));
                 lo = lo.max(g * (1.0 - ROUND) - round);
@@ -2756,6 +2792,12 @@ fn search_within<'a>(
                     &mut heap, &mut aside, top.a, top.b, top.lower, &best, &mut axis, budget,
                 )?;
                 return Ok(());
+            }
+            // where the two faces' own bound is met, looked at: beside a wall it nearly follows, a start moves by the
+            // gap's share of the radius a round, and ends short. A place on a rim only once the search runs late: where
+            // a whole ruling is as near, a depth is read from a point between the rims (`scx_boolean::interference`)
+            if let Some(at) = heap.tubes.place(&top.a, &top.b, heap.queued >= late) {
+                witness_at(at, &top.a, &top.b, &mut best, &mut ends, budget, stop)?;
             }
             // looks for a witness, unless it is one to pass over (`Turns`) and `last` is not said:
             // that no part of this pair comes after it to be looked at instead

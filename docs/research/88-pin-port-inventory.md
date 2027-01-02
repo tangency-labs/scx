@@ -183580,3 +183580,23 @@ read a radius of 0.0003 where the rulings' ends bend with 0.25.
   slotted block's floor swept past a bore (`flat_through.rs`), 3.5 to 4.5 %.
 - sampled: none. retries: none. splits: none.
 - Tests: `scx-offset/tests/past_a_neighbour.rs`, and unit tests in `swept/tests.rs` and `direct/pull/tests.rs`.
+
+## PF14358 as built (01-02): the distance between round parts that lean by a hair (speed; the depth is a slice of its own)
+
+- **Was.** `contact` bounded a pair of faces cell by cell. Where a cylinder or cone nearly shares its axis with a ring, a bore or a seat, a whole
+  circle of points is almost as near as the nearest, and cells part only once they are smaller than the gap asked for. A rod of radius 5 in a ring
+  10/2, leaned by 1e-9, filled the search's memory after 170 s. A second cause held the upper end: a witness moves by the gap's share of the
+  radius a round, so a ball 1e-6 off its bore's axis never reached its nearest point.
+- **Now.** `contact/wall.rs`: the signed distance from a cylinder's or cone's whole wall is convex and 1-Lipschitz, so a ball, a ring, an edge,
+  a flat face or another wall is bounded once for the two whole faces, by what bounds them. A circle against a wall is a trigonometric sum of one
+  angle, split with a bound on its third derivative. Nothing asks how nearly the axes agree. The point where the bound is met is looked at first,
+  but where it is on a rim only once the search runs late: read there, the depth of a pin that ends inside its bore fell to 0 (`interference_pin.rs`).
+  A flat face is asked only once a search has queued 384 pairs more than it starts from.
+- **Measured** to 1e-9, release, 105 pairs clear of each other: 35 took over 0.3 s, 22 of them with no answer after 5 s. The 30 of them with a
+  cylinder, a cone or a ball in a bore now take 6 to 71 ms, all right to 1e-9 by hand. What is left: plates with many holes
+  (1.9 s or more for two with 100 each, the number of edges) and two rings about one axis leaned by 1e-3 (0.5 s, the split of two circles).
+- **Not covered:** a cylinder or cone stored as a spline keeps the cells' bounds (#1051).
+- pin-shape: none. sampled: none. retries: none. splits: none. solidcore bugs: none.
+- slow-downs: a pair that closed at once pays for the bound: two posts side by side 57 units for 45, a pin square to its bore
+  9 to 16 units more, whatever the size of the search.
+- Tests: `contact_lean.rs`; in `wall.rs`, the bound against sampled distances at random, by hand, paid for and stopped.

@@ -12,6 +12,7 @@ mod clear_point;
 mod comb_pick;
 mod common;
 mod contact;
+mod contact_lean;
 mod contact_line;
 mod contact_off_edges;
 mod contact_overlap;

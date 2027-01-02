@@ -127,12 +127,13 @@ fn the_closed_form_gives_the_stated_gaps() {
 
 /// What a pin square to its plate took before a leaning one was bounded by its edges, in each frame: the walls part by
 /// their own bounds. To a width, each takes 24 units more than that: each plane face's edges read once for its disc, and the
-/// other body's trims once for each pair of faces (#655). They do not grow with the search.
+/// other body's trims once for each pair of faces (#655). Each takes 9 to 16 more since the walls, and the edges beside
+/// them, are bounded whole, once for each two of them (`contact/wall.rs`). Neither grows with the search.
 #[test]
 fn a_straight_pin_takes_no_more_than_it_did() {
     let took = [
-        (0.0, [490, 752, 111, 105], [79, 79, 72, 62]),
-        (0.05, [544, 838, 2_670, 2_249], [79, 79, 72, 62]),
+        (0.0, [501, 763, 120, 114], [90, 90, 81, 71]),
+        (0.05, [560, 854, 2_686, 2_265], [95, 95, 84, 74]),
     ];
     for (across, wide, clear) in took {
         for ((at, wide), clear) in frames().iter().zip(wide).zip(clear) {
