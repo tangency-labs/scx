@@ -504,7 +504,10 @@ impl<'a> Limit<'a> {
         if self.wide() {
             lo > self.reach
         } else {
-            lo >= self.any_way(budget)
+            // As in read(), the resolution itself always suffices. Asking
+            // for a finer threshold first can spend the pair's entire
+            // remaining grant on the body's extent, even on a clear gap.
+            lo >= self.reach || lo >= self.any_way(budget)
         }
     }
 
@@ -1491,6 +1494,28 @@ mod tests {
     #![allow(clippy::panic, clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_clear_gap_leaves_the_extent_for_a_pair_that_needs_it() {
+        let doc = scx_brep::Document::default();
+        let size = [40.0, 30.0, 20.0].map(Length::from_mm);
+        let body = scx_testkit::bodies::made::block(&scx_num::frame::Frame::WORLD, size, &doc)
+            .unwrap()
+            .body;
+        let stop = Stop::new();
+        let far = Extent::of(&body, &stop);
+        let cost = (body.edges().len() + body.vertices().len()) as u64;
+        let mut budget = Budget::new(cost);
+        let t = body.resolution().zone().mm();
+        let limit = Limit::new(t, body.resolution(), &far);
+        assert!(limit.clears(2.0 * t, &mut budget));
+        assert!(limit.clears(t, &mut budget));
+        assert!(!Limit::new(2.0 * t, body.resolution(), &far).clears(2.0 * t, &mut budget));
+        assert_eq!(budget.used(), 0);
+        assert!(far.at.get().is_none());
+        assert!(!limit.clears(0.5 * t, &mut budget));
+        assert_eq!(budget.used(), cost);
+    }
 
     /// A distance without a direction clears under the resolution only where every direction is told: with one axis
     /// far out it is the resolution itself, beside a control all small.
