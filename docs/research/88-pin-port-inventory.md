@@ -183104,3 +183104,42 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
   more; at a hollow one's ends the edges there, and four planes and the part's boxes at such a corner; two planes at an end whose rail
   crosses a hollow fold. Not measured.
 - Tests: `scx-blend/tests/two_flats_at_inner_corner.rs`.
+
+## PF14092 as built (01-01): a pin whose dome or tip is deleted ends flat at its rim
+
+- **Was.** With a ball of the pin's own radius or wider on it, the ball's one neighbour is the pin's wall. A cylinder runs on without end, so
+  `extended::lone_turn` proved that it closes nothing and the deletion was refused (`GapDoesNotClose`, `NotEnclosed`). A narrower ball leaves a flat
+  rim, which covered the gap already.
+- **Now** (`scx-local`, `delete/cut_flat.rs`, `delete_cut_flat`): once the neighbours are refused, deleted faces that stand on one closed rim in a
+  plane are cut off there. The rim keeps its edges and takes a flat face, by the `Rebuild::PlanarCap` that was there for `defeature`. Asked last by
+  both Delete Faces for a person's picks (`scx_blend::delete_faces_past_later_round`, `scx_offset::delete_faces`); operations built on a deletion
+  (`delete_picks_alone`, `delete_once`) keep the refusal they read.
+- **Not for** a deleted or kept face in the rim's plane, deleted faces on both sides of it, a group of picks with more than one rim, or a hollow (the
+  round end of a blind hole). Each keeps its own refusal.
+- **Ported:** `heal_by_flat_cap` (`kernel-solidcore/src/delete_face.rs`) and `slab` (`solidcore-local/src/flat_cap.rs`), the rule and its place in the
+  order. Not ported: the cut by a box over the rim. It refuses deleted faces that reach more than a hundredth of the rim past it, and other material
+  in the box. Here no Boolean is made, a ball wider than its pin is cut off too, and each of several picked domes has its own rim.
+- **Clearance (01-02).** The gate every cap passes takes an overlap of under four zones for a touch. A blind bore of radius 1 from below with its round
+  end up to z 15.000005, under the flat at 15, was so crossed by it without a word of the Full check. Now every other face of the result, of any
+  lump or void, is shown by enclosures to keep the resolution or more from the flat and from what was cut off (`Cut::clears`): below the flat, or
+  apart from a box over the two, or on a surface that misses that box. Exactly the resolution stays (D190). What is not shown keeps its refusal.
+  What is thinner by more than the rounding is refused. The gap is read about a corner of the flat, and along each axis only the rounding of the numbers
+  that axis is read from is given off: some 1e-13 mm on a part of a few centimetres, nothing more for a place far out along the flat, and for a
+  place far out along the gap half the spacing of the doubles there for each of the two stored heights, 1.9e-9 mm in all at 9e6. A gap that is still
+  short with that is refused.
+- **Faces that end on the flat (01-02)** touch it, so they are asked something else (`delete/one_side.rs`). The one cylinder, cone or sphere whose
+  section the rim is meets the plane nowhere else. Any other face, a torus, a net or a procedural one alike, must climb to the flat wherever it is
+  nearer than the resolution or past it: one of the height's two slopes over the parameters keeps its sign there, shown by enclosures, and its other
+  edges climb to a corner of the flat or keep away. So it touches the flat at the rim only and never passes it. A quarter ring that runs 0.002 mm
+  over its highest circle came up through the flat on a second circle 0.004 mm inside the rim, and a clean Full check did not tell; it is refused.
+  A strip of a 1024th of the resolution along the rim is not asked, so that a ring that ends exactly on its highest circle is cut off. A plane that
+  is not shown so passes where all of the flat lies on one side of it. A face that has only a corner of
+  the rim, as the wall of a second pin that touches the first along a line, may also lie past an upright plane. Left refused though it may fit: a net
+  whose slopes turn round near the flat, and a round that ends exactly on its top where its centre is nearer to the axis than its radius (radius 20 on a pin of 23; not looked into).
+- **Sampled:** which picks the rule is for (corners and a few points inside each face, as the pin reads corners and one point). The closed body does
+  not rest on it: its flat lies in a plane proved to hold the rim, and clears what stays.
+- **One grant (01-02).** The cap goes on with what the refused deletion and the look for a later round left (`Cx::left_since`), and the report's work is
+  that of both. What those reads spend is now noted in the scratch.
+- retries: the cap after the refusal, `Owed::PinRetry` (RD116, the pin's own order). slow-downs: a refused deletion now also reads its rims, and one on a
+  flat rim is planned a second time; with several groups of picks each that stands on a flat rim is tried alone. Not measured.
+- Tests: `scx-blend/tests/delete_dome.rs`, `scx-offset/tests/flat_ends.rs` (`a_dome_on_a_pin_is_cut_off_flat`).

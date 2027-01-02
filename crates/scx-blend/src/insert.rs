@@ -10379,11 +10379,7 @@ fn rest_since(
     unreported: u64,
     cx: &mut Cx<'_>,
 ) -> Result<scx_brep::op::StepBudget, InsertError> {
-    let lost = cx.scratch.take_unreported(unreported);
-    cx.scratch.note_charged(lost);
-    let mut left = cx.budget();
-    left.charge(cx.scratch.charged().saturating_sub(charged))?;
-    Ok(left)
+    Ok(cx.left_since(charged, unreported)?)
 }
 
 /// Whether the blend of `opts` stops at the end `at` ([`crate::plan::Plan::stops_at`]).

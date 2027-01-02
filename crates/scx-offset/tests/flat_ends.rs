@@ -1264,3 +1264,37 @@ fn a_choice_the_body_does_not_tell_is_said_where_it_matters() {
         (None, vec![Entity::Face(round)])
     );
 }
+
+/// Delete Face of this crate cuts a pin's dome off at its rim as the blends' does (row `PF14092`).
+#[test]
+fn a_dome_on_a_pin_is_cut_off_flat() {
+    for way in EACH {
+        for r in [4.0, 5.0, 6.0] {
+            let up = Vec3::new(0.0, 0.0, 1.0);
+            let frame = |z: f64| Frame::new(p([0.0, 0.0, z]), up, Vec3::new(1.0, 0.0, 0.0));
+            let made = under(way, |cx| {
+                let pin = scx_make::cylinder(&frame(0.0).unwrap(), mm(5.0), mm(10.0), cx).unwrap();
+                let ball = scx_make::sphere(&frame(10.0).unwrap(), mm(r), cx).unwrap();
+                let b = boolean(&pin.body, &ball.body, BooleanOp::Union, cx).unwrap();
+                let dome: Vec<FaceId> = (b.body.faces())
+                    .filter(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+                    .map(scx_brep::Face::id)
+                    .collect();
+                direct::delete_faces(&b.body, &dome, cx).unwrap().body
+            });
+            let long = 10.0 - (r * r - 25.0_f64).max(0.0).sqrt();
+            let acc = RelAccuracy::new(1e-10).unwrap();
+            let v = volume(
+                &made,
+                acc,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            assert!((v - 25.0 * PI * long).abs() < 1e-7, "{way:?} {r}: {v}");
+            assert_eq!(made.faces().len(), 3, "{way:?} {r}");
+        }
+    }
+}

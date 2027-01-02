@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use scx_base::hash::{Rng, mix};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 pub use scx_num::cert::Proofs;
 use scx_num::cert::{
     Basis, BoundSite, Cert, Debts, Decision, DecisionSite, Estimate, Licence, Mark, MarkSampled,
@@ -183,6 +183,22 @@ impl<'a> Cx<'a> {
             budget: self.settings.budget(),
             overruns: Arc::clone(&self.scratch.overruns),
         }
+    }
+
+    /// What is left of the settings' limit once the work noted in the scratch since it stood at
+    /// `charged` ([`Scratch::charged`]) and `unreported` ([`Scratch::unreported`]) is paid: for a step
+    /// asked after another was refused, both on one grant. What no report carries is noted as charged
+    /// from here on.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] where that work is more than the limit.
+    pub fn left_since(&mut self, charged: u64, unreported: u64) -> Result<StepBudget, Exhausted> {
+        let lost = self.scratch.take_unreported(unreported);
+        self.scratch.note_charged(lost);
+        let mut left = self.budget();
+        left.charge(self.scratch.charged().saturating_sub(charged))?;
+        Ok(left)
     }
 
     /// Whether this operation proves the refinement-only bounds it records
