@@ -250,8 +250,8 @@ pub(crate) fn offset_beside(
         cx.stop.check().map_err(|_| OffsetError::Stopped)
     })?;
     let goes: Vec<_> = asks.iter().map(goes).collect();
+    crate::direct::size_kept(&mut done, (&kept.strips, &kept.stored), cx)?;
     if !kept.strips.is_empty() {
-        crate::direct::size_kept(&mut done, &kept.strips, cx)?;
         let ids: Vec<_> = asks.iter().map(|a| a.0).collect();
         let report = &done.report;
         let work = report.work;

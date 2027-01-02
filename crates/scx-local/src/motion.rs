@@ -99,7 +99,8 @@ pub(crate) use at_plate::{Tilt, Tilted, plane_by, stop_named, tilted};
 pub use cap::clip_end;
 pub(crate) use cap::closing_end;
 pub use keep_size::{
-    KeptStrip, KeptStrips, kept_strips, kept_their_size, no_room_for, owe_reading,
+    KeptStrip, KeptStrips, StoredStrip, kept_strips, kept_their_size, no_room_for, owe_reading,
+    stored_kept_their_size,
 };
 pub use past_end::{MoveOptions, MovedChamfers, PastEnd};
 pub use unread::replace_faces_unread;
@@ -536,6 +537,7 @@ fn moved_and_said(
         way,
         unclear,
         flat,
+        stored,
         ..
     } = kept?;
     // The strips go along as if they had been picked too.
@@ -588,8 +590,8 @@ fn moved_and_said(
         done.report.warnings.sort();
     }
     let mut done = no_hanging_foot(body, done, cx)?;
+    size_kept(&mut done, (&strips, &stored), cx)?;
     if faces.len() > picked.len() {
-        size_kept(&mut done, &strips, cx)?;
         let work = done.report.work;
         let read = ends.none_where_all_stays(body, &done, faces, cx);
         if read.is_err() {
@@ -660,16 +662,22 @@ fn torn_by_offset(
     Ok(torn)
 }
 
-/// Refuses a move in which one of `strips` didn't keep its size ([`kept_their_size`]); the look is the move's work.
+/// Refuses a move in which one of `strips` didn't keep its size ([`kept_their_size`]), or one of the `stored`
+/// ([`stored_kept_their_size`]); the look is the move's work.
 fn size_kept(
     done: &mut Done<Moved>,
-    strips: &[KeptStrip],
+    (strips, stored): (&[KeptStrip], &[StoredStrip]),
     cx: &mut Cx<'_>,
 ) -> Result<(), LocalError> {
+    if strips.is_empty() && stored.is_empty() {
+        return Ok(());
+    }
     let mut budget = cx.budget();
     budget.record(done.report.work);
     let before = budget.used();
-    let kept = kept_their_size((&done.body, &done.changes), strips, &mut budget, cx.stop);
+    let made = (&done.body, &done.changes);
+    let kept = kept_their_size(made, strips, &mut budget, cx.stop)
+        .and_then(|()| stored_kept_their_size(made, stored, &mut budget, cx.stop));
     let spent = budget.used() - before;
     cx.scratch.note_charged(spent);
     done.report.work = done.report.work.saturating_add(spent);

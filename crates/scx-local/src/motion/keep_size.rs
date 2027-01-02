@@ -18,7 +18,8 @@
 //!
 //! **Left as they are:** a strip between two faces that stay, or that stay in their own surfaces; one that
 //! was picked itself; and a chain of strips one of which is stored as a blend (round a leaning corner). Such a blend
-//! is the business of the move that carries blends on, or refuses them.
+//! is the business of the move that carries blends on, or refuses them. What that move comes to is asked afterwards: each strip of
+//! such a chain must stand at its setbacks ([`stored_kept_their_size`]), or the move is refused by its name.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,6 +49,9 @@ use crate::runs_on::Meter;
 /// Two directions are the same where the sine between them is at most this, and a direction holds nothing new
 /// beside others where less of it is left.
 const SAME_WAY: f64 = 1e-9;
+
+/// A setback is the same while it changes by at most this part of it, as [`scx_bodyq::chamfer_shape`] has it.
+const SAME_SETBACK: f64 = 1e-3;
 
 /// Both sides of a knot are read from above.
 const ABOVE: [Approach; 2] = [Approach::Above; 2];
@@ -102,6 +106,17 @@ impl Rail {
     }
 }
 
+/// A strip of a chain that is stored as blends beside a moved face, which another step carries on.
+#[derive(Debug, Clone)]
+pub struct StoredStrip {
+    face: FaceId,
+    between: [FaceId; 2],
+    /// Where its two edges run after the move, if it keeps its size.
+    rails: [Rail; 2],
+    /// How far off them they may be: what a constant setback may change by.
+    loose: f64,
+}
+
 /// What becomes of the strips beside moved faces ([`kept_strips`]).
 #[derive(Debug, Default)]
 pub struct KeptStrips {
@@ -111,6 +126,9 @@ pub struct KeptStrips {
     pub way: Option<Vec3>,
     /// How far each picked face goes out of the material, where each goes one distance all over.
     pub outs: Option<Vec<(FaceId, Length)>>,
+    /// The strips of chains stored as blends, which are in no other list here. Those whose place after the move can't be told are
+    /// left out: where one turns, and where its two faces are neither planes nor turn about one axis.
+    pub stored: Vec<StoredStrip>,
     /// A warning for each strip that stays in its plane because its shape is unclear.
     pub unclear: Vec<Warning>,
     /// The body with its flat nets read as planes, and the strips on it: what the move is made on where no one
@@ -196,25 +214,51 @@ pub fn kept_their_size(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), LocalError> {
-    let (body, changes) = made;
-    let zone = body.resolution().zone().mm();
-    let mut meter = Meter::new(budget, stop);
+    let zone = made.0.resolution().zone().mm();
+    let all = strips.iter().map(|s| (s.face, s.between, &s.rails, zone));
+    at_their_places(made, all, &mut Meter::new(budget, stop))
+}
+
+/// Refuses `made`, the move of a body with the `stored` strips, where one of them isn't at its size on both faces. A step that
+/// carries blends on may make them again at their size, or carry each on at its slope, which gives it another one.
+///
+/// # Errors
+///
+/// [`MoveRefusal::ChamferSize`]; the budget's end and a stop.
+pub fn stored_kept_their_size(
+    made: (&Brep, &Changes),
+    stored: &[StoredStrip],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LocalError> {
+    let all = stored
+        .iter()
+        .map(|s| (s.face, s.between, &s.rails, s.loose));
+    at_their_places(made, all, &mut Meter::new(budget, stop))
+}
+
+/// Refuses `made` where no edge of one of `strips`, each between two faces, runs along one of its rails, as near as is given.
+fn at_their_places<'a>(
+    (body, changes): (&Brep, &Changes),
+    strips: impl Iterator<Item = (FaceId, [FaceId; 2], &'a [Rail; 2], f64)>,
+    meter: &mut Meter<'_>,
+) -> Result<(), LocalError> {
     let goes = changes.faces.kept_index(|n| meter.spend(n))?;
-    for s in strips {
+    for (strip, between, rails, near) in strips {
         let mut on = [false; 2];
-        for g in goes.of(s.face) {
+        for g in goes.of(strip) {
             for u in body.face(g).into_iter().flat_map(scx_brep::Face::uses) {
                 meter.spend(2)?;
                 let Some(at) = scx_bodyq::edge_middle(body, u.edge().id()) else {
                     continue;
                 };
-                for (on, rail) in on.iter_mut().zip(&s.rails) {
-                    *on |= rail.off(at) <= zone;
+                for (on, rail) in on.iter_mut().zip(rails) {
+                    *on |= rail.off(at) <= near;
                 }
             }
         }
         if on != [true; 2] {
-            return Err(s.refused());
+            return Err(MoveRefusal::ChamferSize { strip, between }.into());
         }
     }
     Ok(())
@@ -355,7 +399,7 @@ fn kept_on(
             }
         }
     }
-    let found = without_stored(body, found, &stored, (budget, stop))?;
+    let by_blends = stored_chains(body, &found, stored, (&mut *budget, stop))?;
     let mut demands: Option<Vec<Demand>> = Some(Vec::new());
     for (f, shape) in found {
         pay(budget, stop)?;
@@ -399,6 +443,15 @@ fn kept_on(
         ) else {
             continue;
         };
+        if by_blends.contains(&f) {
+            if let (false, Some(a), Some(b)) = (parted, a, b)
+                && (a.along != Some(0.0) || b.along != Some(0.0))
+            {
+                let strip = stored_strip(body, (f, &shape, between), [&a, &b]);
+                kept.stored.extend(strip);
+            }
+            continue;
+        }
         if parted {
             kept.unclear.push(warning(f, between, NoChamfer::PartMoved));
             continue;
@@ -501,20 +554,20 @@ fn across(
     Ok(out)
 }
 
-/// `found` without the chains that hold a strip stored as a blend: two strips are of one chain where they share an
+/// The strips of `found` in chains that hold a `stored` one, a blend: two strips are of one chain where they share an
 /// edge.
-fn without_stored(
+fn stored_chains(
     body: &Brep,
-    found: Vec<(FaceId, ChamferShape)>,
-    stored: &BTreeSet<FaceId>,
+    found: &[(FaceId, ChamferShape)],
+    stored: BTreeSet<FaceId>,
     (budget, stop): (&mut Budget, &Stop),
-) -> Result<Vec<(FaceId, ChamferShape)>, LocalError> {
+) -> Result<BTreeSet<FaceId>, LocalError> {
     if stored.is_empty() {
-        return Ok(found);
+        return Ok(stored);
     }
     let all: BTreeSet<FaceId> = found.iter().map(|(f, _)| *f).collect();
-    let mut off = stored.clone();
     let mut next: Vec<FaceId> = stored.iter().copied().collect();
+    let mut off = stored;
     while let Some(f) = next.pop() {
         for g in across(body, f, budget, stop)? {
             if all.contains(&g) && off.insert(g) {
@@ -522,10 +575,41 @@ fn without_stored(
             }
         }
     }
-    Ok(found
-        .into_iter()
-        .filter(|(f, _)| !off.contains(f))
-        .collect())
+    Ok(off)
+}
+
+/// Where the strip `f` of a stored chain stands at its setbacks beside its two moved sides; `None` where that can't be told.
+fn stored_strip(
+    body: &Brep,
+    (face, shape, between): (FaceId, &ChamferShape, [FaceId; 2]),
+    [a, b]: [&Side; 2],
+) -> Option<StoredStrip> {
+    let resolution = body.resolution();
+    let slid = a.slides.as_ref().zip(b.slides.as_ref());
+    let slid = slid.and_then(|(x, y)| one_way(&x.iter().chain(y).copied().collect::<Vec<_>>()));
+    let edge = match slid {
+        Some(by) => by,
+        None => one_way(&[(a.normal, a.along?), (b.normal, b.along?)])?,
+    };
+    let sides = [&a.surface, &b.surface];
+    let approx = resolution.approx().mm();
+    let round = (sides.iter().filter_map(|s| axis(s)))
+        .find(|z| sides.iter().all(|s| turns_about(s, *z, approx)));
+    let rails = match round {
+        Some((o, z)) => shape.section.rails.map(|p| Rail::Round(o, z, p + edge)),
+        None if sides.iter().all(|s| matches!(s, Surface::Plane(_))) => {
+            let along = a.normal.cross(b.normal).length_and_unit()?.1.as_vec();
+            shape.section.rails.map(|p| Rail::Line(p + edge, along))
+        }
+        None => return None,
+    };
+    let least = (shape.sides.iter()).fold(f64::INFINITY, |least, s| least.min(s.setback.mm()));
+    Some(StoredStrip {
+        face,
+        between,
+        rails,
+        loose: resolution.zone().mm().max(SAME_SETBACK * least),
+    })
 }
 
 /// The unit normal of `s` at its point nearest `p`.

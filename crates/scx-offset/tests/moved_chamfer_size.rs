@@ -346,7 +346,7 @@ fn made_of(b: &Brep) -> (Vec<&'static str>, Vec<Point3>) {
         })
         .collect();
     kinds.sort_unstable();
-    (kinds, b.vertices().map(|v| v.point()).collect())
+    (kinds, b.vertices().map(scx_brep::Vertex::point).collect())
 }
 
 /// Why `a` is not the body `b`, if it isn't.
@@ -425,7 +425,8 @@ fn a_moved_part_is_the_part_drawn_at_its_new_size() {
                                 .iter()
                                 .filter(|w| !before.iter().any(|v| v.kind == w.kind))
                                 .collect();
-                            unlike(got, &want).or((!new.is_empty()).then(|| format!("{new:?}")))
+                            unlike(got, &want)
+                                .or_else(|| (!new.is_empty()).then(|| format!("{new:?}")))
                         }
                     };
                     if let Some(why) = why {
@@ -438,6 +439,50 @@ fn a_moved_part_is_the_part_drawn_at_its_new_size() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The foot of a block with walls leaning in by 4 degrees and uprights rounded by 8, its chamfer of 1.5 stored as blends. Moved 1 out
+/// and 1 in it is the foot drawn there and chamfered afresh, or the move is refused by name: no call carries the
+/// chamfer on at its slope, which would give 144750.2995 and 134901.7569. The direct move makes it.
+#[test]
+fn a_drafted_foot_keeps_its_chamfer_or_is_refused() {
+    let b = foot(4.0, true, 0.0);
+    let pick = [face_at(&b, [0.0; 3])];
+    for (far, want) in [(1.0, 145_310.468_3), (-1.0, 134_618.366_1)] {
+        for call in CALLS {
+            let by = Motion::Offset(mm(far));
+            match moved(&b, &pick, by, MoveOptions::default(), call) {
+                Ok((got, _)) => {
+                    let v = vol(&got);
+                    assert!((v - want).abs() < 1e-3, "{far}, {call}: {v}");
+                    sound(call, &got);
+                }
+                Err(e) => {
+                    assert_ne!(call, "direct", "{far}: {e}");
+                    let named = ["ChamferSize", "why: Chain", "TouchesBlend"];
+                    assert!(named.iter().any(|n| e.contains(n)), "{far}, {call}: {e}");
+                }
+            }
+        }
+    }
+}
+
+/// The stored strips of that foot are asked where they stand: a body in which nothing moved is not the move, and is refused by the
+/// name of the first strip that isn't in its place.
+#[test]
+fn a_stored_chamfer_out_of_its_place_is_refused_by_name() {
+    let b = foot(4.0, true, 0.0);
+    let asks = [(face_at(&b, [0.0; 3]), Motion::Offset(mm(1.0)))];
+    with_cx(|cx| {
+        let mut budget = cx.budget();
+        let kept = scx_local::kept_strips(&b, &asks, &mut budget, cx).unwrap();
+        assert!(kept.strips.is_empty());
+        // four straight pieces and four round the uprights
+        assert_eq!(kept.stored.len(), 8);
+        let still = (&b, &scx_brep::Changes::default());
+        let e = scx_local::stored_kept_their_size(still, &kept.stored, &mut budget, cx.stop);
+        assert!(format!("{:?}", e.unwrap_err()).contains("ChamferSize"));
+    });
 }
 
 /// Left in its plane, by choice or in a move saved before there was one, the strip gets wider or narrower: a
@@ -838,8 +883,8 @@ fn the_look_is_paid_for_and_stopped() {
     let b = chamfer(&boxed(0.0), &[[20.0, 0.0, 20.0]], 1.5);
     let top = face_at(&b, TOP);
     let asks = [(top, Motion::Offset(mm(1.0)))];
-    let doc = scx_brep::Document::default();
-    let stop = scx_num::budget::Stop::new();
+    let doc = Document::default();
+    let stop = Stop::new();
     let mut scratch = scx_brep::op::PlainCx::new();
     let used = {
         let cx = scratch.cx_stopping(&doc, &stop);

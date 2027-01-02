@@ -1517,6 +1517,10 @@ mod tests {
             assert_eq!(past_end(&Value::Text(past.code().into())).unwrap(), past);
         }
         assert!(past_end(&Value::Text("cut through".into())).is_err());
+    }
+
+    #[test]
+    fn a_move_taken_before_there_was_a_choice_for_chamfers_keeps_their_planes() {
         use scx_local::MovedChamfers;
         assert_eq!(chamfers(&Value::Null).unwrap(), MovedChamfers::KeepPlane);
         for c in MovedChamfers::OFFERED {

@@ -203,8 +203,8 @@ fn moved(
         cx.stop.check().map_err(|_| OffsetError::Stopped)
     })?;
     let mut done = with_unclear(done, along.unclear.clone());
+    size_kept(&mut done, (&along.strips, &along.stored), cx)?;
     if all.len() > faces.len() {
-        size_kept(&mut done, &along.strips, cx)?;
         let report = &done.report;
         let work = report.work;
         let read = ends.none_where_all_stays(body, &done, all, cx);
@@ -235,23 +235,29 @@ struct Along {
     onto: Vec<(FaceId, Surface)>,
     unclear: Vec<scx_brep::op::Warning>,
     strips: Vec<scx_local::KeptStrip>,
+    /// The strips of chains stored as blends, which the move of the faces carries on.
+    stored: Vec<scx_local::StoredStrip>,
     /// All of it, where the faces and the strips each go one distance.
     offsets: Option<scx_local::KeptStrips>,
 }
 
-/// Refuses a move in which one of `strips` didn't keep its size ([`scx_local::kept_their_size`]); the look is the
-/// move's work.
+/// Refuses a move in which one of `strips` didn't keep its size ([`scx_local::kept_their_size`]), or one of the `stored`
+/// ([`scx_local::stored_kept_their_size`]); the look is the move's work.
 pub(crate) fn size_kept<K>(
     done: &mut Done<K>,
-    strips: &[scx_local::KeptStrip],
+    (strips, stored): (&[scx_local::KeptStrip], &[scx_local::StoredStrip]),
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
+    if strips.is_empty() && stored.is_empty() {
+        return Ok(());
+    }
     let mut budget = cx.budget();
     let report = &mut done.report;
     budget.record(report.work);
     let before = budget.used();
     let made = (&done.body, &done.changes);
-    let kept = scx_local::kept_their_size(made, strips, &mut budget, cx.stop);
+    let kept = scx_local::kept_their_size(made, strips, &mut budget, cx.stop)
+        .and_then(|()| scx_local::stored_kept_their_size(made, stored, &mut budget, cx.stop));
     let spent = budget.used() - before;
     cx.scratch.note_charged(spent);
     report.extend(scx_brep::op::Report::empty(spent));
@@ -278,6 +284,7 @@ impl Along {
             onto: Vec::new(),
             unclear: Vec::new(),
             strips: Vec::new(),
+            stored: Vec::new(),
             offsets: None,
         };
         if options.chamfers != MovedChamfers::KeepSize || !by.goes_anywhere() {
@@ -294,6 +301,7 @@ impl Along {
             return Ok(along);
         }
         along.unclear = kept.unclear;
+        along.stored = kept.stored;
         if kept.strips.is_empty() {
             return Ok(along);
         }

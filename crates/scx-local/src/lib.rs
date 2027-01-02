@@ -151,9 +151,9 @@ pub use left_standing::{Goes, say_left_standing};
 pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
     AtPlate, KeptStrip, KeptStrips, Motion, MoveOptions, MoveRefusal, MoveUnsupported, Moved,
-    MovedChamfers, PastEnd, TANGENT_ANGLE, clip_end, kept_strips, kept_their_size, move_faces,
-    move_faces_alone, move_faces_through, move_faces_unread, move_faces_with, moved_surface,
-    no_room_for, owe_reading, replace_faces_unread,
+    MovedChamfers, PastEnd, StoredStrip, TANGENT_ANGLE, clip_end, kept_strips, kept_their_size,
+    move_faces, move_faces_alone, move_faces_through, move_faces_unread, move_faces_with,
+    moved_surface, no_room_for, owe_reading, replace_faces_unread, stored_kept_their_size,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use nets_back::NetsRead;
