@@ -554,6 +554,7 @@ mod pyramid_disc;
 mod quadric_ball;
 mod quadric_stand_in;
 mod query;
+mod rail_beside_an_edge;
 mod rail_leaves_both_ends;
 mod rail_lineage;
 mod rail_on_own_net_line;

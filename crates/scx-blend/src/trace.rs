@@ -6026,6 +6026,14 @@ struct Leg {
     clear: [f64; 2],
 }
 
+/// What [`Tracer::uv_way`] said of a span.
+#[derive(Clone, Copy)]
+enum SpanWay {
+    Unread,
+    Untold,
+    Read(scx_brep::UvWay, Extent2d),
+}
+
 /// How one rail's exit search read its feet along a span (ruling 12-09 on grazing touches):
 /// the last parameter where the foot was read on its face, and the first foot after it that
 /// is read outside but only within the tolerance of the face's boundary
@@ -6042,6 +6050,8 @@ struct Track {
     /// Whether the search read no exit where the span's end station past the edge's end is
     /// not proved ([`Tracer::exit_past_end`]).
     past_end: bool,
+    /// The whole span's rail as its face's boundary is asked of it ([`Tracer::uv_way`]).
+    way: SpanWay,
 }
 
 impl Track {
@@ -6051,6 +6061,7 @@ impl Track {
             held: None,
             read: false,
             past_end: false,
+            way: SpanWay::Unread,
         }
     }
 
@@ -6321,10 +6332,31 @@ fn rim_meets(
     Ok(false)
 }
 
+/// The most `u` and the most `v` change over a unit of length on a surface whose partials are in `su` and
+/// `sv`: `|S_v| / |S_u x S_v|` and `|S_u| / |S_u x S_v|`. `None` where the two may run one way.
+fn uv_per_length(su: Vec3<Ivl>, sv: Vec3<Ivl>) -> Option<[f64; 2]> {
+    let length = |x: Ivl, y: Ivl, z: Ivl| (x.square() + y.square() + z.square()).sqrt();
+    let area = length(
+        su.y * sv.z - su.z * sv.y,
+        su.z * sv.x - su.x * sv.z,
+        su.x * sv.y - su.y * sv.x,
+    );
+    if !area.is_positive() {
+        return None;
+    }
+    let per = [length(sv.x, sv.y, sv.z), length(su.x, su.y, su.z)].map(|l| (l / area).hi);
+    per.iter().all(|x| x.is_finite()).then_some(per)
+}
+
 /// One unit of a walk, `stop` polled first.
 fn pay_one(budget: &mut Budget, stop: &Stop) -> Result<(), TraceError> {
+    paid(budget, stop, 1)
+}
+
+/// `units` of a walk, `stop` polled first.
+fn paid(budget: &mut Budget, stop: &Stop, units: u64) -> Result<(), TraceError> {
     stop.check().map_err(|_| TraceError::Stopped)?;
-    Ok(budget.charge(1)?)
+    Ok(budget.charge(units)?)
 }
 
 /// How far `x` lies from the segment between two points at most: from a point of it, read from `p`, so
@@ -15742,6 +15774,154 @@ impl<'a> Tracer<'a> {
             .unwrap_or(UvSide::Near))
     }
 
+    /// Where the stored rail `j` over the part `over` of `span` (either order) lies against its face's
+    /// region, with the exact foot's distance from it and each boundary curve's own bound
+    /// ([`scx_brep::CellSides::side_of_way_by`]): the answer of [`Self::cell_side`] for the rail itself.
+    /// The blended edge is a piece of the boundary as any other, so a rail that touches it is near.
+    /// [`UvSide::Near`] where nothing is shown.
+    ///
+    /// perf: beside an edge that runs its way, a rail is told on or off its face at once; its cells
+    /// were halved to the last depth, each asked of every edge near it.
+    fn way_side(
+        &self,
+        j: usize,
+        span: &RailSpan,
+        over: [f64; 2],
+        track: &mut Track,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<UvSide, TraceError> {
+        if self.on_throughout(j) {
+            return Ok(UvSide::Inside);
+        }
+        let Some((way, _)) = self.uv_way_over(j, span, over, track, budget, stop)? else {
+            return Ok(UvSide::Near);
+        };
+        let side = self.sides.of(self.face(j)?, |s| {
+            s.side_of_way_by(&way, |n| paid(budget, stop, n))
+        })?;
+        Ok(side.unwrap_or(UvSide::Near))
+    }
+
+    /// Whether the exact rail `j` over `over` is proved within the tolerance of its face's boundary at
+    /// every place ([`scx_brep::CellSides::is_way_on_boundary_by`]), so that each of its feet is held on
+    /// the face as [`Self::held_on_face`] holds one. It says nothing of the wall past that edge, which a
+    /// chamfer may go through (row PF11295): the caller asks the finished body of it.
+    fn way_held(
+        &self,
+        j: usize,
+        span: &RailSpan,
+        over: [f64; 2],
+        track: &mut Track,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        // feet read moved into the face are not where the rail runs
+        if self.on_throughout(j) || self.inward.get(j).is_some_and(|by| *by != Vec2::default()) {
+            return Ok(false);
+        }
+        let (Some((way, cell)), Some(support), Some(&off)) = (
+            self.uv_way_over(j, span, over, track, budget, stop)?,
+            self.blend.supports().get(j),
+            span.bound().get(j),
+        ) else {
+            return Ok(false);
+        };
+        let reach = way.per_length.map(|x| round_up(x * self.tol));
+        let room = Vec2::from(reach);
+        let Some(near) = Extent2d::from_corners(cell.min() - room, cell.max() + room) else {
+            return Ok(false);
+        };
+        paid(budget, stop, support.surface().partials_units(near))?;
+        let Some((su, sv)) = support.surface().partials_over(near) else {
+            return Ok(false);
+        };
+        let within = scx_brep::OnBoundary {
+            most: self.tol,
+            off,
+            length_per: [su, sv].map(|d| length_up([d.x.mag(), d.y.mag(), d.z.mag()])),
+            reach,
+        };
+        self.sides.of(self.face(j)?, |s| {
+            s.is_way_on_boundary_by(&way, &within, |n| paid(budget, stop, n))
+        })
+    }
+
+    /// [`Self::uv_way`] over the part `over` of `span` (either order), the whole read once for a search.
+    fn uv_way_over(
+        &self,
+        j: usize,
+        span: &RailSpan,
+        over: [f64; 2],
+        track: &mut Track,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(scx_brep::UvWay, Extent2d)>, TraceError> {
+        if matches!(track.way, SpanWay::Unread) {
+            track.way = match self.uv_way(j, span, budget, stop)? {
+                Some((way, cell)) => SpanWay::Read(way, cell),
+                None => SpanWay::Untold,
+            };
+        }
+        let SpanWay::Read(whole, cell) = track.way else {
+            return Ok(None);
+        };
+        let [t0, t1] = span.t();
+        let [from, to] = [over[0].min(over[1]), over[0].max(over[1])].map(|t| (t - t0) / (t1 - t0));
+        let over = [
+            (from - 4.0 * f64::EPSILON).max(0.0),
+            (to + 4.0 * f64::EPSILON).min(1.0),
+        ];
+        Ok(Some((scx_brep::UvWay { over, ..whole }, cell)))
+    }
+
+    /// The stored rail `j` over all of `span` in its face's parameters, with the exact foot's distance
+    /// from it there, and a box in the support's parameters that holds both over all of the span. `None`
+    /// where it is not told.
+    fn uv_way(
+        &self,
+        j: usize,
+        span: &RailSpan,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(scx_brep::UvWay, Extent2d)>, TraceError> {
+        let [u1, v1, u2, v2] = span.deviation();
+        let (Some(controls), Some(support)) = (
+            span.controls().get(j).copied(),
+            self.blend.supports().get(j),
+        ) else {
+            return Ok(None);
+        };
+        let off = if j == 0 { [u1, v1] } else { [u2, v2] };
+        let Some(cell) = Extent2d::hull(controls).and_then(|c| {
+            Extent2d::from_corners(c.min() - Vec2::from(off), c.max() + Vec2::from(off))
+        }) else {
+            return Ok(None);
+        };
+        let moved = self.wrap(j, cell)?;
+        let by = moved.min() - cell.min() + self.inward.get(j).copied().unwrap_or_default();
+        // across the seam of an unrolled support the face's two parts are named apart
+        if let Some((axis, l)) = self.unrolled.get(j).copied().flatten()
+            && let Some(n) = self.face(j)?.surface().exact_net()
+            && seam_halves(moved, axis, l, n.domain()).is_some()
+        {
+            return Ok(None);
+        }
+        paid(budget, stop, 1 + support.surface().partials_units(cell))?;
+        let Some(per_length) =
+            (support.surface().partials_over(cell)).and_then(|(su, sv)| uv_per_length(su, sv))
+        else {
+            return Ok(None);
+        };
+        let way = scx_brep::UvWay {
+            controls: controls.map(|c| c + by),
+            over: [0.0, 1.0],
+            off,
+            per_length,
+        };
+        Ok(Some((way, cell)))
+    }
+
     /// A solved station must be ahead in march order, within the requested step. Check
     /// before sorting the knots for the rail, which would hide a reversal. A foot can
     /// legitimately stand still or move less than the resolution over part of the edge.
@@ -19813,9 +19993,18 @@ impl<'a> Tracer<'a> {
         stop: &Stop,
     ) -> Result<(Exit, Track), TraceError> {
         let mut track = Track::from(cur.t());
-        let cell = span.cells().get(j).copied();
-        if let Some(c) = cell
-            && self.cell_side(j, c)? == UvSide::Inside
+        let side = match span.cells().get(j) {
+            Some(c) => self.cell_side(j, *c)?,
+            None => UvSide::Near,
+        };
+        if side == UvSide::Inside {
+            track.on_face(knot.t());
+            return Ok((None, track));
+        }
+        // a cell beside a curved edge is as wide as the rail bends: the rail itself is told from it
+        let whole = [cur.t(), knot.t()];
+        if side == UvSide::Near
+            && self.way_side(j, span, whole, &mut track, budget, stop)? == UvSide::Inside
         {
             track.on_face(knot.t());
             return Ok((None, track));
@@ -19870,7 +20059,6 @@ impl<'a> Tracer<'a> {
         };
         // row PF12016: the search's cells step over a dip shorter than one of them, so a foot
         // proved off the face between two of its edges ends a search of its own
-        let whole = [cur.t(), knot.t()];
         for at in self.dips(j, [a, b], whole, &end_station, span, budget, stop)? {
             let over = [cur.t(), at.t()];
             let x = self.exit_search(j, ([a, b], span), over, at, &mut track, budget, stop)?;
@@ -20255,10 +20443,24 @@ impl<'a> Tracer<'a> {
             }
             UvSide::Near | UvSide::Outside => {
                 // past the cell depth only where an edge there may be crossed unseen
-                if depth == 0
-                    || (depth <= RIM_DEPTH
-                        && (self.rim_unseen(j, span, ([from, to], false), budget, stop)?).is_none())
+                let unseen = depth > RIM_DEPTH
+                    || (depth > 0
+                        && (self.rim_unseen(j, span, ([from, to], false), budget, stop)?)
+                            .is_some());
+                // and there only where the rail itself isn't told from the edges, as the whole span wasn't,
+                // nor runs along them, so that it crosses none past the tolerance
+                let asked = unseen && depth <= RIM_DEPTH;
+                // (one that runs along an edge mostly does so all over a cell of the cell depth)
+                let along = unseen && depth == RIM_DEPTH;
+                if asked
+                    && side == UvSide::Near
+                    && self.way_side(j, span, sub, track, budget, stop)? == UvSide::Inside
                 {
+                    track.on_face(to);
+                    return Ok(None);
+                }
+                let held = along && self.way_held(j, span, sub, track, budget, stop)?;
+                if !unseen || held {
                     // read by its foot at `to`
                     let off = side == UvSide::Outside
                         || (end.t() == to && self.point_side(j, uv(&end))? == UvSide::Outside);
@@ -20272,7 +20474,9 @@ impl<'a> Tracer<'a> {
                             .bracket(j, a, b, track.inside, out, at, budget, stop)
                             .map(Some);
                     }
-                    if depth == 0
+                    // no cell below this one is read: the walls they would have left to the finished
+                    // body are, all of them (row PF11295)
+                    if (depth == 0 || held)
                         && let Some(walls) =
                             self.rim_unseen(j, span, ([from, to], true), budget, stop)?
                     {
