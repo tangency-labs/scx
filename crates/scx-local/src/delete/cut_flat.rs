@@ -40,7 +40,7 @@ use scx_curve::plane_of::{PlaneOf, plane_of};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::Surface;
 
 use super::{
@@ -277,7 +277,7 @@ impl<'a> Cut<'a> {
             // toward the face, as two round pins stand apart along the line between them
             let way = held.world(own.mid()) - held.world(whole.mid());
             let way = (way - self.up * way.dot(self.up)).normalized();
-            if let Some(x) = way.map(|x| x.as_vec()) {
+            if let Some(x) = way.map(UnitVec3::as_vec) {
                 let held = Held::along([x, self.up.cross(x), self.up]);
                 interrupted::pay_box(work, f.id())?;
                 let (_, whole) = self.boxes(held, work)?;
@@ -323,7 +323,7 @@ impl<'a> Cut<'a> {
         };
         let m = p.frame().z().as_vec();
         let along = (self.up - m * self.up.dot(m)).normalized();
-        let Some(y) = along.map(|y| y.as_vec()) else {
+        let Some(y) = along.map(UnitVec3::as_vec) else {
             return Ok(false);
         };
         let held = Held::along([m, y, m.cross(y)]);
