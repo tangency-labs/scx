@@ -157,7 +157,9 @@ pub(super) fn imprint_uv(
     let stop = cx.stop;
     let coin = coincidence(body, res);
     let rims = rims(view, coin);
-    let cuts = read(view, curves, res, coin, budget, stop)?;
+    let cuts = (curves.iter().enumerate())
+        .map(|(i, c)| read(view, i, c, res, coin, budget, stop))
+        .collect::<Result<Vec<_>, _>>()?;
     let slack = uv_slack(view, coin);
     let home = at_home(surface);
     let near = home.as_ref().unwrap_or(surface);
@@ -212,6 +214,8 @@ pub(super) fn imprint_uv(
         landed(
             body, c, view, &rims, &mut marks, coin, &mut ms, budget, stop,
         )?;
+        let again = from_first_meet(i, c, &ms, &marks, view, res, coin, budget, stop)?;
+        let c = again.as_ref().unwrap_or(c);
         pieces(i, c, ms, view, surface, &mut marks, coin, &mut kept)?;
         if kept.len() == before {
             return Err(refuse(CutRefusal::Misses(i)));
@@ -317,60 +321,104 @@ fn landed(
     Ok(())
 }
 
-/// Each curve's span and pcurve on the face's surface.
+/// Curve `i`'s span and pcurve on the face's surface.
 fn read(
     view: Face<'_>,
-    curves: &[Cut],
+    i: usize,
+    c: &Cut,
     res: Resolution,
     coin: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Read>, BooleanError> {
+) -> Result<Read, BooleanError> {
     let surface = view.surface();
     let aim = PcurveAim::within(res.zone().mm());
-    let mut out = Vec::with_capacity(curves.len());
-    for (i, c) in curves.iter().enumerate() {
-        let conic = matches!(c.curve, Curve::Circle(_) | Curve::Ellipse(_));
-        let span = match (c.interval, c.curve.domain()) {
-            (Some(t), _) | (None, ParamDomain::Bounded(t)) => t,
-            (None, ParamDomain::Periodic { .. }) if conic => {
-                Extent1d::new(0.0, TAU).ok_or_else(|| unsupported(CutUnsupported::Curve(i)))?
-            }
-            _ => return Err(unsupported(CutUnsupported::Curve(i))),
-        };
-        let turn = conic && span.length() >= TAU - 1e-9;
-        // Closed whether its interval is given or not: a loop's two ends meet each other,
-        // so neither hangs (a drop round a wall, PF2978).
-        let closed = !turn
-            && c.curve
-                .point(span.min())
-                .distance(c.curve.point(span.max()))
-                <= coin;
-        let pcurve = match fit_pcurve(&c.curve, surface, span, aim, res, budget, stop) {
-            Ok(PcurveFit::Exact(p)) => p,
-            Ok(PcurveFit::Fitted(f)) => f.curve(),
-            Err(PcurveFitError::OffSurface { .. }) => return Err(refuse(CutRefusal::OffFace(i))),
-            Err(PcurveFitError::AtAim { .. }) => {
-                return Err(unsupported(CutUnsupported::Undecided(i)));
-            }
-            Err(PcurveFitError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
-            Err(PcurveFitError::Stopped) => return Err(BooleanError::Cancelled),
-            Err(PcurveFitError::ProceduralFace) => {
-                return Err(unsupported(CutUnsupported::Surface(view.id())));
-            }
-            Err(_) => return Err(unsupported(CutUnsupported::Pcurve(i))),
-        };
-        let reach = reach_of(&pcurve, span, surface, coin);
-        out.push(Read {
-            curve: c.curve.clone(),
-            span,
-            turn,
-            closed,
-            pcurve,
-            reach,
-        });
+    let conic = matches!(c.curve, Curve::Circle(_) | Curve::Ellipse(_));
+    let span = match (c.interval, c.curve.domain()) {
+        (Some(t), _) | (None, ParamDomain::Bounded(t)) => t,
+        (None, ParamDomain::Periodic { .. }) if conic => {
+            Extent1d::new(0.0, TAU).ok_or_else(|| unsupported(CutUnsupported::Curve(i)))?
+        }
+        _ => return Err(unsupported(CutUnsupported::Curve(i))),
+    };
+    let turn = conic && span.length() >= TAU - 1e-9;
+    // Closed whether its interval is given or not: a loop's two ends meet each other,
+    // so neither hangs (a drop round a wall, PF2978).
+    let closed = !turn
+        && c.curve
+            .point(span.min())
+            .distance(c.curve.point(span.max()))
+            <= coin;
+    let pcurve = match fit_pcurve(&c.curve, surface, span, aim, res, budget, stop) {
+        Ok(PcurveFit::Exact(p)) => p,
+        Ok(PcurveFit::Fitted(f)) => f.curve(),
+        Err(PcurveFitError::OffSurface { .. }) => return Err(refuse(CutRefusal::OffFace(i))),
+        Err(PcurveFitError::AtAim { .. }) => {
+            return Err(unsupported(CutUnsupported::Undecided(i)));
+        }
+        Err(PcurveFitError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+        Err(PcurveFitError::Stopped) => return Err(BooleanError::Cancelled),
+        Err(PcurveFitError::ProceduralFace) => {
+            return Err(unsupported(CutUnsupported::Surface(view.id())));
+        }
+        Err(_) => return Err(unsupported(CutUnsupported::Pcurve(i))),
+    };
+    let reach = reach_of(&pcurve, span, surface, coin);
+    Ok(Read {
+        curve: c.curve.clone(),
+        span,
+        turn,
+        closed,
+        pcurve,
+        reach,
+    })
+}
+
+/// Curve `i`, a circle or an ellipse over a whole turn, read again over the turn from the first of its meets `ms`
+/// (#4791). Its pcurve on a spline surface is fitted over the one turn and ends there, and the piece from its last
+/// meet to its first runs across the turn's start: from the first meet on, no piece does. `None` where there is
+/// nothing to read again: no meet, the first one at the turn's start, or a pcurve that goes on round, as on an
+/// analytic surface.
+///
+/// The meets stay as they are: each one's parameter is in the new turn too, and its place is held to the
+/// new pcurve as it is to the other curve's there, within the coincidence.
+#[expect(clippy::too_many_arguments, reason = "the call's read-only context")]
+fn from_first_meet(
+    i: usize,
+    c: &Read,
+    ms: &[(f64, usize)],
+    marks: &[Mark],
+    view: Face<'_>,
+    res: Resolution,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Read>, BooleanError> {
+    let first = ms.iter().map(|m| m.0).reduce(f64::min);
+    let Some(t) = first
+        .filter(|&s| c.turn && s > c.span.min() && matches!(c.pcurve, Curve2::Nurbs(_)))
+        .and_then(|s| Extent1d::new(s, s + TAU))
+    else {
+        return Ok(None);
+    };
+    let again = read(
+        view,
+        i,
+        &Cut::over(c.curve.clone(), t),
+        res,
+        coin,
+        budget,
+        stop,
+    )?;
+    let stays = ms.iter().all(|&(s, k)| {
+        let at = view.surface().point(again.pcurve.point(s));
+        marks.get(k).is_some_and(|m| m.at.distance(at) <= coin)
+    });
+    if stays {
+        Ok(Some(again))
+    } else {
+        Err(unsupported(CutUnsupported::Undecided(i)))
     }
-    Ok(out)
 }
 
 /// The uses of the face's loops with a pcurve (a pole's point use bounds nothing).
@@ -1600,7 +1648,7 @@ const SPANS: usize = 1 << 14;
 /// chart tells its own ([`OnChart::spans_over`](scx_curve::OnChart::spans_over)): it reads its 3-D
 /// curve over the range its parameter's shift is taken back to, rounded outward, which far along the
 /// parameter holds thousands of knots that are one number with an end of `r`, or with a point.
-fn spans_read(c: &Curve2, r: [f64; 2]) -> usize {
+pub(crate) fn spans_read(c: &Curve2, r: [f64; 2]) -> usize {
     match c {
         Curve2::OnChart(o) => o.spans_over(r[0], r[1]),
         _ => 1 + knots_in(c, r).len(),

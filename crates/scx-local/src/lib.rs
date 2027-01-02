@@ -80,6 +80,7 @@ mod nets_back;
 mod notched_bevel;
 pub mod paid;
 mod part;
+mod part_gone;
 pub mod passes;
 mod places;
 mod plug;
@@ -121,8 +122,8 @@ pub use cvs::{
 pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{
     ChordEnds, DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, chord_ends,
-    delete_faces, delete_faces_within, delete_picks_alone, delete_picks_and_ends, name_ends_left,
-    one_band_alone, stands_in_reach, wall_range,
+    delete_cut_flat, delete_faces, delete_faces_within, delete_picks_alone, delete_picks_and_ends,
+    name_ends_left, one_band_alone, stands_in_reach, wall_range,
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
@@ -157,6 +158,7 @@ pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use nets_back::NetsRead;
 pub use notched_bevel::{Notched, Unbevelled, pay, went, without_notched_bevels};
 pub use part::{touches_apart, touching_edges};
+pub use part_gone::say_part_gone;
 pub use project_trim::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,
     project_and_trim,

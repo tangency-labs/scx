@@ -27,7 +27,7 @@
 
 use core::ops::Range;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean_with};
+use scx_boolean::{BooleanOp, boolean_with};
 use scx_brep::op::Cx;
 use scx_brep::op::MergeFaces;
 use scx_brep::{Brep, Changes, FaceId, Origin, VertexId};
@@ -46,7 +46,7 @@ use super::walls::{self, SweepFaces};
 use super::within::{Within, part};
 use super::{PathFrame, Placement, Shape, placements};
 use crate::Made;
-use crate::error::{Defect, MakeError, Refusal, Unsupported};
+use crate::error::{Defect, MakeError, Refusal, Unsupported, of_boolean};
 use crate::frames::{Path, Piece, Stop, frames};
 use crate::revolve::Wall;
 
@@ -197,10 +197,7 @@ fn halves(
         MergeFaces::AcrossOperandEdges,
         cx,
     )
-    .map_err(|e| match e {
-        BooleanError::Cancelled => MakeError::Stopped(Stopped),
-        e => MakeError::Unsupported(Unsupported::EndsJoin(e)),
-    })?;
+    .map_err(|e| of_boolean(e, Unsupported::EndsJoin))?;
     let mut budget = cx.budget();
     let mut asks = Asks::new(&mut budget);
     let union = (&joined.body, &joined.changes);

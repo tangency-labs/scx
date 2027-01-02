@@ -22,13 +22,12 @@
 //! the first pass's [`Changes`] name them: `B2` kept or a new edge with `B2` among its
 //! origins.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeId, FaceId, Origin, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
-use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -114,11 +113,6 @@ pub(crate) fn cusps(
         value: found,
         retried,
     })
-}
-
-/// Whether `e` stands for an answer to pass on: a spent budget or a stop.
-pub(crate) fn passes_on(e: &InsertError) -> bool {
-    matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
 }
 
 /// What [`roll`] gives.
@@ -237,7 +231,7 @@ pub(crate) fn roll(
         crate::insert::blend_given(body, &lead, opts, cx)
     }) {
         Ok(first) => first,
-        Err(e) if passes_on(&e) => return Err(e),
+        Err(e) if e.is_final() => return Err(chained(e, plan)),
         Err(e) => return refused(e, &holds(&|e| !concave.contains(&e))),
     };
     let at = &first.done.body;
@@ -323,7 +317,13 @@ pub(crate) fn roll(
         crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, earlier, cx)
     }) {
         Ok(second) => second,
-        Err(e) if passes_on(&e) => return Err(e),
+        Err(e) if e.is_final() => {
+            let picks: BTreeMap<EdgeId, EdgeId> = (remnants.iter())
+                .filter_map(|&x| Some((x, *concave.iter().find(|&&b2| left_of(x, b2))?)))
+                .collect();
+            let e = e.end_as_asked(body, (at, &first.done.changes), &picks, 0);
+            return Err(chained(e, plan));
+        }
         // its one ask is every concave round's, of one size: the ask named is the first that
         // holds one, a representative of several equal ones. It need not hold the round that
         // failed, nor is it said that changing it alone would build
@@ -385,6 +385,20 @@ fn renamed(mut b: Blended, plan: &Plan) -> Blended {
     }
     b.made.sort_by_key(|m| m.chain);
     b
+}
+
+/// `e`, where it is an end whose place was not told, with the chain it names as `plan` numbers that of its edge.
+pub(crate) fn chained(mut e: InsertError, plan: &Plan) -> InsertError {
+    if let InsertError::Geom {
+        chain,
+        cause: crate::GeomError::EndUnread { edge, .. },
+    } = &mut e
+        && let Some(k) =
+            (plan.chains().iter()).position(|c| c.chain().links().iter().any(|l| l.covers(*edge)))
+    {
+        *chain = k;
+    }
+    e
 }
 
 /// Whether `e` is a concave sharp edge of `body`. An edge without two faces, or whose

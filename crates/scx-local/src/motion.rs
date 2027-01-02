@@ -358,8 +358,9 @@ pub enum MoveUnsupported {
     },
     /// The top of a block turned or drafted below the face of the plate it stands on, asked to stop
     /// there ([`AtPlate::Stop`]). The clip takes a rectangular block about a line along one side,
-    /// alone on its plate or beside a separate rectangular block or through hole. Alone, it can also
-    /// lose one wall to a hinge oblique to its sides. [`AtPlate::CutIn`] may make the tilt.
+    /// with up to two separate through holes, or a second rectangular block and at most one
+    /// through hole. Alone, it can also lose one wall to a hinge oblique to its sides.
+    /// [`AtPlate::CutIn`] may make the tilt.
     StopAtPlate {
         /// The block's top.
         face: FaceId,
@@ -428,7 +429,7 @@ pub enum MoveUnsupported {
 /// [`move_faces_with`] with [`PastEnd::AsBefore`]:** this function may give it another shape.
 ///
 /// The work in the report is [`replace_faces`](crate::replace_faces)' and the reading of the
-/// faces left standing ([`say_left_standing`]) and of a second stop passed (row PF11267). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
+/// faces left standing ([`say_left_standing`]), of the parts of faces gone ([`say_part_gone`](crate::say_part_gone)) and of a second stop passed (row PF11267). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
 /// outside the work reported; where it ends early `EndRunsOnUnread` says so.
 ///
 /// # Errors
@@ -497,6 +498,9 @@ fn moved_and_said(
     let asks: Vec<_> = (0..faces.len()).filter_map(ask).collect();
     let done = say_left_standing(done, body, &asks, cx);
     let done = ends.said(done);
+    let work = done.report.work;
+    let done = crate::say_part_gone(done, body, &asks, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(work))?;
     let work = done.report.work;
     let said = say_runs_on(done, body, &asks, cx);
     if said.is_err() {

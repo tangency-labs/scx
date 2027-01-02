@@ -8,7 +8,7 @@ use core::convert::Infallible;
 
 use scx_curve::{AngleAxis, Curve, Curve2, CurveError, ParamShift};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
@@ -21,11 +21,12 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use crate::boundary::{Boundary, Enclosed, UvSide};
+use crate::boundary::{Boundary, Enclosed, OnBoundary, UvSide, UvWay};
 use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box};
 use crate::content::{Pay, in_blocks};
 use crate::id::ShellId;
 use crate::paying::READ_PER_UNIT;
+use crate::pcurve::last_digits_past;
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, FaceSide, LoopRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished, Stage, Vertex};
@@ -128,6 +129,16 @@ impl FaceRecord {
     #[must_use]
     pub fn winding_box_of_lifts(&self) -> Option<Extent2d> {
         Boundary::of(self).winding_hull()
+    }
+
+    /// A box holding every pcurve of loop `lp` as it is drawn, where a read of the boundary or an edit
+    /// has left one: nothing is evaluated for it. A point has zero winding about the loop where no lift
+    /// of it, moved by whole periods, lies in the box, as for [`Self::winding_box_of_lifts`] of the loop
+    /// alone.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn kept_loop_box(&self, lp: usize) -> Option<Extent2d> {
+        self.cells.loop_box(lp)
     }
 
     /// The extent the face's region actually reaches in uv, where its loops bound it from
@@ -327,11 +338,15 @@ impl UseGeom {
         stays
     }
 
-    /// [`UseGeom::stays`], told by `charge` how many weights, control points or spans it reads next,
-    /// at most [`READ_AT_ONCE`] and one more; its error ends the read. A chart's spline whose knots
+    /// [`UseGeom::stays`], told by `charge` how many weights, control points or spans it reads next:
+    /// at most 256 weights or points, or 257 spans. Its error ends the read. A chart's spline whose knots
     /// crowd on the pcurve's parameter, so that a part of it takes in more, is not read and not said to
     /// stay.
-    pub(crate) fn stays_by<E>(
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read.
+    pub fn stays_by<E>(
         &self,
         axis: ParamAxis,
         knot: f64,
@@ -1165,6 +1180,42 @@ impl CellSides<'_> {
         Boundary::of(self.rec).side_cell_by(self.rec, cell, kept, &mut charge)
     }
 
+    /// Where all of `way`, a cubic in uv with a tube about it, lies against the face's region:
+    /// [`UvSide::Inside`] or [`UvSide::Outside`] only where no piece of the boundary, each with its own
+    /// recorded bound, is within the tube; [`UvSide::Near`] where one may be, a way that touches or
+    /// starts on the boundary always; `None` where the side cannot be told. Unlike a cell
+    /// ([`CellSides::side_of`]), a way beside a curved edge is compared with the edge along it, so the
+    /// work does not grow as the gap over the way's bend does. `charge` is told before each step of the
+    /// look what it comes to.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn side_of_way_by<E>(
+        &mut self,
+        way: &UvWay,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        let kept = Some(&mut self.kept);
+        Boundary::of(self.rec).side_way_by(self.rec, way, kept, &mut charge)
+    }
+
+    /// Whether every point `way` stands for is proved as near the face's boundary as `within` asks: it
+    /// runs along one boundary curve, or from one to the next. `false` where that is not shown. `charge`
+    /// is told before each step of the look what it comes to.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn is_way_on_boundary_by<E>(
+        &self,
+        way: &UvWay,
+        within: &OnBoundary,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        Boundary::of(self.rec).way_on_by(self.rec, way, within, &mut charge)
+    }
+
     /// [`CellSides::side_of_point`], paid for as [`CellSides::side_of_by`] is.
     ///
     /// # Errors
@@ -1306,11 +1357,28 @@ pub(crate) fn face_accuracy(t: &Tables, rec: &FaceRecord) -> Option<Accuracy> {
                 .and_then(|g| g.accuracy.as_deref())
                 .map(|r| r.acc);
             match (held, u.bound.as_deref()) {
-                (Some(e), Some(b)) => e < b.acc,
+                (Some(e), Some(b)) => past_its_edge(e, b),
                 _ => true,
             }
         })
         .fold(None, |acc, u| worse(acc, u.bound.as_deref()))
+}
+
+/// Whether the gap a use's record bounds may be past its edge's record `held`: by the bound proved of it,
+/// which its accuracy may be wider than, but for the last digits the two are rounded by.
+fn past_its_edge(held: Accuracy, of_use: &Recorded) -> bool {
+    let acc = of_use.acc.length().mm();
+    let bound = match of_use.basis {
+        Basis::Certified(c) => c.bound.mm().min(acc),
+        Basis::Unproven(_)
+        | Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }
+        | Basis::Several(_) => acc,
+    };
+    bound > last_digits_past(held.length().mm())
 }
 
 /// How far to grow a box for `acc` under `resolution`, rounded up.

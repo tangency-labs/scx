@@ -57,12 +57,13 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    Column, Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike,
-    built, columns, constant, end_onward, faces_at, faces_of, free_ends, one_surface, opened_at,
-    pay, plan_over_at, slot::Slot, support,
+    Column, Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, built,
+    columns, constant, end_onward, faces_at, faces_of, free_ends, one_surface, opened_at, pay,
+    plan_over_at, slot::Slot, support,
 };
 use crate::carry_on::{failed, stopped, stops};
 use crate::insert::{Blended, InsertError, NoItems};
+use crate::narrow_end::BeyondWhy;
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, CornerKind, EndKind, Size};
 
@@ -634,7 +635,7 @@ impl Feet {
 
 /// How far the blend of `size` reaches, about whose section `about` stands: at an angle its other foot
 /// may lie many times its distance off.
-fn widest((feet, reach): (Feet, f64), about: &[Vec3]) -> f64 {
+pub(super) fn widest((feet, reach): (Feet, f64), about: &[Vec3]) -> f64 {
     match feet {
         Feet::Angled { .. } => about.iter().map(|c| c.length()).fold(reach, f64::max),
         _ => reach,
@@ -792,7 +793,13 @@ impl Forms {
     /// The spline face `f` as the plane, cylinder or cone it is proved to be within the body's
     /// resolution; `None` for any other face, for one that is none of them, and for all where the
     /// operation may not promote geometry ([`Cx::promotes`]).
-    fn net(&mut self, body: &Brep, f: FaceId, b: &mut Budget, cx: &Cx<'_>) -> super::Step<Surface> {
+    pub(super) fn net(
+        &mut self,
+        body: &Brep,
+        f: FaceId,
+        b: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> super::Step<Surface> {
         if !cx.promotes() || !Self::is_net(body, f) {
             return Ok(None);
         }
@@ -1595,7 +1602,7 @@ impl Beyond {
                 edge: self.edge,
                 round: self.round,
             };
-            let mut read = 0;
+            // (each net is asked for once, and read then)
             let cap = loop {
                 match crate::narrow_end::run_out(
                     body,
@@ -1603,12 +1610,13 @@ impl Beyond {
                     self.wall,
                     (&flats, cx.promotes()),
                     self.near,
+                    (&mut *budget, cx.stop),
                 ) {
                     Ok(cap) => break cap,
-                    Err(f) => {
+                    Err(BeyondWhy::Halt(h)) => return Err(h.into()),
+                    Err(BeyondWhy::Read(f)) => {
                         flats.plane(body, f, 0, budget, cx)?;
-                        read += 1;
-                        if read > 4 || !flats.tried(f) {
+                        if !flats.tried(f) {
                             return Ok(false);
                         }
                     }
@@ -2463,6 +2471,7 @@ impl LoneEnd {
             stands: stands.into_iter().collect(),
             supports,
             lids,
+            either: Vec::new(),
             beyond,
             tolerance: near,
             walls: vec![on],
@@ -2639,7 +2648,7 @@ fn made_beside(
     let tol = cx.doc.resolution().approx().mm();
     let flat = meter.run(
         cx,
-        |cx| crate::flat::flatten(body, &with, tol, cx),
+        |cx| crate::flat::flatten_holding(body, &with, tol, cx),
         // it charges the scratch itself
         |_| 0,
     )?;
@@ -3184,25 +3193,34 @@ fn with_slots(
     let mut run_on: Vec<(PastOpening, Column)> = Vec::with_capacity(slots.len());
     let mut left = None;
     for (i, s) in crossed.iter().filter_map(|i| Some((*i, slots.get(*i)?))) {
-        let (mut read, mut made, mut failed) = (Some(s), false, false);
+        let (mut read, mut made, mut failed, mut in_the_way) = (Some(s), false, false, false);
         while let Some(r) = read {
             let tried = cx.scratch.owed_mark();
             let got = match r.plan(body) {
                 Some(plan) => match filled_round(body, &plan, meter, cx)? {
                     Columns::Made(columns) => {
                         // what stands in the blend's way leaves each piece to its wall
-                        let mut cut = false;
-                        for b in columns.iter().filter_map(|c| c.stands.as_ref()) {
-                            cut |= r.cuts(b, meter, cx)?;
+                        let mut columns = columns;
+                        let mut posts = Vec::new();
+                        for b in columns.iter_mut().filter_map(|c| c.stands.take()) {
+                            let Some(b) = r.posts(b, meter, cx)? else {
+                                return Ok(Start::Break(Err((
+                                    s.edge,
+                                    s.wall,
+                                    BesideWhy::NotBuilt,
+                                ))));
+                            };
+                            posts.extend(b);
                         }
-                        if cut {
+                        for b in &posts {
+                            in_the_way |= r.cuts(b, meter, cx)?;
+                        }
+                        if in_the_way {
                             drop(cx.scratch.take_owed(tried));
                             break;
                         }
-                        for mut c in columns {
-                            standing.extend(c.stands.take().map(|b| (i, b)));
-                            run_on.push((plan.clone(), c));
-                        }
+                        standing.extend(posts.into_iter().map(|b| (i, b)));
+                        run_on.extend(columns.into_iter().map(|c| (plan.clone(), c)));
                         made = true;
                         break;
                     }
@@ -3215,7 +3233,8 @@ fn with_slots(
             failed |= matches!(got, Columns::Failed) && core::ptr::eq(r, s);
             read = r.other();
         }
-        if !made && failed {
+        // the walls leave what the blend reaches of a floor that begins farther in
+        if !made && (failed || s.has_step() && !in_the_way) {
             return Ok(Start::Break(Err((s.edge, s.wall, BesideWhy::NotBuilt))));
         }
         if !made && s.over {
@@ -3294,17 +3313,27 @@ fn with_slots(
     let mut across: Vec<Opened> = Vec::new();
     let mut reaches: Vec<f64> = Vec::new();
     for &e in &picked {
-        let Some((ask, reach)) = ask_of(e).and_then(|a| Some((a, constant(&a.size)?))) else {
+        let Some((ask, reach)) = ask_of(e).and_then(|a| Some((a, super::reach_of(&a.size)?)))
+        else {
             continue;
         };
         for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
             if ends.iter().any(|l| l.edge == e && l.v == v) {
                 continue;
             }
+            let one = |o: EdgeId, a: &BlendAsk| {
+                let (Ok(x), Ok(y)) = (faces_of(body, e).try_into(), faces_of(body, o).try_into())
+                else {
+                    return false;
+                };
+                [false, true]
+                    .into_iter()
+                    .any(|turned| super::alike_across((ask, x), (a, y), turned))
+            };
             let shared = |w: FaceId| {
                 picked.iter().any(|&o| {
                     o != e
-                        && ask_of(o).is_some_and(|a| alike(a, ask))
+                        && ask_of(o).is_some_and(|a| one(o, a))
                         && body.edge(o).is_some_and(|x| {
                             x.ends().into_iter().any(|v| faces_at(body, v).contains(&w))
                         })
@@ -3337,7 +3366,7 @@ fn with_slots(
         let by = allowance(body, at.end.0, span, cx);
         near = near.max(by);
         let both = bend == Bend::Convex;
-        let plan = plan_over_at(body, at, &walls, &across, reach, by, span, both, cx);
+        let plan = plan_over_at(body, at, &walls, &across, reach, by, span, both, meter, cx)?;
         filled.extend(plan.iter().flat_map(|p| &p.walls));
         plans.extend(plan);
     }

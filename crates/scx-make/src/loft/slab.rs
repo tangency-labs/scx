@@ -96,7 +96,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::{BezierPatch, Hull, Surface};
 
 use super::build::MAX_DEGREE;
-use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::leave::sound;
 use super::rules::LoftRules;
 use super::scale::{Scale, scale};
@@ -145,10 +145,10 @@ pub(super) fn skinned(
         Some(f) => (Some((f.leave, f.degree)), f.look, f.cubic),
         None => (None, false, false),
     };
-    // What the two rules of a free loft are about.
+    // What the two rules of a new loft are about.
     let stacked = stacked(closed, planes);
-    let on_curves = rules.curve_spacing && stacked && curved(wires);
-    let v = if look && on_curves {
+    let on_curves = by_curves(wires, planes, closed, rules);
+    let v = if on_curves {
         let meter = &mut Meter::new(budget, stop);
         let v = on_the_curves(wires, closed, meter, stop)?;
         meter.settle()?;
@@ -221,8 +221,8 @@ pub(super) fn skinned(
         };
         meter.settle()?;
     }
-    if chosen.back {
-        return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
+    if let Some(end) = chosen.back {
+        return Err(LoftError::Refused(LoftRefusal::BackThroughEnd { end }));
     }
     Ok((chosen.at, doubt))
 }
@@ -230,13 +230,13 @@ pub(super) fn skinned(
 /// The skin [`skinned`] takes before it asks whether the wall runs through itself.
 struct Chosen {
     at: At,
-    /// Whether it is proved to come back through an end section.
-    back: bool,
+    /// The end section it is proved to come back through.
+    back: Option<End>,
 }
 
 impl From<At> for Chosen {
     fn from(at: At) -> Self {
-        Self { at, back: false }
+        Self { at, back: None }
     }
 }
 
@@ -382,7 +382,7 @@ fn stacked(closed: bool, planes: Option<&[SectionPlane]>) -> bool {
     closed && planes.filter(whole).and_then(Slab::of).is_some()
 }
 
-/// The sections `wires` as a loft of free ends takes them by [`LoftRules::curve_spacing`]: the weights
+/// The sections `wires` as a loft takes them by [`LoftRules::curve_spacing`]: the weights
 /// of each brought to a mean of 1 at the joints of its pieces. `None` where they are to stay as given,
 /// or have that mean already, as those of drawn lines and arcs do.
 ///
@@ -429,6 +429,17 @@ pub(super) fn even(
     let points = wires.points().to_vec();
     let even = CompatibleCurves::new(knots.clone(), wires.count(), points, Some(even))?;
     Ok(Some(even))
+}
+
+/// Whether the sections `wires` are spaced by [`LoftRules::curve_spacing`]: [`stacked`], one of them
+/// [`curved`]. A caller whose loft the rule is not for asks without it.
+pub(super) fn by_curves(
+    wires: &CompatibleCurves<3>,
+    planes: Option<&[SectionPlane]>,
+    closed: bool,
+    rules: LoftRules,
+) -> bool {
+    rules.curve_spacing && stacked(closed, planes) && curved(wires)
 }
 
 /// Whether a section of `wires` has weights that differ along it. Weights all alike, as a copy of a
@@ -564,8 +575,7 @@ pub(super) struct FreeEnds<'a> {
     pub(super) leave: &'a mut ChordEnds<'a>,
     /// The degree of that skin.
     pub(super) degree: usize,
-    /// Whether the sections may be spaced by their curves ([`LoftRules::curve_spacing`]) and the wall
-    /// asked whether it runs through itself.
+    /// Whether the wall is asked whether it runs through itself.
     pub(super) look: bool,
     /// Whether the wall may be made again then ([`remade`]), and its ends leave by a cubic
     /// ([`LoftRules::cubic_ends`]). Else it isn't looked at.
@@ -712,10 +722,10 @@ impl Slab {
         }
     }
 
-    /// Whether the skin `s` of `wires` at `v` is proved to come back through its first or its last
-    /// section: to have a point off that section's row, in its plane and inside it by more than
+    /// The first or the last section where the skin `s` of `wires` at `v` is proved to come back through
+    /// it: to have a point off that section's row, in its plane and inside it by more than
     /// `zone`. Looked for on the isocurves at the knots along the sections and midway between
-    /// them; `false` is no answer.
+    /// them; `None` is no answer.
     ///
     /// The sections are in order, so an isocurve that leaves the slab beside an end section meets
     /// the section's plane again before the next one.
@@ -725,11 +735,15 @@ impl Slab {
         s: &NurbsSurface<3>,
         v: &[f64],
         zone: f64,
-    ) -> bool {
+    ) -> Option<End> {
         let (&[v0, v1, ..], &[.., w1, w0]) = (v, v) else {
-            return false;
+            return None;
         };
-        let ends = [(0, 0.0, v0, v1), (wires.count() - 1, self.last, w0, w1)];
+        let last = wires.count() - 1;
+        let ends = [
+            (End::Start, 0, 0.0, v0, v1),
+            (End::End, last, self.last, w0, w1),
+        ];
         let mut us = s.knots(ParamAxis::U).to_vec();
         us.dedup();
         let middles: Vec<f64> = us
@@ -737,18 +751,17 @@ impl Slab {
             .filter_map(|w| Some(f64::midpoint(*w.first()?, *w.last()?)))
             .collect();
         us.extend(middles);
-        us.into_iter().any(|u| {
-            let Ok(iso) = s.iso(ParamAxis::U, u) else {
-                return false;
-            };
-            ends.iter().any(|&(end, height, at, next)| {
-                wires.curve(end).is_some_and(|section| {
+        us.into_iter().find_map(|u| {
+            let iso = s.iso(ParamAxis::U, u).ok()?;
+            let through = |&&(_, row, height, at, next): &&(End, usize, f64, f64, f64)| {
+                wires.curve(row).is_some_and(|section| {
                     self.back(&iso, height, [at, next])
                         .into_iter()
                         .flatten()
                         .any(|p| inside(&section, p, self.n, zone))
                 })
-            })
+            };
+            ends.iter().find(through).map(|&(end, ..)| end)
         })
     }
 

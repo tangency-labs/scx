@@ -40,6 +40,7 @@
 //! The vertex clearance of one operand is checked only where the other operand meets it:
 //! two close vertices nothing meets cannot change the result.
 
+use core::convert::Infallible;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find;
@@ -861,7 +862,8 @@ pub(crate) fn face_touch_of_vertex(
 /// pad's underside there for some 1e-4 mm, and the last digits of the plane say where in that stretch the
 /// nearest place is found. Kept as a place of its own, it cut the edge there, and the piece before it lay in
 /// the underside as a slit.
-// perf: for a touch on a face, whether that is flat; where it is, the heights of the edge between the touch
+// perf: for a touch on a face, whether that is flat, a net's uses paid and the stop polled as they are read;
+// where it is, the heights of the edge between the touch
 // and each of its ends, and for an end proved, one pass over the contacts. All charged.
 pub(crate) fn touch_from_end(
     ops: Operands<'_>,
@@ -893,16 +895,18 @@ pub(crate) fn touch_from_end(
         if own_end(ops, side, c).is_some() {
             continue;
         }
-        // what [`flat`] reads of a net: its points, and then each use of the face
-        let read = match face.surface() {
-            Surface::Nurbs(net) => {
-                net.points().points().len() + face.loops().map(|l| l.uses().len()).sum::<usize>()
-            }
+        // the points of a net, before they are read; its uses are paid as they are
+        let points = match face.surface() {
+            Surface::Nurbs(net) => net.points().points().len() as u64,
             _ => 0,
         };
         stop.check()?;
-        budget.charge(1 + (read / 64) as u64)?;
-        let Some(plane) = flat(ops, face) else {
+        budget.charge(1 + points / 64)?;
+        let Some(plane) = flat_by(ops, face, &mut |n| {
+            stop.check()?;
+            Ok::<_, BooleanError>(budget.charge(n.div_ceil(64))?)
+        })?
+        else {
             continue;
         };
         let ends = [
@@ -1100,23 +1104,41 @@ pub(crate) struct SharedWall {
 /// face is proved to lie in it to the rounding of copies ([`net_in_plane`]). `None` for any other
 /// surface.
 pub(crate) fn flat<S: Stage>(ops: Operands<'_>, f: scx_brep::Face<'_, S>) -> Option<Plane> {
-    match f.surface() {
-        Surface::Plane(p) => Some(*p),
-        Surface::Nurbs(net) => {
-            let points = net.points();
-            let (rows, cols) = (points.rows().len(), points.rows().next()?.len());
-            let at = |i: usize, j: usize| {
-                let [x, y, z] = *points.get(i, j)?;
-                Some(Point3::new(x, y, z))
-            };
-            let (a, c) = (at(0, 0)?, at(rows - 1, cols - 1)?);
-            let across = at(0, cols - 1)? - at(rows - 1, 0)?;
-            let plane = Plane::new(Frame::new(a, (c - a).cross(across), c - a)?);
-            let near = scx_num::tol::rounding_of_copies(ops.size());
-            net_in_plane(f, net, &plane, near).then_some(plane)
-        }
-        _ => None,
-    }
+    let Ok(plane) = flat_by(ops, f, &mut |_| Ok::<_, Infallible>(()));
+    plane
+}
+
+/// [`flat`], told by `charge` what it reads next of a net's uses: 1 for each side of each use, and the numbers
+/// of its pcurve, some hundreds at once ([`scx_brep::UseGeom::stays_by`]). The net's own points are the
+/// caller's to pay before. The error `charge` gives ends the read.
+pub(crate) fn flat_by<S: Stage, E>(
+    ops: Operands<'_>,
+    f: scx_brep::Face<'_, S>,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<Plane>, E> {
+    let net = match f.surface() {
+        Surface::Plane(p) => return Ok(Some(*p)),
+        Surface::Nurbs(net) => net,
+        _ => return Ok(None),
+    };
+    let Some(plane) = plane_of_corners(net) else {
+        return Ok(None);
+    };
+    let near = scx_num::tol::rounding_of_copies(ops.size());
+    Ok(net_in_plane_by(f, net, &plane, near, charge)?.then_some(plane))
+}
+
+/// The plane through the corners of `net`'s control points, if they have one.
+fn plane_of_corners(net: &NurbsSurface<3>) -> Option<Plane> {
+    let points = net.points();
+    let (rows, cols) = (points.rows().len(), points.rows().next()?.len());
+    let at = |i: usize, j: usize| {
+        let [x, y, z] = *points.get(i, j)?;
+        Some(Point3::new(x, y, z))
+    };
+    let (a, c) = (at(0, 0)?, at(rows - 1, cols - 1)?);
+    let across = at(0, cols - 1)? - at(rows - 1, 0)?;
+    Some(Plane::new(Frame::new(a, (c - a).cross(across), c - a)?))
 }
 
 /// Whether the face `f` on `net` is proved to lie within `near` of the plane `on`: the net's
@@ -1130,17 +1152,37 @@ fn net_in_plane<S: Stage>(
     on: &Plane,
     near: Length,
 ) -> bool {
+    let Ok(held) = net_in_plane_by(f, net, on, near, &mut |_| Ok::<_, Infallible>(()));
+    held
+}
+
+/// [`net_in_plane`], with each use's read told to `charge` as [`flat_by`] says.
+fn net_in_plane_by<S: Stage, E>(
+    f: scx_brep::Face<'_, S>,
+    net: &NurbsSurface<3>,
+    on: &Plane,
+    near: Length,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<bool, E> {
+    if !on.holds(net, near) {
+        return Ok(false);
+    }
     let domain = net.domain();
     let ends = [
         (ParamAxis::U, domain.x_interval()),
         (ParamAxis::V, domain.y_interval()),
     ];
-    on.holds(net, near)
-        && f.uses().all(|x| {
-            ends.iter().all(|&(axis, e)| {
-                x.geom().stays(axis, e.min(), true) && x.geom().stays(axis, e.max(), false)
-            })
-        })
+    for x in f.uses() {
+        for (axis, e) in ends {
+            for (end, above) in [(e.min(), true), (e.max(), false)] {
+                charge(1)?;
+                if !x.geom().stays_by(axis, end, above, charge)? {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the flat face `f` is proved to lie within `reach` of the plane `on`: a plane face over

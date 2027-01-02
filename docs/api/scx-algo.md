@@ -636,13 +636,13 @@
 | `Algebra::transpose_uv` | `fn transpose_uv(&self) -> Self` | [bernstein.rs](../../crates/scx-algo/src/bernstein.rs) | The polynomial with its two parameters swapped. |
 | `Algebra::flip_v` | `fn flip_v(&self) -> Self` | [bernstein.rs](../../crates/scx-algo/src/bernstein.rs) | The polynomial with its second parameter reversed. |
 | `Algebra::div_v1` | `fn div_v1(&self) -> Option<Self>` | [bernstein.rs](../../crates/scx-algo/src/bernstein.rs) | The exact quotient by `1 - v` where the polynomial vanishes on `v = 1`. |
-| `scx_algo::box_tree::Bounds` | `trait Bounds: Copy` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | An axis-aligned box the tree can hold: `Extent1d`, `Extent2d` or `Extent3d`. |
+| `scx_algo::box_tree::Bounds` | `trait Bounds: Copy` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | An axis-aligned box the tree can hold: `Extent1d`, `Extent2d` or `Extent3d`. It has at most three axes, which is checked when a tree's build is compiled. |
 | `Bounds::Axis` | `type Axis` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | An axis of the box. |
 | `Bounds::AXES` | `const AXES: &'static [Self::Axis]` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | Every axis, in order. |
 | `Bounds::lo` | `fn lo(&self, axis: Self::Axis) -> f64` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The lower bound on `axis`. |
 | `Bounds::hi` | `fn hi(&self, axis: Self::Axis) -> f64` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The upper bound on `axis`. |
 | `Bounds::union` | `fn union(&self, other: &Self) -> Self` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The smallest box holding both. |
-| `Bounds::are_disjoint` | `fn are_disjoint(&self, other: &Self, tol: f64) -> bool` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | Separated by more than `tol` on some axis (the extents' `are_disjoint`). |
+| `Bounds::are_disjoint` | `fn are_disjoint(&self, other: &Self, tol: f64) -> bool` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | Separated by more than `tol` on some axis, as `Extent2d::are_disjoint` and `Extent3d::are_disjoint` read it. `Extent1d::are_disjoint` itself takes `tol` with the other sign. |
 | `scx_algo::error::EvalError` | `trait EvalError: fmt::Debug + fmt::Display` | [error.rs](../../crates/scx-algo/src/error.rs) | What a solver needs to know about an evaluator's error. |
 | `EvalError::ends_solve` | `fn ends_solve(&self) -> bool` | [error.rs](../../crates/scx-algo/src/error.rs) | The solve stops here, even where it would otherwise retry or skip the sample (solidcore: unported, cancelled, out of fuel). |
 | `EvalError::passes_through` | `fn passes_through(&self) -> bool` | [error.rs](../../crates/scx-algo/src/error.rs) | Returned unchanged where the solver would report a failed call with this as its cause: everything `EvalError::ends_solve` holds for, and an evaluation that needs a prepared body (solidcore `SolidError::geom_call`). |

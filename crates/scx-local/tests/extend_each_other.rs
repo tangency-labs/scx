@@ -506,6 +506,56 @@ fn extending_at_each_other_refused() {
     );
 }
 
+/// A strip that leaves the plate's edge x = 20 on a quarter round of radius 5, tangent to the plate, beside a flat one off
+/// y = 20: refused as tangent along that edge. On a grant too short to prove it the work ran out, and the edge is not
+/// taken for a crease: it was, and the refusal named the flat strip's end edge, which the round's side would run along.
+#[test]
+fn a_side_not_proved_for_want_of_work_is_no_crease() {
+    let at = frame([20.0, 0.0, 5.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]);
+    let round = Surface::Cylinder(Cylinder::new(at, Length::from_mm(5.0), Sense::Forward).unwrap());
+    let quarter = 2.5 * core::f64::consts::PI;
+    let rect = [[0.0, -20.0], [quarter, -20.0], [quarter, 0.0], [0.0, 0.0]].map(|[u, v]| p2(u, v));
+    let rect = (0..4)
+        .map(|i| Segment::line(rect[i], rect[(i + 1) % 4]))
+        .collect();
+    let rect = Region::new(rect, vec![], doc().resolution()).unwrap();
+    let wall = with_cx(|cx| face(&round, &Bound::Region(rect), cx))
+        .unwrap()
+        .body;
+    let s = sewn(&[&plate(), &wall, &strip_y(20.0, 1.0, 0.0, 8.0)]);
+    let seam = edge_through(&s, [20.0, 10.0, 0.0]);
+    let lean = 5.0 * 0.5_f64.sqrt();
+    let picks = [
+        pick(&s, [20.0 + lean, 20.0, 5.0 - lean]),
+        pick(&s, end_on_y(0.0, 8.0)),
+    ];
+    let run = |limit: u64| {
+        let d = doc();
+        let mut own = PlainCx::with_budget(limit);
+        let mut cx = own.cx(&d);
+        let e = refusal(extend_each_other(
+            &s,
+            &picks,
+            Continuation::Natural,
+            &mut cx,
+        ));
+        (e, cx.scratch.unreported())
+    };
+    let tangent = MeetUnsupported::Tangent {
+        edge: picks[0].0,
+        side: seam,
+    };
+    assert_eq!(
+        run(u64::MAX).0,
+        LocalError::Unsupported(LocalCause::Meet(tangent))
+    );
+    assert_eq!(run(1).0, LocalError::Unsupported(LocalCause::Meet(tangent)));
+    let (e, spent) = run(0);
+    assert_eq!(e, LocalError::SeamProofExhausted(seam));
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted);
+    assert_eq!(spent, 1);
+}
+
 /// A strip met at both its corners: the 30 degree strip between 15 degree strips off y = 20
 /// and y = 0, extended at each other with the one, then (cut now along the first meeting line)
 /// with the other at its second corner (20, 0, 0). By the symmetry y -> 20 - y each corner adds

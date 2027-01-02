@@ -1274,6 +1274,93 @@ fn cove(d: f64) -> Blend {
     .unwrap()
 }
 
+/// A chamfer of 0.2 along the edge of an upright plane and a floor that leaves its level `z = 0` by
+/// `c x^4` from `x = 0`, or by `c (1 - x)^4` from `x = 1`: its line on the floor is `(x, -0.2, c x^4)`.
+fn off_level(c: f64, from_one: bool) -> Blend {
+    let heights = if from_one {
+        [c, 0.0, 0.0, 0.0, 0.0]
+    } else {
+        [0.0, 0.0, 0.0, 0.0, c]
+    };
+    let places = || (0..5_u32).map(|i| f64::from(i) / 4.0).zip(heights);
+    let quartic = || KnotVector::new(4, [vec![0.0; 5], vec![1.0; 5]].concat()).unwrap();
+    let straight = || KnotVector::new(1, vec![-5.0, -5.0, 5.0, 5.0]).unwrap();
+    let along = places().map(|(x, z)| [x, 0.0, z]).collect();
+    let edge = Curve::Nurbs(Arc::new(NurbsCurve::new(quartic(), along, None).unwrap()));
+    let floor = places()
+        .flat_map(|(x, z)| [[x, -5.0, z], [x, 5.0, z]])
+        .collect();
+    let floor = Net::new(5, 2, floor).unwrap();
+    let floor = NurbsSurface::new(quartic(), straight(), floor, None).unwrap();
+    let wall = [-5.0, 5.0]
+        .into_iter()
+        .flat_map(|x| [-5.0, 5.0].map(|z| [x, 0.0, z]))
+        .collect();
+    let wall = Net::new(2, 2, wall).unwrap();
+    let wall = NurbsSurface::new(straight(), straight(), wall, None).unwrap();
+    let d = 0.2;
+    let support = |s, v| {
+        let rail = Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).unwrap();
+        let s = Arc::new(Surface::Nurbs(Arc::new(s)));
+        Support::new(s, Side::Front, Curve2::Line(rail))
+    };
+    Blend::new(
+        [support(floor, -d), support(wall, d)],
+        edge,
+        Size::Chords([mm(d); 2]),
+        Section::Chord,
+    )
+    .unwrap()
+}
+
+/// Row PF13965: one cubic over the whole run is 3.1e-6 off such a line, within the tolerance, and goes
+/// 1.9e-6 to the other side of the level at a third of it. The spans at the level end are halved until
+/// what is left is rounding, `5e-5 h^4 / 27` under `16 eps` of the largest coordinate, 0.2 at the one end
+/// and 1 at the other: to 1/256 of the run at both, the others not at
+/// all, whichever end is level and whichever way the floor leaves it.
+#[test]
+fn a_sampled_line_stays_on_its_side_of_the_level_it_leaves() {
+    for (c, from_one) in [(-5e-5, false), (5e-5, false), (-5e-5, true), (5e-5, true)] {
+        let b = off_level(c, from_one);
+        let build = |budget: &mut Budget, stop: &Stop| {
+            let (along, how) = (run(0.0, 1.0), super::How::Sampled);
+            b.nurbs(along, &[], 1e-5, NetFit::Exact, budget, stop, how, true)
+        };
+        let (mut free, stop) = (Budget::unlimited(), Stop::new());
+        let n = build(&mut free, &stop).unwrap();
+        let what = format!("{c} {from_one}");
+        let mut long: Vec<f64> = n.spans().iter().map(|s| s.along().length()).collect();
+        if from_one {
+            long.reverse();
+        }
+        let halved = [256.0, 256.0, 128.0, 64.0, 32.0, 16.0, 8.0, 4.0, 2.0];
+        assert_eq!(long, halved.map(|h| 1.0 / h), "{what}");
+        for i in 0..=4096 {
+            let u = f64::from(i) / 4096.0;
+            for v in [0.0, 1.0] {
+                let [_, y, z] = n.net().point([u, v], [Approach::Below; 2]).unwrap();
+                if y < -0.1 {
+                    assert!(z * c.signum() >= -1e-15, "{what}: {z} at {u}");
+                }
+            }
+        }
+        // what it used is enough and one less is not, and a stop comes out as itself
+        let used = free.used();
+        assert!(build(&mut Budget::new(used), &stop).is_ok(), "{what}");
+        for short in [used - 1, used / 2, 1] {
+            let got = build(&mut Budget::new(short), &stop);
+            assert!(
+                matches!(got, Err(NetError::Exhausted(_))),
+                "{what}, {short}"
+            );
+        }
+        let stopped = Stop::new();
+        stopped.set();
+        let got = build(&mut Budget::unlimited(), &stopped);
+        assert!(matches!(got, Err(NetError::Stopped)), "{what}");
+    }
+}
+
 /// How the net of a [`cove`] stands at its knot: the largest angle its normals part by there, and
 /// the largest curvature across its ruling on either side, both over nine points of the ruling.
 fn at_the_knot(n: &BlendNet) -> (f64, f64) {

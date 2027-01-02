@@ -16,6 +16,7 @@
 //! ([`Owed::MixedCorner`](scx_num::cert::Owed::MixedCorner)).
 
 use scx_curve::Curve2;
+use scx_num::binomial::binomial;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
@@ -232,11 +233,10 @@ fn pieces(net: &NurbsSurface<3>, side: usize) -> Option<Vec<Piece>> {
 /// The Bezier control vectors of the cross product of two Bezier polynomials.
 fn cross(a: &[Vec3], b: &[Vec3]) -> Option<Vec<Vec3>> {
     let (m, n) = (a.len().checked_sub(1)?, b.len().checked_sub(1)?);
-    let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
     let mut out = vec![Vec3::new(0.0, 0.0, 0.0); m + n + 1];
     for (i, x) in a.iter().enumerate() {
         for (j, y) in b.iter().enumerate() {
-            let share = choose(m, i) * choose(n, j) / choose(m + n, i + j);
+            let share = binomial(m, i) * binomial(n, j) / binomial(m + n, i + j);
             let c = out.get_mut(i + j)?;
             *c += x.cross(*y) * share;
         }

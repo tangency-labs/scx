@@ -3085,10 +3085,11 @@ fn poly_loops_with_repeated_points_or_turned_bounds_are_their_polygons() {
     near(vol(&b), 1000.0);
 }
 
-/// A `POLY_LOOP` of fewer than three points, or with a side no longer than the file's
-/// uncertainty, bounds no polygon: the body is refused naming the loop (the pin refuses both).
+/// A `POLY_LOOP` of fewer than three points bounds no polygon: the body is refused naming the loop
+/// (as the pin does). One with a side thinner than the resolution is the polygon without it, the
+/// triangle here, and the side is noted with the loop's name (#4849).
 #[test]
-fn a_poly_loop_of_two_points_or_a_side_of_no_length_is_refused() {
+fn a_poly_loop_of_two_points_is_refused_and_a_side_of_no_length_left_out() {
     for second in [None, Some([1e-9, 0.0, 0.0])] {
         let mut w = W::default();
         let a = w.pt([0.0; 3]);
@@ -3109,10 +3110,27 @@ fn a_poly_loop_of_two_points_or_a_side_of_no_length_is_refused() {
         );
         let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
         let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-        let e = try_built(&w.file(&[model])).unwrap_err();
+        let made = try_built(&w.file(&[model]));
+        if second.is_none() {
+            let e = made.unwrap_err();
+            assert!(
+                matches!(e, BuildError::Degenerate { edge } if edge == l),
+                "{e:?}"
+            );
+            continue;
+        }
+        let b = made.unwrap();
+        assert_eq!(
+            (b.body.edges().len(), b.body.vertices().len()),
+            (3, 3),
+            "{:?}",
+            b.notes
+        );
         assert!(
-            matches!(e, BuildError::Degenerate { edge } if edge == l),
-            "{second:?}: {e:?}"
+            matches!(*b.notes, [Note::EdgeCollapsed { edge, vertices }]
+                if edge == l && vertices == [ids[0], ids[3]]),
+            "{:?}",
+            b.notes
         );
     }
 }
@@ -7047,6 +7065,8 @@ fn a_tube_whose_closed_patch_is_shorter_than_its_face_keeps_its_wall() {
     let s = built(&parse(t).unwrap().exchange);
     assert_eq!(s.kind, SolidOrSheet::Solid);
     assert_eq!(counts(&s)[2], 3);
+    // the rims and the seam are on the continued wall: nothing stands off, the seam's ends included
+    assert!(s.raised.is_empty(), "{:?}", s.raised);
     let want = 1000.0 / 3.0 * 10.01;
     assert!(
         (vol(&s) - want).abs() < 1e-6 * want,
@@ -7522,6 +7542,19 @@ fn a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block() {
                 assert!(interval.max() > interval.min(), "{case}: {interval:?}");
             }
         }
+    }
+}
+
+/// [`lifted_bezier_block`] split just farther from its corner than the lift: the micro edge is longer
+/// than its gap, by as little as 1e-10, and stays an edge. A record stated any past the gap found would
+/// swallow it.
+#[test]
+fn an_edge_a_hair_longer_than_its_gap_stays() {
+    for q in [1e-10, 3e-10, 5e-10, 7e-10, 1e-9, 1e-8] {
+        let b = built(&lifted_bezier_block(20.0, 2e-3 + q, 2e-3));
+        assert_eq!(counts(&b), [2, 2, 6, 13, 9], "{q}: {:?}", b.notes);
+        let gone = |n: &Note| matches!(n, Note::CollapsedWithinAccuracy { .. });
+        assert!(!b.notes.iter().any(gone), "{q}: {:?}", b.notes);
     }
 }
 
@@ -15693,7 +15726,8 @@ fn the_holes_beside_a_ball_are_walked_once() {
     });
     let [few, some, many] = took;
     assert_eq!(many - some, 4 * (some - few), "{took:?}");
-    assert!(some - few <= 96 * 20, "{took:?}");
+    // Twenty for the question, and one for the hole's bound where thin sides of polygons are looked for.
+    assert!(some - few <= 96 * 21, "{took:?}");
 }
 
 /// What the rim of [`disk_with_a_rim_in_two`] runs on.

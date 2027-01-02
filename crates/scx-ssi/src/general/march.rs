@@ -5967,7 +5967,14 @@ impl March<'_, '_> {
             // A step that lands within a touch end's reach has arrived: the arc ends on it,
             // with the tangent it arrives by (row PF1102). There the surfaces' normals agree,
             // so the point has no frame of its own.
-            if let Some(t) = self.touch_within(&next) {
+            // Not one past a seam, whose span would run the whole period back in uv: the step that ends on
+            // the seam is cut there, and the end is met from its other side, as one ahead is above.
+            let near = self.touch_within(&next);
+            let here = near.filter(|t| {
+                let dist = (t.point - st.p).dot(fr.t * sign);
+                self.end_uv_from(&st, &fr, sign, t.uv, dist).is_some()
+            });
+            if let Some(t) = here {
                 let (v, at) = self
                     .touch_vert(&st, &t, fr.t * sign)
                     .ok_or_else(|| stalled(next.p, h))?;
@@ -6016,6 +6023,11 @@ impl March<'_, '_> {
             for (_, i) in self.seeds_on(&st, &fr, &next, &nfr, sign) {
                 let Some(s) = self.seeds.get(i) else { continue };
                 if s.taken() {
+                    // The seeds of an end that is met past the seam are its own, as on the last span
+                    // (`touch_seeds`): the curve's other arm may have used them on its way there.
+                    if near.is_some_and(|t| self.owns(&t, s.uv, s.point)) {
+                        continue;
+                    }
                     // The seed this chord starts at (met by the last chord, or the start).
                     if (s.point - st.p).length() <= NEAR * self.tol {
                         continue;

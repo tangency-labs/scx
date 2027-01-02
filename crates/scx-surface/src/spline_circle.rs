@@ -4,7 +4,7 @@
 //! circle (the STEP reader's `circle_edge`) and as the generator of a swept surface
 //! ([`revolved`](crate::revolved), [`extruded`](crate::extruded)).
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::PI;
 
 use scx_curve::Circle;
 use scx_num::budget::{Budget, Stop};
@@ -12,6 +12,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::certificate::{Proof, on_circle};
@@ -83,8 +84,9 @@ pub fn spline_circle(n: &NurbsCurve<3>, budget: &mut Budget, stop: &Stop) -> Opt
     for p in &samples {
         let w = *p - centre;
         let angle = fmath::atan2(w.dot(y), w.dot(x));
-        let step = (angle - last + PI).rem_euclid(TAU) - PI;
-        // Samples a fraction of a turn apart: a step back is not this spline's way round.
+        // Samples a fraction of a turn apart: a step back is not this spline's way round. Exactly
+        // half a turn may be either way, and counts as one back: the signs make it -π.
+        let step = -wrap_angle(last - angle);
         if step.is_nan() || step < -1e-9 {
             return None;
         }

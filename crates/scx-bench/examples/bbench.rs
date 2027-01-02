@@ -37,7 +37,6 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::missing_docs_in_private_items,
-    clippy::too_many_lines,
     clippy::unnested_or_patterns,
     clippy::redundant_guards,
     clippy::field_reassign_with_default,

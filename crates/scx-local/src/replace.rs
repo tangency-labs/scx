@@ -108,14 +108,14 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
 use scx_surface::{
-    Aim, Closed, CurveSurfaceHit, Definition, GapError, PcurveError, Procedural, Short, Surface,
-    SurfaceError, curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
+    Aim, Check, Closed, CurveSurfaceHit, Definition, GapError, PcurveError, Procedural, Short,
+    Surface, SurfaceError, curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
 };
 
 use crate::crossing::Crossed;
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::s_joint::Opening;
-use crate::seams::ball::{self, Lifted, Unlaid};
+use crate::seams::ball::{self, Balls, Unlaid};
 
 mod across;
 mod beside;
@@ -132,6 +132,7 @@ impl scx_brep::Located for ReplaceRefusal {
             | Self::LoopsUnchecked { face }
             | Self::TurnedOver { face } => face.loci(),
             Self::ClosesBand { faces } => faces.loci(),
+            Self::GapEndsPart { faces: [a, b] } => [a.loci(), b.loci()].concat(),
             Self::GapDoesNotClose { faces, cause } => [faces.loci(), cause.loci()].concat(),
             Self::SeamPassed { vertex } => vertex.loci(),
             Self::EndsPassed { edge } => edge.loci(),
@@ -164,11 +165,13 @@ mod circle_cut_tests;
 mod closure_tests;
 pub(crate) mod cone_pair;
 mod continued;
+mod crevice_end;
 mod ear;
 mod ends_short;
 mod flip;
 mod grown;
 mod held_line;
+mod in_turn;
 mod joints;
 mod kept;
 pub(crate) mod left_corner;
@@ -181,6 +184,7 @@ mod oval;
 #[cfg(test)]
 mod parted_whole_tests;
 mod past_tangent;
+mod piece_back;
 mod reach;
 #[cfg(test)]
 pub(crate) mod retry_tests;
@@ -375,6 +379,13 @@ pub enum ReplaceRefusal {
     SeamPassed {
         /// The seam's end.
         vertex: VertexId,
+    },
+    /// Two faces in one plane on either side of a gap that a union closed, the tops of two bosses that
+    /// touch, would part: they share the short edge at the gap's end, and one alone would leave a step
+    /// there, which a replacement does not build yet. Moved together they go.
+    GapEndsPart {
+        /// The two faces, the one asked first.
+        faces: [FaceId; 2],
     },
     /// The new ends of an arc passed each other: the stretch of its rim between them is
     /// consumed, as where two notches grow into each other (PF1747, the pin's `Winds`). The
@@ -1886,6 +1897,10 @@ fn replace_core(
 }
 
 /// [`replace_core`] on `budget`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one replacement: the new surfaces, the edges and corners on them, and the faces put back"
+)]
 fn replace_once(
     body: &Brep,
     with: &[(FaceId, Surface)],
@@ -2027,11 +2042,7 @@ fn replace_once(
             lp.uses.retain(|u| !plan.dropped.contains(&u.edge));
         }
     }
-    for e in plan
-        .dropped
-        .iter()
-        .filter(|e| !balls.values().any(|b| b.own.contains(e)))
-    {
+    for e in plan.dropped.iter().filter(|e| !balls.has(**e)) {
         let e = *e;
         draft.remove_edge(e).ok_or_else(|| absent(e.into()))?;
     }
@@ -2171,21 +2182,35 @@ fn replace_once(
     let mut faces = plan.faces;
     // the balls with a rim through a pole, whose pcurves are fitted
     let mut through = BTreeSet::new();
+    // the balls whose seam is laid, each meeting of it with the moved rims read from their circles
+    let mut laid = BTreeSet::new();
     let mut loose = BTreeSet::new();
-    for (&g, ball) in &balls {
-        let (own, stop) = (&ball.own, cx.stop);
-        let laying = ball::read(&draft, &[g], own, res, budget, stop).map_err(|why| match why {
-            Unlaid::PoleOnRim(edge) => ReplaceUnsupported::Collapsed { edge }.into(),
-            Unlaid::Rims => ReplaceUnsupported::Seam { face: g }.into(),
-            Unlaid::Unread(e) => e,
-        })?;
-        let laid = ball::write(&mut draft, g, own, laying, res, budget, stop)?;
-        loose.extend(laid.loose);
-        if laid.fits {
+    for (&g, ball) in &balls.of {
+        let mut meter = Meter::new(budget, cx.stop);
+        let laying = match ball::read(&draft, &[g], &ball.own, res, &mut meter)? {
+            Ok(laying) => laying,
+            // A face with no seam and no pole keeps none where nothing shows that it needs one.
+            Err(_) if ball.own.is_empty() => continue,
+            Err(Unlaid::PoleOnRim(edge)) => {
+                return Err(ReplaceUnsupported::Collapsed { edge }.into());
+            }
+            // the name a side too short to be an edge has where the walls alone leave one
+            Err(Unlaid::Short(edge)) if let Some(e) = body.edge(edge) => {
+                let faces = e.fins().map(|f| f.face).collect();
+                return Err(gap(faces, GapCause::EdgeVanishes { edge }).into());
+            }
+            Err(Unlaid::Rims | Unlaid::Short(_)) => {
+                return Err(ReplaceUnsupported::Seam { face: g }.into());
+            }
+        };
+        let written = ball::write(&mut draft, g, &ball.own, laying, &mut meter)?;
+        loose.extend(written.loose);
+        if written.fits {
             through.insert(g);
         }
+        laid.insert(g);
     }
-    ball::drop_loose(&mut draft, loose, budget, cx.stop)?;
+    ball::drop_loose(&mut draft, loose, &mut Meter::new(budget, cx.stop))?;
     let mut capping = Vec::new();
     // The faces of a step and beside it, whose pcurves are fitted where they are not exact.
     let mut stepped = BTreeSet::new();
@@ -2197,6 +2222,16 @@ fn replace_once(
             stepped.extend(c.beside());
         }
     }
+    // A circle through a ball's pole that is not about its centre is no exact image there.
+    for s in &plan.steps {
+        let ball = |f: &FaceId| {
+            let on = body.face(*f).map(Face::surface);
+            matches!(on, Some(Surface::Sphere(_)))
+        };
+        if s.faces.iter().all(ball) {
+            stepped.extend(s.faces);
+        }
+    }
     for s in &plan.splits {
         split::build(&mut draft, s)?;
         if let Some(step) = &s.step {
@@ -2205,7 +2240,8 @@ fn replace_once(
     }
     flip::build(&mut draft, &plan.reshape, budget, cx.stop)?;
     seam_end::build(&mut draft, &plan.seam_ends, budget, cx.stop)?;
-    capping.extend(step::build(&mut draft, &plan.steps)?);
+    let pay = |n: usize| crate::merge::pay(budget, cx.stop, n);
+    capping.extend(step::build(&mut draft, &plan.steps, pay)?);
     // A curved face whose one loop crosses itself (a band the move turns over, #25013)
     // bounds no region of its surface, whichever way the body is finished: the move changes
     // the topology there, which the offset's caller builds another way (a shell's regions,
@@ -2309,10 +2345,26 @@ fn replace_once(
                 let face = draft.face(f);
                 face.and_then(|face| plan.reshape.passed(face, lp))
             }
+            // A rim as far from a pole as a curve may be that goes through it, to rounding: the seam was
+            // laid there, and whether the rim goes through is not told. No other cause is taken so.
+            PcurveWriteError::Pcurve {
+                edge,
+                cause:
+                    PcurveError::Undecided {
+                        check: Check::Axis, ..
+                    },
+            } if laid.contains(&f) => {
+                let edge = body
+                    .edge(*edge)
+                    .map(|_| ReplaceUnsupported::Collapsed { edge: *edge });
+                return edge.unwrap_or(ReplaceUnsupported::Seam { face: f }).into();
+            }
             _ => None,
         };
         match passed {
-            Some(edge) => ReplaceRefusal::EndsPassed { edge }.into(),
+            Some(edge) => balls
+                .passed(body, ReplaceRefusal::EndsPassed { edge })
+                .into(),
             None => LocalDefect::Pcurves(cause).into(),
         }
     };
@@ -2348,8 +2400,10 @@ fn replace_once(
         }
     }
     let mut decided = Vec::new();
-    // perf: one read in the chart per edge of each touched closed face of two loops or more
-    for &f in &faces {
+    // A ball's seam laid just now ends on its rims or is clear of them by more than half a resolution,
+    // told from their circles: one that near beside it is not told in the chart.
+    // perf: one read in the chart per edge of each other touched closed face of two loops or more
+    for &f in faces.iter().filter(|f| !laid.contains(f)) {
         if draft.face(f).is_some_and(|g| g.loops().len() > 1) {
             let scx_brep::seam::SeamCut { cut, owed } =
                 cut_seam(&mut draft, f, *cx.doc, budget, cx.stop)?;
@@ -3308,7 +3362,7 @@ pub(crate) struct Work<'a, 'b> {
     /// could not have placed the corner.
     pub(crate) off_trims: BTreeMap<FaceId, bool>,
     /// The kept balls whose seam is laid again on their moved rims ([`crate::seams::ball`]).
-    pub(crate) balls: BTreeMap<FaceId, Lifted>,
+    pub(crate) balls: Balls,
     /// The largest coordinates of the body's vertices, once asked ([`Self::parts_from_line`]).
     pub(crate) largest: Option<[f64; 3]>,
     /// The faces moved by one rigid map, if any.
@@ -3385,6 +3439,9 @@ pub(crate) struct Work<'a, 'b> {
     /// The vertices placed where neighbours' new surfaces cut an edge's section (the pin's
     /// trim points that are cuts), not carried, capped, split or kept ([`Work::inverts`]).
     pub(crate) cut: BTreeSet<VertexId>,
+    /// The edges written the other way round for it ([`Work::inverted`]), read by
+    /// [`Work::turned_with_the_rest`].
+    pub(crate) inverted_edges: BTreeSet<EdgeId>,
     /// The extension distances a deletion's extended closure tries
     /// ([`crate::delete::Distances`]).
     pub(crate) distances: crate::delete::Distances,
@@ -4087,7 +4144,7 @@ impl<'a, 'b> Work<'a, 'b> {
             stop,
             calls: 0,
             off_trims: BTreeMap::new(),
-            balls: BTreeMap::new(),
+            balls: Balls::default(),
             largest: None,
             carry: None,
             given: BTreeMap::new(),
@@ -4124,6 +4181,7 @@ impl<'a, 'b> Work<'a, 'b> {
             passing: false,
             stage: Stage::Final,
             cut: BTreeSet::new(),
+            inverted_edges: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         }
     }
@@ -4560,11 +4618,17 @@ impl Work<'_, '_> {
         Ok(Some((o > 0.0) == (n > 0.0)))
     }
 
-    /// Whether `e` is a seam or pole edge laid again on its ball ([`Self::balls`]): asked of the balls
-    /// it bounds alone.
+    /// Whether `e` is a seam or pole edge laid again on its ball ([`Self::balls`]).
     pub(crate) fn lifts(&self, e: EdgeId) -> bool {
-        let mut on = self.body.edge(e).into_iter().flat_map(scx_brep::Edge::fins);
-        on.any(|f| self.balls.get(&f.face).is_some_and(|b| b.own.contains(&e)))
+        self.balls.has(e)
+    }
+
+    /// Whether `v` is a corner of a ball's rim of several circles whose seam is laid again: the
+    /// poles that stood there say nothing of its place.
+    fn on_laid_rim(&self, v: VertexId) -> bool {
+        self.body
+            .vertex(v)
+            .is_some_and(|vx| vx.edges().any(|e| self.balls.has_on_arcs(e.id())))
     }
 
     /// The edge's two faces, the same face twice for a seam.
@@ -4658,28 +4722,43 @@ impl Work<'_, '_> {
             let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
             touched.extend(vx.edges().map(scx_brep::Edge::id));
         }
-        // A kept ball whose rims move about another axis than its own has its seam laid again
-        // when they are placed: the seam it had places nothing.
-        let zone = self.res.zone().mm();
-        // each face is read once, whether its seam is taken up or not
-        let mut read: BTreeSet<FaceId> = BTreeSet::new();
+        // A ball whose rims move about another axis than its own, or round several, has its seam
+        // laid again when they are placed: the seam it had places nothing.
+        let mut meter = Meter::new(self.budget, self.stop);
+        // each face once, one that keeps its seam too
+        let mut asked: BTreeSet<FaceId> = BTreeSet::new();
         for f in touched
             .iter()
             .filter_map(|&e| body.edge(e))
             .flat_map(scx_brep::Edge::fins)
         {
-            if self.new.contains_key(&f.face) || !read.insert(f.face) {
-                continue;
-            }
-            let Some(face) = body.face(f.face) else {
-                continue;
-            };
-            let new = |g| self.new.get(&g);
-            if let Some(own) = ball::lifted(body, face, new, zone, self.budget, self.stop)? {
-                self.balls.insert(f.face, own);
+            if asked.insert(f.face)
+                && let Some(face) = body.face(f.face)
+                && let Some(ball) =
+                    ball::lifted(body, face, |g| self.new.get(&g), self.res, &mut meter)?
+            {
+                self.balls.insert(f.face, ball);
             }
         }
         touched.retain(|e| !self.lifts(*e));
+        changed.retain(|e| !self.lifts(*e));
+        seams.retain(|e| !self.lifts(*e));
+        // Nor has a vertex only that seam and the poles ended at a place to go to.
+        moved
+            .retain(|&v| (body.vertex(v)).is_none_or(|vx| vx.edges().any(|e| !self.lifts(e.id()))));
+        // The vertices inside an arc of a ball's rim go between the arc's corners once those have
+        // their places, where one of them moves: the arc's edges are cut again there.
+        let loose: Vec<ball::Loose> = (self.balls.of.values())
+            .flat_map(|b| &b.loose)
+            .filter(|l| l.ends.iter().any(|v| moved.contains(v)))
+            .cloned()
+            .collect();
+        for &v in loose.iter().flat_map(|l| &l.at) {
+            moved.insert(v);
+            let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+            let edges = vx.edges().map(scx_brep::Edge::id);
+            touched.extend(edges.filter(|e| !self.lifts(*e)));
+        }
         // The NURBS surfaces round the change, continued past their domains; a new one only
         // where it is a flat chart or a net the rigid map carries off its own end (`widen`), and
         // after the kept ones, whose continuations a chart is measured to: a wall that curves
@@ -4700,7 +4779,8 @@ impl Work<'_, '_> {
         self.read_open_rounds(&changed)?;
         let steps = self.steps(&changed)?;
         self.passed_have_steps(&changed, &steps)?;
-        let fixed: BTreeSet<VertexId> = steps.iter().flat_map(step::Step::vertices).collect();
+        let mut fixed: BTreeSet<VertexId> = steps.iter().flat_map(step::Step::vertices).collect();
+        fixed.extend(loose.iter().flat_map(|l| l.at.iter().copied()));
         let mut placing: BTreeMap<VertexId, Placing> = BTreeMap::new();
         for &v in &moved {
             if fixed.contains(&v) {
@@ -4708,6 +4788,8 @@ impl Work<'_, '_> {
             }
             let how = if self.carries_vertex(v)? {
                 Placing::Carried
+            } else if self.on_laid_rim(v) {
+                Placing::Hit
             } else if let Some(g) = self.lone_face(v)? {
                 Placing::Lone(g)
             } else if let Some(g) = self.pole_on_faces(v, &touched)? {
@@ -4774,9 +4856,27 @@ impl Work<'_, '_> {
         for s in &steps {
             curves.insert(s.edge, NewCurve::Given(s.curve()?));
         }
-        let needs_box = changed
-            .iter()
-            .any(|e| !curves.contains_key(e) && !seams.contains(e) && !collapsed.contains(e))
+        // perf: a look at the surfaces of each touched edge's faces, and a section where both are one
+        // plane beside a common wall.
+        let mut crevice_ends: Vec<(EdgeId, crevice_end::CreviceEnd)> = Vec::new();
+        for &e in &touched {
+            if !curves.contains_key(&e) && !collapsed.contains(&e) {
+                match self.crevice_end(e)? {
+                    Some(end) if end.together => crevice_ends.push((e, end)),
+                    Some(end) => {
+                        let [a, b] = end.faces;
+                        let asked = self.new.contains_key(&a);
+                        let faces = if asked { [a, b] } else { [b, a] };
+                        return Err(ReplaceRefusal::GapEndsPart { faces }.into());
+                    }
+                    None => {}
+                }
+            }
+        }
+        let needs_box = !crevice_ends.is_empty()
+            || changed
+                .iter()
+                .any(|e| !curves.contains_key(e) && !seams.contains(e) && !collapsed.contains(e))
             || placing
                 .values()
                 .any(|p| matches!(p, Placing::Hit | Placing::Off(..)));
@@ -4786,6 +4886,11 @@ impl Work<'_, '_> {
             None
         };
         let boxed = |c: &Option<[Point3; 8]>| c.ok_or(LocalError::from(LocalDefect::NoBox));
+        // An edge at a closed crevice's end is the wall's section with the plane of its two faces.
+        for (e, end) in crevice_ends {
+            let c = self.edge_section(e, end.faces[0], end.wall, &boxed(&corners)?)?;
+            curves.insert(e, c);
+        }
         // The traced sections, by pair of faces.
         let mut traced: BTreeMap<[FaceId; 2], NewCurve> = BTreeMap::new();
         for &e in &changed {
@@ -4910,6 +5015,14 @@ impl Work<'_, '_> {
             };
             vertices.insert(v, p);
         }
+        for l in &loose {
+            let now = |v: VertexId| {
+                let was = || body.vertex(v).map(scx_brep::Vertex::point);
+                vertices.get(&v).copied().or_else(was)
+            };
+            let places = l.places(now);
+            vertices.extend(places.ok_or(LocalError::Defect(LocalDefect::Boundary))?);
+        }
         // Edges whose new ends meet or cross (the pin's #1126, [`flip`]).
         vertices.extend(steps.iter().flat_map(step::Step::places));
         // A vertex a split or a step places is decided there: no edge it ends is squeezed
@@ -5031,10 +5144,11 @@ impl Work<'_, '_> {
             self.on_own_branch(e, &new)?;
             edges.insert(e, new);
         }
+        self.turned_with_the_rest(&edges)?;
         self.turned_edges_stand(&edges)?;
         self.runs_past_tangent(&edges, &steps)?;
         dropped.extend(gone);
-        dropped.extend(self.balls.values().flat_map(|b| &b.own));
+        dropped.extend(self.balls.of.values().flat_map(|b| &b.own));
         if let Some(&face) = at_apex.first() {
             return Err(ReplaceRefusal::ConePastApex { face }.into());
         }
@@ -5056,7 +5170,7 @@ impl Work<'_, '_> {
             dropped.insert(gone);
         }
         if let Some(refusal) = runs.refusal(body, self.res) {
-            return Err(refusal.into());
+            return Err(self.balls.passed(body, refusal).into());
         }
         Ok(Plan {
             vertices,
@@ -6739,9 +6853,22 @@ impl Work<'_, '_> {
         self.doubted.clear();
         let mut faces: BTreeSet<FaceId> = BTreeSet::new();
         // a seam laid again on its ball places nothing
-        let round: Vec<scx_brep::Edge<'_>> = vx.edges().filter(|e| !self.lifts(e.id())).collect();
-        for e in &round {
+        // nor does the edge at a closed crevice's end, whose two faces are one plane
+        let mut round: Vec<scx_brep::Edge<'_>> = Vec::new();
+        let mut twins: Vec<FaceId> = Vec::new();
+        for e in vx
+            .edges()
+            .filter(|e| !self.lifts(e.id()))
+            .collect::<Vec<_>>()
+        {
             faces.extend(self.around(e.id())?);
+            match self.crevice_end(e.id())? {
+                Some(end) => twins.push(end.faces[1]),
+                None => round.push(e),
+            }
+        }
+        for f in twins {
+            faces.remove(&f);
         }
         // Two hits as far from the old point as each other (a line cutting a circle either
         // side of its old tangent point) go to the round's side: the one nearer the vertices
@@ -6751,7 +6878,7 @@ impl Work<'_, '_> {
         // in across a half cylinder it was tangent to meets it in two rulings, one either side
         // of the old edge), whichever of the vertex's edges is read first.
         // A ball's rim whose seam is laid again goes to its face's own side first.
-        let ball = (self.balls.values().flat_map(|b| &b.sides))
+        let ball = (self.balls.of.values().flat_map(|b| &b.sides))
             .find(|(rim, _)| round.iter().any(|e| rim.contains(&e.id())))
             .map(|(_, p)| *p);
         let prefer: Vec<Point3> = ball
@@ -8859,6 +8986,7 @@ impl Work<'_, '_> {
                     && (self.inverted(&faces, [v0, v1])
                         || self.stays_an_edge(e, &faces, [v0, v1])?)
                 {
+                    self.inverted_edges.insert(e);
                     curve = curve.reversed();
                     t0 = self
                         .feet
@@ -9509,7 +9637,7 @@ pub(crate) fn absent(entity: Entity) -> LocalError {
     LocalDefect::Absent(Absent { entity }).into()
 }
 
-fn gap(faces: Vec<FaceId>, cause: GapCause) -> ReplaceRefusal {
+pub(crate) fn gap(faces: Vec<FaceId>, cause: GapCause) -> ReplaceRefusal {
     ReplaceRefusal::GapDoesNotClose { faces, cause }
 }
 

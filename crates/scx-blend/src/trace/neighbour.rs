@@ -330,6 +330,7 @@ pub(super) fn on_neighbour(
             runs_out: [false; 2],
             extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
             proved: [None, None],
+            carries: None,
             settles: false,
             passes_side: [false; 2],
             // the swapped rail is on its face; the other keeps its continued support

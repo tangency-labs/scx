@@ -402,13 +402,13 @@ fn slab(cx: &mut Cx<'_>) -> Brep {
     )
 }
 
-/// The plate and the neighbour, by id and by history. The picked block
+/// The plate and its neighbours, by id and by history. The picked block
 /// alone has vertices at z = 10. Its foot alone can change on the deck.
-fn neighbour_kept(b: &Brep, done: &Done<Moved>, deck: FaceId) {
+fn neighbour_kept(b: &Brep, done: &Done<Moved>, deck: FaceId, neighbours: usize) {
     let after = &done.body;
     assert_eq!(done.changes.faces.kept(deck), [deck]);
     let now = after.face(deck).unwrap();
-    assert_eq!(now.loops().len(), 3);
+    assert_eq!(now.loops().len(), 2 + neighbours);
     let mut kept = 0;
     for lp in b.face(deck).unwrap().loops() {
         if lp.index() == 0 || lp.len() == 1 || lp.uses().all(|u| u.start().point().x > 10.) {
@@ -416,7 +416,7 @@ fn neighbour_kept(b: &Brep, done: &Done<Moved>, deck: FaceId) {
             kept += 1;
         }
     }
-    assert_eq!(kept, 2);
+    assert_eq!(kept, 1 + neighbours);
     let mut count = 0;
     for f in b.faces() {
         if f.id() == deck || f.uses().any(|u| (u.start().point().z - 10.).abs() < 1e-8) {
@@ -434,6 +434,48 @@ fn neighbour_kept(b: &Brep, done: &Done<Moved>, deck: FaceId) {
         }
     }
     assert_eq!(count, b.faces().len() - 6);
+}
+
+fn check_neighbours(
+    b: &Brep,
+    deck: FaceId,
+    neighbours: usize,
+    bare: f64,
+    opening: f64,
+    cx: &mut Cx<'_>,
+) {
+    let lid = top(b);
+    let east = side(b, Vec3::X);
+    close(valid(b, cx), bare + 1000.);
+    for degrees in [44.99_f64, 45., 45.01, 60.] {
+        let angle = degrees.to_radians();
+        let slope = fmath::tan(angle);
+        let [added, _] = areas(10., slope);
+        let at = (Point3::new(0., 0., 10.), angle);
+        for done in tilt(b, lid, at, AtPlate::Stop, cx) {
+            let done = done.unwrap();
+            close(valid(&done.body, cx) - bare, 10. * added);
+            close(
+                area(&done.body, deck),
+                720. - opening - 10. * (10. / slope).min(10.),
+            );
+            assert_eq!(done.changes.faces.kept(lid), [lid]);
+            if degrees >= 45. {
+                assert_eq!(done.changes.faces.removed, [east]);
+                let lost: Vec<_> = done
+                    .report
+                    .warnings
+                    .iter()
+                    .filter(|w| matches!(w.kind, WarningKind::FaceUsedUp { .. }))
+                    .map(|w| w.entity)
+                    .collect();
+                assert_eq!(lost, [Entity::Face(east)]);
+            } else {
+                assert!(done.changes.faces.removed.is_empty());
+            }
+            neighbour_kept(b, &done, deck, neighbours);
+        }
+    }
 }
 
 #[test]
@@ -460,37 +502,7 @@ fn the_foot_that_changes_is_the_one_below_the_picked_top() {
             let b = boolean(base, cube, Union, cx).unwrap().body;
             let lid = top(&b);
             let deck = b.faces().find(|f| f.loops().len() == 3).unwrap().id();
-            let east = side(&b, Vec3::X);
-            close(valid(&b, cx), bare + 1000.);
-            for degrees in [44.99_f64, 45., 45.01, 60.] {
-                let angle = degrees.to_radians();
-                let slope = fmath::tan(angle);
-                let [added, _] = areas(10., slope);
-                let at = (Point3::new(0., 0., 10.), angle);
-                for done in tilt(&b, lid, at, AtPlate::Stop, cx) {
-                    let done = done.unwrap();
-                    close(valid(&done.body, cx) - bare, 10. * added);
-                    close(
-                        area(&done.body, deck),
-                        720. - opening - 10. * (10. / slope).min(10.),
-                    );
-                    assert_eq!(done.changes.faces.kept(lid), [lid]);
-                    if degrees >= 45. {
-                        assert_eq!(done.changes.faces.removed, [east]);
-                        let lost: Vec<_> = done
-                            .report
-                            .warnings
-                            .iter()
-                            .filter(|w| matches!(w.kind, WarningKind::FaceUsedUp { .. }))
-                            .map(|w| w.entity)
-                            .collect();
-                        assert_eq!(lost, [Entity::Face(east)]);
-                    } else {
-                        assert!(done.changes.faces.removed.is_empty());
-                    }
-                    neighbour_kept(&b, &done, deck);
-                }
-            }
+            check_neighbours(&b, deck, 1, bare, opening, cx);
             // Swap the two inner loops of exactly the same solid.
             let mut d = b.edit();
             d.edit_face(deck, |f| f.loops.swap(1, 2)).unwrap();
@@ -499,7 +511,7 @@ fn the_foot_that_changes_is_the_one_below_the_picked_top() {
             for done in tilt(&swapped, lid, at, AtPlate::Stop, cx) {
                 let done = done.unwrap();
                 close(valid(&done.body, cx) - bare, 500. / 3_f64.sqrt());
-                neighbour_kept(&swapped, &done, deck);
+                neighbour_kept(&swapped, &done, deck, 1);
             }
         }
     });
@@ -550,9 +562,215 @@ fn a_neighbour_turned_to_the_boss_is_kept_too() {
     });
 }
 
-/// With two neighbours on the plate the stop is refused by name; [`AtPlate::CutIn`] makes the tilt.
+/// A through hole of radius 1 in the plate, before the block is put on it.
+fn drill_plate(plate: &Brep, x: f64, y: f64, cx: &mut Cx<'_>) -> Brep {
+    let drill = scx_make::cylinder(&frame(x, y, -9.), mm(1.), mm(18.), cx).unwrap();
+    scx_boolean::boolean(plate, &drill.body, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body
+}
+
+/// All six orders of the three inner loops. With two holes, also swap
+/// their exits independently: the order on one face says nothing about the other.
+fn check_orders(b: &Brep, bare: f64, opening: f64, cx: &mut Cx<'_>) {
+    let deck = b.faces().find(|f| f.loops().len() == 4).unwrap().id();
+    let underside = b
+        .faces()
+        .find(|f| f.loops().len() == 3)
+        .map(scx_brep::Face::id);
+    for first in 1..=3 {
+        for reverse in [false, true] {
+            for swap_exits in [None].into_iter().chain(underside.map(Some)) {
+                let mut d = b.edit();
+                d.edit_face(deck, |f| {
+                    f.loops.swap(1, first);
+                    if reverse {
+                        f.loops.swap(2, 3);
+                    }
+                })
+                .unwrap();
+                if let Some(bottom) = swap_exits {
+                    d.edit_face(bottom, |f| f.loops.swap(1, 2)).unwrap();
+                }
+                let permuted = d.finish(cx.doc).map_err(|u| u.cause).unwrap().0;
+                check_neighbours(&permuted, deck, 2, bare, opening, cx);
+            }
+        }
+    }
+}
+
 #[test]
-fn two_neighbours_are_refused_by_name() {
+fn the_slope_stops_between_two_holes() {
+    use core::f64::consts::PI;
+    use scx_boolean::{BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let left = drill_plate(&slab(cx), -4., 5., cx);
+        let holes = drill_plate(&left, 16., 5., cx);
+        let b = boolean(&holes, cube, Union, cx).unwrap().body;
+        check_orders(&b, PLATE - 8. * PI, 2. * PI, cx);
+    });
+}
+
+#[test]
+fn the_slope_stops_between_a_hole_and_a_boss() {
+    use core::f64::consts::PI;
+    use scx_boolean::{BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let left = drill_plate(&slab(cx), -4., 5., cx);
+        let post = prism(&[[15., 0.], [18., 0.], [18., 3.], [15., 3.]], [0., 4.], cx);
+        let mixed = boolean(&left, &post, Union, cx).unwrap().body;
+        let b = boolean(&mixed, cube, Union, cx).unwrap().body;
+        check_orders(&b, PLATE - 4. * PI + 36., PI + 9., cx);
+    });
+}
+
+/// The bore and a square hole turned 30 degrees, on a body turned over and far off, the underside
+/// read either way round: the same volume. A blind pocket from below, or a third hole, is refused by name.
+#[test]
+fn a_square_hole_and_a_bore_stay_beside_the_slope_wherever_the_body_is() {
+    use core::f64::consts::PI;
+    use scx_boolean::{BooleanOp::Subtract, BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let drilled = drill_plate(&slab(cx), -4., 5., cx);
+        let square = prism(&beside_the_corner(30.), [-9., 9.], cx);
+        let plate = boolean(&drilled, &square, Subtract, cx).unwrap().body;
+        let b = boolean(&plate, cube, Union, cx).unwrap().body;
+        let lid = top(&b);
+        let under = b.faces().find(|f| f.loops().len() == 3).unwrap().id();
+        let angle = 60_f64.to_radians();
+        let want = PLATE - 4. * PI - 96. + 500. / 3_f64.sqrt();
+        for swap in [false, true] {
+            for (shift, by) in [(Vec3::ZERO, 0.), (Vec3::new(1e3, -700., 300.), 1.9)] {
+                let map = Affine::translation(shift)
+                    * Affine::rotation(Point3::ORIGIN, Vec3::new(3., -5., 8.), by).unwrap();
+                let mut d = b.edit();
+                if swap {
+                    d.edit_face(under, |f| f.loops.swap(1, 2)).unwrap();
+                }
+                d.transform(&map, cx.doc).unwrap();
+                let b = d.finish(cx.doc).map_err(|u| u.cause).unwrap().0;
+                let turn = Motion::Rotate {
+                    point: map.apply(Point3::new(0., 0., 10.)),
+                    axis: map.apply_vec(Vec3::Y).normalized().unwrap(),
+                    angle,
+                };
+                let done = move_faces_with(&b, &[lid], turn, AtPlate::Stop, cx).unwrap();
+                let got = valid(&done.body, cx);
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "{shift:?} {swap}: {got}, not {want}"
+                );
+            }
+        }
+        let pocket = prism(
+            &[[14., 14.], [17., 14.], [17., 17.], [14., 17.]],
+            [-9., -2.],
+            cx,
+        );
+        let dented = boolean(&b, &pocket, Subtract, cx).unwrap().body;
+        let thrice = drill_plate(&b, 16., -3., cx);
+        for b in [&dented, &thrice] {
+            let lid = top(b);
+            for done in tilt(b, lid, (Point3::new(0., 0., 10.), angle), AtPlate::Stop, cx) {
+                let named = LocalCause::Move(MoveUnsupported::StopAtPlate { face: lid });
+                assert_eq!(done.err(), Some(LocalError::Unsupported(named)));
+            }
+        }
+    });
+}
+
+/// The underside's first outer edge in `pieces` equal parts, on a body nobody has read yet.
+fn cut_under(b: &Brep, pieces: u32, cx: &Cx<'_>) -> Brep {
+    let low = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z < -3.);
+    let under = b.faces().find(low).unwrap();
+    let edge = under.loops().next().unwrap().uses().next().unwrap().edge();
+    let scx_brep::EdgeShape::Curve { interval, .. } = edge.shape() else {
+        panic!("no curve")
+    };
+    let (from, to) = (interval.min(), interval.max());
+    let at = (1..pieces).map(|i| from + (to - from) * f64::from(i) / f64::from(pieces));
+    let mut d = b.edit();
+    d.split_edge_at(edge.id(), &at.collect::<Vec<_>>()).unwrap();
+    d.finish(cx.doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// An underside of many edges is turned away by its size: no table of its uses is built under any
+/// grant, and the boss read ends at the same one with 64 edges there as with 2,048.
+#[test]
+fn an_underside_of_many_edges_is_not_gone_through() {
+    use scx_boolean::{BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let one = drill_plate(&slab(cx), -4., 5., cx);
+        let two = drill_plate(&one, 16., 5., cx);
+        for plate in [&one, &two] {
+            let whole = boolean(plate, cube, Union, cx).unwrap().body;
+            let lid = top(&whole);
+            let short = LocalError::from(MoveUnsupported::ClipBudget { face: lid });
+            let named = LocalError::from(MoveUnsupported::StopAtPlate { face: lid });
+            // As before there was a choice past an end: that one reads no ends first.
+            let how =
+                scx_local::MoveOptions::from(AtPlate::Stop).past_end(scx_local::PastEnd::AsBefore);
+            let by = turn(0., 60_f64.to_radians());
+            let asked = |pieces: u32, grant: u64, stop: &Stop| {
+                let b = cut_under(&whole, pieces, cx);
+                assert!(!b.has_use_tables());
+                let mut own = PlainCx::with_budget(grant);
+                let got = move_faces_with(&b, &[lid], by, how, &mut own.cx_stopping(cx.doc, stop));
+                assert!(!b.has_use_tables(), "{pieces} edges, a grant of {grant}");
+                got.err().unwrap()
+            };
+            let go = Stop::new();
+            let ends = [64, 2048].map(|pieces| {
+                let read = (0..200).find(|&grant| asked(pieces, grant, &go) != short);
+                let read = read.unwrap();
+                // Past the boss read the next method runs short, and never says it refuses.
+                assert!(asked(pieces, read, &go).spent());
+                assert_eq!(asked(pieces, 1 << 32, &go), named);
+                read
+            });
+            assert_eq!(ends[0], ends[1]);
+            let halt = Stop::new();
+            halt.set();
+            assert_eq!(asked(64, 1 << 32, &halt), LocalError::Stopped);
+        }
+    });
+}
+
+/// At x = 10 / tan(60°) the edge of the slope crosses the opening at
+/// y = 0, and in the second case another one at y = 10.
+#[test]
+fn one_or_both_holes_under_the_slope_refuse_in_either_order() {
+    use scx_boolean::{BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let one = drill_plate(&slab(cx), 6., -0.5, cx);
+        for (x, y) in [(16., 5.), (6., 10.5)] {
+            let two = drill_plate(&one, x, y, cx);
+            let original = boolean(&two, cube, Union, cx).unwrap().body;
+            // Each obstructing hole opens into the foot. The underside
+            // still has both exits, even when the deck has a single inner loop.
+            let mut d = original.edit();
+            let pairs = original.faces().filter(|f| f.loops().len() == 3);
+            assert_eq!(pairs.clone().count(), if y > 10. { 1 } else { 2 });
+            for f in pairs {
+                d.edit_face(f.id(), |f| f.loops.swap(1, 2)).unwrap();
+            }
+            let swapped = d.finish(cx.doc).map_err(|u| u.cause).unwrap().0;
+            for b in [&original, &swapped] {
+                close(valid(b, cx), PLATE - 8. * core::f64::consts::PI + 1000.);
+                let lid = top(b);
+                let at = (Point3::new(0., 0., 10.), 60_f64.to_radians());
+                for done in tilt(b, lid, at, AtPlate::Stop, cx) {
+                    let named = LocalCause::Move(MoveUnsupported::StopAtPlate { face: lid });
+                    assert_eq!(done.err(), Some(LocalError::Unsupported(named)));
+                }
+            }
+        }
+    });
+}
+
+/// Two other bosses stay out of scope. [`AtPlate::CutIn`] makes the tilt.
+#[test]
+fn two_neighbours_are_refused_by_name_when_both_are_bosses() {
     use scx_boolean::{BooleanOp::Union, boolean};
     both(|cube, _, cx| {
         let mut b = boolean(&slab(cx), cube, Union, cx).unwrap().body;
@@ -945,6 +1163,7 @@ fn the_work_reported_is_enough_for_these_turns() {
     both(|cube, _, cx| {
         let (b, lid, _) = on_plate(cube, cx);
         let holed = bore(&b, 16., cx);
+        let twice = bore(&holed, -4., cx);
         let steep = turn(0., 60_f64.to_radians());
         for (body, cap, by, mode, here) in [
             (&b, lid, steep, AtPlate::CutIn, true),
@@ -959,6 +1178,7 @@ fn the_work_reported_is_enough_for_these_turns() {
             (&b, lid, steep, AtPlate::AsBefore, true),
             (&b, lid, steep, AtPlate::Stop, true),
             (&holed, top(&holed), steep, AtPlate::Stop, true),
+            (&twice, top(&twice), steep, AtPlate::Stop, true),
             (&b, lid, askew(), AtPlate::Stop, false),
             (&b, lid, askew_at(0.6), AtPlate::Stop, true),
             (

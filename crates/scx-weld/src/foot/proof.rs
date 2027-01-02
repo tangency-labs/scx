@@ -1042,7 +1042,7 @@ impl Joint<'_> {
     /// # Errors
     ///
     /// Budget and stop.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prove_chain(
         &self,
         i: usize,

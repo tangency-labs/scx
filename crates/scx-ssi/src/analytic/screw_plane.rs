@@ -7,41 +7,59 @@
 //! The wall's net turns every profile point on an exact rational quadratic arc about the axis
 //! and lifts it by a rational quadratic, the same map for every point at one net parameter
 //! `t` (the screw at a fixed angle is affine in the point). For a line profile
-//! `P(v) = o + v d` the net is therefore affine in `v`: with the rows `O(t)` of `o` and
-//! `D(t)` of `o + d` ([`Screw::path`], homogeneous `O_h / w`, `D_h / w`, one weight `w`),
-//! `B(v, t) = O(t) + v (D(t) - O(t))`.
+//! `P(v) = o + v d` over the range `[a, b]` the net is therefore affine in `v`: with the rows
+//! `O(t)` of `P(a)` and `D(t)` of `P(b)` ([`Screw::path`], homogeneous `O_h / w`, `D_h / w`, one
+//! weight `w`), `B(s, t) = O(t) + s (D(t) - O(t))` at the place `s = (v - a) / (b - a)` between
+//! them ([`Ruled`]). Both are the net's own edges, so the wall is read between them only. Read
+//! from the rows of `o` and `o + d`, it would stand off by `v` times their rounding: more than
+//! the tolerance for a direction of almost no length, or an origin far down the line.
 //!
 //! A plane `n . x = c` (unit `n`) meets it where `f = n . B - c = 0`, and `w f` is affine in
-//! `v` with quadratic coefficients: `w f = g_o + v (g_d - g_o)`, `g_o = n . O_h - c w`,
+//! `s` with quadratic coefficients: `w f = g_o + s (g_d - g_o)`, `g_o = n . O_h - c w`,
 //! `g_d = n . D_h - c w`, scalar quadratics in each span's Bernstein form. So
 //!
-//! - on a boundary row `v = v_k`, `q_k = g_o + v_k (g_d - g_o)` is `w` times the row's signed
-//!   distance from the plane; the section lies inside `[v_0, v_1]` exactly where `q_0` and
+//! - on a boundary row `s = s_k`, `q_k = g_o + s_k (g_d - g_o)` is `w` times the row's signed
+//!   distance from the plane; the section lies inside `[s_0, s_1]` exactly where `q_0` and
 //!   `q_1` have opposite signs, and its ends on the rows are their roots ([`bernstein_roots`]);
-//! - there `v(t) = -g_o / (g_d - g_o)`, and the section's point is the rational quartic
+//! - there `s(t) = -g_o / (g_d - g_o)`, and the section's point is the rational quartic
 //!   `(g_d O_h - g_o D_h) / (w (g_d - g_o))`, built per span by the Bernstein product, exact on
 //!   the net to rounding (and within the net's bound of the definition);
 //! - where `q_0` and `q_1` vanish together the whole ruling at that `t` lies in the plane: a
 //!   line, cut where the wall's normal is the plane's (`(N x n) . d` changes sign, affine in
-//!   `v`), the only places the section branches; the quartics ending there share the factor
+//!   `s`), the only places the section branches; the quartics ending there share the factor
 //!   `t - t*`, divided out of both.
 //!
 //! Every value tested is a sign of an exact polynomial of the net's control data; nothing is
 //! sampled. Curves are clipped to the plane's extent by the roots of its sides along them.
 //! `Empty` only where `|q_k| > (tol + bound) w` on both rows by the Bernstein coefficients
-//! (with `f` affine in `v`, every point of the patch is then that far from the plane).
+//! (with `f` affine in `s`, every point of the patch is then that far from the plane).
 //! `None` (the general way) for a law, another generator or motion, a near ruling (both rows
 //! within the tolerance but not the rounding of the plane), a weight that does not keep one
 //! sign, or a net bound over the tolerance.
 //!
+//! **How far off the true section** ([`IntersectionCurve::to_branch`], #4735). At the net's `t` the
+//! definition turns a point by the same angle `theta(t)` and lifts it otherwise, by `e` along the
+//! axis `k`, `|e|` at most [`Screw::approx`]. So the net's ruling at `t` is the true one moved by
+//! `e k`, and a plane `n` meets both, the true one at a point `v'`. With `d` the ruling's unit
+//! direction the two points are apart by `e (d (n . k) / (n . d) - k)`, of the size
+//! `|e| sqrt((n . k / n . d - d . k)^2 + 1 - (d . k)^2)`: `d . k` is one number for the whole wall,
+//! and the square is convex in `1 / (n . d)`, so it is largest at an end of the range `n . d` takes,
+//! which the spans' coefficients over their weights enclose. What else the curve is off (`r` from
+//! the net, `g` from the plane) adds at most `(r + g) / |n . d| + r`. This is no distance from the
+//! surfaces: at a small angle it is many times that. Each ruling between the curve's ends meets the
+//! plane once, so every true common point there is that near the curve's point on its ruling.
+//! A point of the true section over a turn the curve doesn't reach lies as near the wall's own row.
+//! For a cone it isn't worked out: nothing asks.
+//!
 //! **A cone on the screw's axis** (row PF2616: a thread's flank against the chamfer cut
 //! across its rim). The net turns each row about the screw's axis on exact arcs, so its point
 //! at `(t, v)` stands as far from the axis as the profile's point `P(v)` does; for a profile
-//! line in a half plane through the axis that distance is affine in `v`,
-//! `rho(v) = rho_o + v (rho_d - rho_o)`. A cone on the same axis, radius `r + k h` at the
+//! line in a half plane through the axis that distance is affine in `s`,
+//! `rho(s) = rho_m + (s - s_m) beta`, measured at the middle `s_m` of the window asked for, which
+//! is off the axis where the rows or the line's origin may not be. A cone on the same axis, radius `r + k h` at the
 //! height `h` along its axis, is the line `rho = r + k h` in that half plane, and
 //! `f = (rho - r - k h) / sqrt(1 + k^2)` is the signed distance from it there. The height is
-//! `w h = z . X_h - w (z . o)` on the net, so `w f` is affine in `v` with quadratic
+//! `w h = z . X_h - w (z . o)` on the net, so `w f` is affine in `s` with quadratic
 //! coefficients, as the plane's: `g = n . X_h + c_row w` with `n = -k z / sqrt(1 + k^2)` and
 //! a constant `c_row` per row (the plane's `n` and `-c`). Every step above is the same with
 //! these scalars. Projecting onto the half plane `(rho, h)` moves no two points apart, and the
@@ -52,7 +70,7 @@
 //! to the axis, and a wedge's two half planes through the axis, each linear in the point as
 //! the plane's sides are: both for a wedge of less than half a turn, either for a wider one), and the profile's distance from the
 //! axis stays above nought; a profile line off the half plane adds its bound on the bend of
-//! `rho` (`v^2 |b_perp|^2 / 2 rho`) to each curve's deviation, and the axes' miss twice. A
+//! `rho` (`(s - s_m)^2 |b_perp|^2 / 2 rho`) to each curve's deviation, and the axes' miss twice. A
 //! whole ruling on the cone (a flank of the cone's own slope) goes the general way. The cone's
 //! pcurve is not given (its `u` is no rational function of the point): the curve only, as the
 //! cylinder's helices (`screw.rs`).
@@ -92,8 +110,81 @@ use scx_surface::{
 
 use super::coaxial::{Form, Revolution};
 use super::screw::MAX_TURNS;
+use super::screw_gap::{self, Under};
 use super::section::Order;
 use super::{Contact, GivenPcurve, Intersection, IntersectionCurve, IntersectionPoint};
+
+/// The line a screw wall is swept from over its range, as its two rows are made and read: one
+/// way for every section on the wall's net (a plane's, a cone's, and a cylinder's off the axis,
+/// `screw_cross`).
+///
+/// The rows are those of the line's points at the range's own ends, and a `v` of the wall is
+/// read at its place between them, from 0 to 1. They are the net's first and last columns, to
+/// the bit, and what they are rounded by is in the wall's own bound. A range of `[0, 1]` has
+/// each `v` as its place.
+#[derive(Clone, Copy)]
+pub(super) struct Ruled {
+    /// The line's points at the range's ends.
+    ends: [Point3; 2],
+    /// The line's velocity in the wall's `v`.
+    direction: Vec3,
+    range: Extent1d,
+}
+
+impl Ruled {
+    /// The line `origin + v direction` over `range`, which has a length.
+    pub(super) fn new(origin: Point3, direction: Vec3, range: Extent1d) -> Self {
+        Self {
+            ends: [range.min(), range.max()].map(|v| origin + direction * v),
+            direction,
+            range,
+        }
+    }
+
+    /// The rows of both ends under `m`.
+    pub(super) fn rows(&self, m: &Screw) -> Option<[NurbsCurve<3>; 2]> {
+        let [a, b] = self.ends;
+        Some([m.path(a).ok()?, m.path(b).ok()?])
+    }
+
+    /// The place between the rows of the wall's parameter `v`.
+    pub(super) fn place(&self, v: f64) -> f64 {
+        (v - self.range.min()) / self.range.length()
+    }
+
+    /// The wall's parameter at the place `s`.
+    fn at(&self, s: f64) -> f64 {
+        self.range.min() + s * self.range.length()
+    }
+
+    /// The line from the first row to the second, over places.
+    fn across(&self) -> (Point3, Vec3) {
+        (self.ends[0], self.direction * self.range.length())
+    }
+
+    /// The farthest from the origin that lies what the rows' points are worked out from, over
+    /// the wall's parameters `v`, or `cutter` if that is farther. The line's own origin is no
+    /// farther: it lies within `|v| |direction|` of its point at `v`, between the ends.
+    pub(super) fn reach(&self, v: [f64; 2], cutter: f64) -> f64 {
+        self.farthest(cutter) + (v[0].abs().max(v[1].abs()) * self.direction.length())
+    }
+
+    /// The farthest from the origin that lies what is worked out from the rows' points
+    /// themselves, over the places `s` between them, or `cutter` if that is farther: as large
+    /// as the wall, wherever its line starts.
+    pub(super) fn reach_between(&self, s: [f64; 2], cutter: f64) -> f64 {
+        let (_, along) = self.across();
+        self.farthest(cutter) + (s[0].abs().max(s[1].abs()) * along.length())
+    }
+
+    /// The farther end's distance from the origin, or `cutter` if that is more.
+    fn farthest(&self, cutter: f64) -> f64 {
+        self.ends
+            .iter()
+            .map(|p| p.to_vec().length())
+            .fold(cutter, f64::max)
+    }
+}
 
 /// One span of the rows: its parameters and, per control point, `(g_o, g_d, O_h, D_h, w)`.
 struct Span {
@@ -106,11 +197,11 @@ struct Span {
 }
 
 impl Span {
-    /// `q_k` at the boundary row `v`, in Bernstein form.
-    fn q(&self, v: f64) -> [f64; 3] {
+    /// `q_k` at the boundary row at the place `s`, in Bernstein form.
+    fn q(&self, s: f64) -> [f64; 3] {
         let mut out = [0.0; 3];
         for ((x, &o), &d) in out.iter_mut().zip(&self.go).zip(&self.gd) {
-            *x = o + v * (d - o);
+            *x = o + s * (d - o);
         }
         out
     }
@@ -150,9 +241,10 @@ impl Span {
 
 impl Span {
     /// The section's homogeneous pcurve on the wall's uv over the span, `(t W, v W, W)` with
-    /// `W = g_d - g_o` and `v W = -g_o` (`v(t) = -g_o / (g_d - g_o)`), a cubic padded to the
-    /// quartic's four coordinates (the third zero) so it splits and divides alike.
-    fn pcurve(&self) -> [[f64; 4]; 4] {
+    /// `W = g_d - g_o` and `v W = a W - (b - a) g_o` for the wall's `range` `[a, b]` (the
+    /// place `s(t) = -g_o / (g_d - g_o)`), a cubic padded to the quartic's four coordinates
+    /// (the third zero) so it splits and divides alike.
+    fn pcurve(&self, range: Extent1d) -> [[f64; 4]; 4] {
         let [t0, t1] = self.t;
         let [d0, d1, d2] = self.gd;
         let [o0, o1, o2] = self.go;
@@ -172,7 +264,9 @@ impl Span {
             (t0 * w[2] + 2.0 * t1 * w[1]) / 3.0,
             t1 * w[2],
         ];
-        let (vw, ww) = (raise(self.go.map(|g| -g)), raise(w));
+        let (a, length) = (range.min(), range.length());
+        let vw = [(w[0], o0), (w[1], o1), (w[2], o2)].map(|(w, g)| a * w - length * g);
+        let (vw, ww) = (raise(vw), raise(w));
         let mut out = [[0.0; 4]; 4];
         for (((o, &t), &v), &w) in out.iter_mut().zip(&tw).zip(&vw).zip(&ww) {
             *o = [t, v, 0.0, w];
@@ -275,8 +369,8 @@ struct Level {
 }
 
 impl Cutter<'_> {
-    /// The level function for the screw `m` of the line `origin + v direction` over `v`
-    /// (module docs); `None` for a cone outside the cases taken.
+    /// The level function for the screw `m` of the line `origin + s direction` over the
+    /// places `v`, its rows at 0 and 1 (module docs); `None` for a cone outside the cases taken.
     fn level(
         &self,
         m: &Screw,
@@ -313,37 +407,40 @@ impl Cutter<'_> {
                     return None;
                 }
                 let misaligned = off + tilt * reach;
-                // The profile's distance from the screw's axis, affine in `v` where the line
-                // lies in a half plane through the axis: `|a + v b|` against `|a| + v beta`.
+                // The profile's distance from the screw's axis, affine in `s` where the line
+                // lies in a half plane through the axis: `|a + (s - mid) b|` against
+                // `|a| + (s - mid) beta`, `a` at the window's middle. The rows lie at the ends
+                // of the wall's range, and one of them may be on the axis or beyond it where
+                // the window is not: its constant is then the affine function's value there,
+                // nought or less, and no distance.
                 let radial = |x: Vec3| x - z * x.dot(z);
-                let (a, b) = (radial(origin - o), radial(direction));
-                let rho_o = a.length();
-                if !(rho_o > 0.0) {
+                let mid = 0.5 * (v[0] + v[1]);
+                let (a, b) = (radial(origin + direction * mid - o), radial(direction));
+                let rho = a.length();
+                if !(rho > 0.0) {
                     return None;
                 }
-                let beta = b.dot(a) / rho_o;
-                let across = (b - a * (beta / rho_o)).length();
-                let least = v
-                    .iter()
-                    .map(|&x| rho_o + x * beta)
-                    .fold(f64::INFINITY, f64::min);
+                let beta = b.dot(a) / rho;
+                let across = (b - a * (beta / rho)).length();
+                let affine = |x: f64| rho + (x - mid) * beta;
+                let least = affine(v[0]).min(affine(v[1]));
                 if !(least > 0.0) {
                     return None;
                 }
-                let most_v = v[0].abs().max(v[1].abs());
-                let bend = (most_v * across) * (most_v * across) / (2.0 * least);
+                let half = 0.5 * (v[1] - v[0]).abs();
+                let bend = (half * across) * (half * across) / (2.0 * least);
                 // `f = (rho - r - k h) / sqrt(1 + k^2)`, `h = z_c . (X - o_c)`.
                 let s = 1.0 / (1.0 + k * k).sqrt();
                 let zc = rev.axes.z;
                 let base = k * zc.dot(rev.axes.o.to_vec()) - r;
                 Some(Level {
                     n: zc * (-k * s),
-                    c: [s * (rho_o + base), s * (rho_o + beta + base)],
+                    c: [s * (affine(0.0) + base), s * (affine(1.0) + base)],
                     reach,
                     deviation: bend + 2.0 * misaligned,
                 })
             }
-            // Not affine in `v`: `screw_cross` cuts it.
+            // Not affine in `s`: `screw_cross` cuts it.
             Self::Cylinder { .. } => None,
         }
     }
@@ -524,9 +621,12 @@ fn cut(
     if !(v1 > v0 && u1 > u0) {
         return None;
     }
-    let level = cutter.level(m, (origin, direction), [v0, v1], tol)?;
+    let line = Ruled::new(origin, direction, range);
+    // The window's ends as places between the rows.
+    let (s0, s1) = (line.place(v0), line.place(v1));
+    let level = cutter.level(m, line.across(), [s0, s1], tol)?;
     let n = level.n;
-    let rows = [m.path(origin).ok()?, m.path(origin + direction).ok()?];
+    let rows = line.rows(m)?;
     let spans = spans_of(&rows, n, level.c)?;
     // The rounding of the rows' points and of the cutter's offset: what a value tested
     // against zero carries. The rows turn their points by the angle itself, rounded to its
@@ -534,11 +634,7 @@ fn cut(
     // reach: a ruling a hundred turns on is in the plane only to that (row PF3298). Whether a
     // whole ruling lies in the cutter is asked here only: `screw_cross` has no such question,
     // and leaves this to the wall's own bound.
-    let reach = [origin, origin + direction]
-        .iter()
-        .map(|p| p.to_vec().length())
-        .fold(level.reach, f64::max)
-        + (v0.abs().max(v1.abs()) * direction.length())
+    let reach = line.reach([v0, v1], level.reach)
         // The rows turn about the screw's origin and rise `pitch / tau` per radian, both
         // sizes they round at (row PF3364): an axis far from the origin, or a long lead.
         + m.origin().to_vec().length()
@@ -550,9 +646,13 @@ fn cut(
     let ctx = Ctx {
         spans: &spans,
         rows: &rows,
-        v: [v0, v1],
+        line,
+        v: [s0, s1],
         wall,
         n,
+        offset: level.c,
+        deviation: level.deviation,
+        lift: (m.axis().as_vec(), m.approx()),
         slack: tol - (wall.bound() + rounding + level.deviation),
         ext: Extent {
             cutter,
@@ -564,8 +664,8 @@ fn cut(
     // Apart: every patch point farther than the tolerance (and the net's bound, and the
     // level's deviation) on one side.
     let far = tol + wall.bound() + level.deviation;
-    if [v0, v1].iter().all(|&v| ctx.clear(v, far, 1.0))
-        || [v0, v1].iter().all(|&v| ctx.clear(v, far, -1.0))
+    if [s0, s1].iter().all(|&s| ctx.clear(s, far, 1.0))
+        || [s0, s1].iter().all(|&s| ctx.clear(s, far, -1.0))
     {
         return Some(Intersection::Empty);
     }
@@ -579,7 +679,7 @@ fn cut(
             continue;
         };
         let mid = 0.5 * (a + b);
-        let (q0, q1) = (ctx.q_at(v0, mid)?, ctx.q_at(v1, mid)?);
+        let (q0, q1) = (ctx.q_at(s0, mid)?, ctx.q_at(s1, mid)?);
         if !(q0 * q1 < 0.0) {
             continue;
         }
@@ -786,7 +886,7 @@ impl Placed {
             .map(|p| [p[0], p[1], p[2], 1.0])
             .collect();
         let (plane, _) = ext.plane()?;
-        let on_plane = on_plane(plane, &homogeneous, curve.knot_vector().clone())?;
+        let (on_plane, _) = on_plane(plane, &homogeneous, curve.knot_vector().clone())?;
         let on_wall = NurbsCurve::new(
             KnotVector::new(1, vec![d.min(), d.min(), d.max(), d.max()]).ok()?,
             vec![[self.u, d.min()], [self.u, d.max()]],
@@ -881,10 +981,18 @@ fn spans_of(rows: &[NurbsCurve<3>; 2], n: Vec3, c: [f64; 2]) -> Option<Vec<Span>
 struct Ctx<'a> {
     spans: &'a [Span],
     rows: &'a [NurbsCurve<3>; 2],
+    line: Ruled,
+    /// The window along the line, as places between the rows ([`Ruled::place`]).
     v: [f64; 2],
     wall: &'a Procedural,
     /// The level function's normal part: the plane's normal.
     n: Vec3,
+    /// Its constants on the rows at the places 0 and 1, and how far it may be off the cutter's
+    /// distance ([`Level`]).
+    offset: [f64; 2],
+    deviation: f64,
+    /// The screw's axis, and how far the net's lift along it is off the true one.
+    lift: (Vec3, f64),
     /// What the tolerance leaves past the curves' own error (the net's bound, the rounding
     /// and the level's deviation): how far a curve's end may stand from the true one.
     slack: f64,
@@ -909,13 +1017,13 @@ impl Ctx<'_> {
         Some((s, (t - s.t[0]) / (s.t[1] - s.t[0])))
     }
 
-    /// The row `v`'s signed distance from the plane at `t`.
+    /// The signed distance from the plane at `t` of the row at the place `v`.
     fn q_at(&self, v: f64, t: f64) -> Option<f64> {
         let (s, x) = self.locate(t)?;
         Some(at2(s.q(v), x) / at2(s.w, x))
     }
 
-    /// Whether the row `v` stands more than `far` from the plane on the side `sign` over
+    /// Whether the row at the place `v` stands more than `far` from the plane on the side `sign` over
     /// the whole turn, by the Bernstein coefficients of `sign q - far w`.
     fn clear(&self, v: f64, far: f64, sign: f64) -> bool {
         self.spans.iter().all(|s| {
@@ -1053,7 +1161,7 @@ impl Ctx<'_> {
         Some((cuts, rulings))
     }
 
-    /// The direction the curves run along at `p` on the wall at `(t, v)`: `n_first x
+    /// The direction the curves run along at `p` on the wall at its own `(t, v)`: `n_first x
     /// n_second`, the wall's normal read from the side `side` of `t`.
     fn along(&self, t: f64, v: f64, p: Point3, side: Approach) -> Option<Vec3> {
         let nw = self
@@ -1090,7 +1198,7 @@ impl Ctx<'_> {
         points: &mut Vec<IntersectionPoint>,
     ) -> Option<()> {
         // A whole ruling on a cone (a flank of the cone's own slope): the general way.
-        self.plane()?;
+        let (plane, _) = self.plane()?;
         let side = if above {
             Approach::Above
         } else {
@@ -1152,11 +1260,19 @@ impl Ctx<'_> {
         }
         for [va, vb] in pieces {
             let (pa, pb) = (at(va), at(vb));
+            // The net's own ruling: off the wall by the net's bound, off the plane by the more of
+            // its ends' distances.
+            let normal = plane.frame().z().as_vec();
+            let off = [pa, pb]
+                .map(|p| (p - plane.frame().origin()).dot(normal).abs())
+                .into_iter()
+                .fold(self.wall.bound(), f64::max);
+            let near = off + self.ext.rounding;
             for [s0, s1] in self.ext.clip_line(pa, pb)? {
-                out.push(IntersectionCurve::new(
+                out.push(IntersectionCurve::beside(
                     Curve::Line(Line::through(pa, pb).ok()?),
                     Extent1d::new(s0, s1)?,
-                    Contact::Transversal,
+                    near,
                 ));
             }
         }
@@ -1226,6 +1342,10 @@ impl Ctx<'_> {
             .collect();
         let last = pieces.len().checked_sub(1)?;
         let (mut sign, mut wall_sign) = (0.0, 0.0);
+        // How far the pieces as written stand from the net at their pcurves and off the level
+        // function: each weight is small near a ruling in the cutter, and what the coefficients
+        // are rounded by is divided by it ([`screw_gap`]).
+        let (mut off_net, mut off_level) = (0.0_f64, 0.0_f64);
         for (i, s) in pieces.iter().enumerate() {
             let [ta, tb] = s.t;
             let (lo, hi) = (a.max(ta), b.min(tb));
@@ -1233,7 +1353,7 @@ impl Ctx<'_> {
             // A ruling at an end: every coordinate vanishes there; divide by `t - t*`.
             let ruled = [i == 0 && ends[0], i == last && ends[1]];
             let part = part_of(&s.quartic(), x, ruled)?;
-            let wall = part_of(&s.pcurve(), x, ruled)?;
+            let wall = part_of(&s.pcurve(self.line.range), x, ruled)?;
             if sign == 0.0 {
                 sign = part.iter().map(|p| p[3]).sum::<f64>().signum();
                 wall_sign = wall.iter().map(|p| p[3]).sum::<f64>().signum();
@@ -1244,16 +1364,26 @@ impl Ctx<'_> {
                 return None;
             }
             let skip = usize::from(i > 0);
-            pts.extend(
-                part.iter()
-                    .skip(skip)
-                    .map(|p| [sign * p[0], sign * p[1], sign * p[2], sign * p[3]]),
-            );
-            on_wall.extend(
-                wall.iter()
-                    .skip(skip)
-                    .map(|p| [wall_sign * p[0], wall_sign * p[1], 0.0, wall_sign * p[3]]),
-            );
+            let part = part.iter().map(|p| p.map(|x| sign * x));
+            let wall = wall.iter().map(|p| p.map(|x| wall_sign * x));
+            pts.extend(part.skip(skip));
+            on_wall.extend(wall.skip(skip));
+            // Read as they are stored: a piece starts at the last one's end point.
+            let under = Under {
+                rows: [&s.oh, &s.dh],
+                w: &s.w,
+                t: s.t,
+                part: [lo, hi],
+                v: [self.line.range.min(), self.line.range.length()],
+            };
+            let off = screw_gap::off(
+                pts.last_chunk()?,
+                on_wall.last_chunk()?,
+                &under,
+                (self.n, self.offset),
+            )?;
+            off_net = off_net.max(off.wall);
+            off_level = off_level.max(off.level);
             knots.extend([hi; 4]);
             wall_knots.extend([hi; 3]);
         }
@@ -1281,14 +1411,35 @@ impl Ctx<'_> {
         let wall_knots: Vec<f64> = wall_knots.iter().map(|&k| (k - a) * scale).collect();
         let weights: Vec<f64> = pts.iter().map(|p| p[3]).collect();
         let weighted: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], p[2]]).collect();
+        let rounding = self.ext.rounding;
+        // The pcurves' gaps, with the rounding of reading the curves at a parameter: the wall's
+        // lands on the net near the curve's point, the net within its bound of the definition;
+        // the plane's is the plane's own chart of the curve (a cone's is not given: module docs).
+        let wall_gap = self.wall.bound() + off_net + rounding;
         let on_plane = match self.plane() {
-            Some((plane, _)) => Some(on_plane(
-                plane,
-                &pts,
-                KnotVector::new(4, knots.clone()).ok()?,
-            )?),
+            Some((plane, _)) => {
+                let (chart, points) =
+                    on_plane(plane, &pts, KnotVector::new(4, knots.clone()).ok()?)?;
+                Some((
+                    chart,
+                    screw_gap::off_plane(plane, &pts, &points)? + rounding,
+                ))
+            }
             None => None,
         };
+        // How far the curve stands from the two surfaces. From the cone: what the level function
+        // reads at the curve, which is off the cone's distance by its deviation and by how far
+        // the curve stands from the wall's own profile.
+        let near = match &on_plane {
+            Some((_, gap)) => wall_gap.max(*gap),
+            None => wall_gap + off_level + self.deviation,
+        };
+        if !(near <= self.ext.tol) {
+            return None;
+        }
+        let to_branch = on_plane
+            .as_ref()
+            .and_then(|(_, gap)| self.to_branch(&pieces, off_net + rounding, *gap));
         let curve =
             NurbsCurve::from_homogeneous(KnotVector::new(4, knots).ok()?, weighted, weights)
                 .ok()?;
@@ -1305,7 +1456,7 @@ impl Ctx<'_> {
         let (p, dp) = (Point3::from_array(p), Vec3::from_array(dp));
         let [o, d] = self.rows_at(mid, Approach::Above)?;
         let r = d - o;
-        let v = (p - o).dot(r) / r.dot(r);
+        let v = self.line.at((p - o).dot(r) / r.dot(r));
         let forward = self.along(mid, v, p, Approach::Above)?.dot(dp);
         if !(forward.abs() > 0.0) {
             return None;
@@ -1317,20 +1468,17 @@ impl Ctx<'_> {
             (
                 curve.reversed(),
                 on_wall.reversed(),
-                on_plane.map(|c| c.reversed()),
+                on_plane.map(|(c, gap)| (c.reversed(), gap)),
             )
         };
         let curve = Arc::new(curve);
-        // The wall's pcurve lands on the net at the curve's point to rounding, the net within
-        // its bound of the definition; the plane's is the plane's own chart of the curve (a
-        // cone's is not given: module docs).
         let on_wall = Some(GivenPcurve {
             curve: on_wall,
-            gap: Length::from_mm(self.wall.bound() + self.ext.rounding),
+            gap: Length::from_mm(wall_gap),
         });
-        let on_plane = on_plane.map(|curve| GivenPcurve {
+        let on_plane = on_plane.map(|(curve, gap)| GivenPcurve {
             curve,
-            gap: Length::from_mm(self.ext.rounding),
+            gap: Length::from_mm(gap),
         });
         let pcurves = match self.order {
             Order::PlaneSecond => [on_wall, on_plane],
@@ -1344,10 +1492,44 @@ impl Ctx<'_> {
             };
             out.push(IntersectionCurve {
                 pcurves: pcurves.clone(),
-                ..IntersectionCurve::new(Curve::Nurbs(curve.clone()), span, Contact::Transversal)
+                to_branch,
+                ..IntersectionCurve::beside(Curve::Nurbs(curve.clone()), span, near)
             });
         }
         Some(())
+    }
+
+    /// How far a plane's section over `pieces` stands at most from the true one (module docs, "How
+    /// far off the true section"): `off_net` mm from the net at its pcurve, `off_plane` from the
+    /// plane. `None` where a ruling may run along the plane.
+    fn to_branch(&self, pieces: &[&Span], off_net: f64, off_plane: f64) -> Option<Length> {
+        const UP: f64 = 1.0 + 64.0 * f64::EPSILON;
+        let (k, lift) = self.lift;
+        let (o, d) = (self.line.ends[0], self.line.ends[1]);
+        let long = (d - o).length();
+        // The rulings' slope against the axis, the same at every turn, and against the plane.
+        let (up, nk) = ((d - o).dot(k) / long, self.n.dot(k));
+        let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+        for s in pieces {
+            for ((&go, &gd), &w) in s.go.iter().zip(&s.gd).zip(&s.w) {
+                let (x, e) = ((gd - go) / (w * long), self.ext.rounding / (w * long));
+                (least, most) = (least.min(x - e), most.max(x + e));
+            }
+        }
+        if !(least > 0.0 || most < 0.0) {
+            return None;
+        }
+        let along = [least, most]
+            .map(|s| {
+                let x = nk / s - up;
+                (x * x + (1.0 - up * up).max(0.0)).sqrt()
+            })
+            .into_iter()
+            .fold(0.0, f64::max);
+        let rest = (self.wall.bound() - lift).max(0.0) + off_net;
+        let off = lift * along + (rest + off_plane) / least.abs().min(most.abs()) + rest;
+        let off = off * UP + 64.0 * f64::EPSILON * lift;
+        off.is_finite().then(|| Length::from_mm(off))
     }
 }
 
@@ -1554,11 +1736,15 @@ fn local(plane: &Plane, p: Point3) -> [f64; 2] {
 
 /// The plane's pcurve of the section with homogeneous points `pts` on the curve's `knots`:
 /// the plane's uv of a point is affine in it, so the image of each homogeneous point
-/// `(P w, w)` is `((P w - o w) . x, (P w - o w) . y, w)`, exact to rounding.
-fn on_plane(plane: &Plane, pts: &[[f64; 4]], knots: KnotVector) -> Option<NurbsCurve<2>> {
+/// `(P w, w)` is `((P w - o w) . x, (P w - o w) . y, w)`. With the pcurve, its homogeneous points.
+fn on_plane(
+    plane: &Plane,
+    pts: &[[f64; 4]],
+    knots: KnotVector,
+) -> Option<(NurbsCurve<2>, Vec<[f64; 2]>)> {
     let f = plane.frame();
     let (o, x, y) = (f.origin().to_vec(), f.x().as_vec(), f.y().as_vec());
-    let weighted = pts
+    let weighted: Vec<[f64; 2]> = pts
         .iter()
         .map(|p| {
             let r = Vec3::new(p[0], p[1], p[2]) - o * p[3];
@@ -1566,7 +1752,8 @@ fn on_plane(plane: &Plane, pts: &[[f64; 4]], knots: KnotVector) -> Option<NurbsC
         })
         .collect();
     let weights = pts.iter().map(|p| p[3]).collect();
-    NurbsCurve::from_homogeneous(knots, weighted, weights).ok()
+    let curve = NurbsCurve::from_homogeneous(knots, weighted.clone(), weights).ok()?;
+    Some((curve, weighted))
 }
 
 /// Whether the curve with Bezier `spans` over the breakpoints `knots` moves strictly away

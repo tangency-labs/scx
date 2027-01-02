@@ -30,7 +30,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
-use crate::angle_line::{AngleLine2, AngleWave2};
+use crate::angle_line::{AngleAxis, AngleLine2, AngleWave2};
 use crate::boost_line::BoostLine2;
 use crate::chart::OnChart;
 use crate::conic::{Circle, Circle2, Ellipse, Ellipse2};
@@ -863,9 +863,9 @@ impl Curve2 {
     /// [`Curve2::enclose_boxed_over`], and no wider than what the curve's own numbers say
     /// exactly, so that a pcurve along its surface's end is not taken past it by an enclosure's
     /// rounding. A NURBS curve with no weights keeps within its control points, a line at the
-    /// coordinate it does not move along. A rational curve is its weighted points over its
-    /// weights, and those products are rounded where it is made, so its control points do not
-    /// bound it: its enclosure stands.
+    /// coordinate it does not move along, an [`AngleLine2`] of no rate at its other one.
+    /// A rational curve is its weighted points over its weights, and those products are rounded
+    /// where it is made, so its control points do not bound it: its enclosure stands.
     #[must_use]
     pub fn enclose_held_over(&self, a: f64, b: f64) -> Point2<Ivl> {
         let near = self.enclose_boxed_over(a, b);
@@ -873,6 +873,13 @@ impl Curve2 {
             Self::Line(line) => {
                 let (o, d) = (line.origin(), line.direction());
                 [(o.x, d.x), (o.y, d.y)].map(|(o, d)| (d == 0.0).then_some(Ivl::from(o)))
+            }
+            Self::AngleLine(c) if c.rate() == 0.0 => {
+                let other = Some(Ivl::from(c.other()));
+                match c.axis() {
+                    AngleAxis::U => [None, other],
+                    AngleAxis::V => [other, None],
+                }
             }
             Self::Nurbs(n)
                 if n.domain().min() <= a && b <= n.domain().max() && !n.is_rational() =>
@@ -1068,10 +1075,28 @@ pub(crate) mod tests {
     use scx_nurbs::KnotVector;
     use scx_testkit::sample::{self, Knots, Spec, Weights};
 
-    use crate::angle_line::AngleAxis;
     use crate::arcs::Arcs;
 
     const SIDES: [Approach; 2] = [Approach::Below, Approach::Above];
+
+    /// An angle line of no rate is held at its other coordinate, to the bit; one with a rate is not.
+    #[test]
+    fn an_angle_line_is_held_at_the_coordinate_it_does_not_move_along() {
+        let arcs = Arcs::half();
+        for axis in [AngleAxis::U, AngleAxis::V] {
+            for (other, rate) in [(-1.0, 0.0), (0.7, 0.0), (0.0, 0.0), (0.7, 1e-16)] {
+                let line = AngleLine2::new(arcs, axis, 0.2, Sense::Forward, other, rate).unwrap();
+                let at = Curve2::AngleLine(line).enclose_held_over(0.1, 0.9);
+                let (moves, still) = match axis {
+                    AngleAxis::U => (at.x, at.y),
+                    AngleAxis::V => (at.y, at.x),
+                };
+                assert!(moves.hi - moves.lo > 0.1, "{moves:?}");
+                let held = still.lo == other && still.hi == other;
+                assert_eq!(held, rate == 0.0, "{other} {rate}: {still:?}");
+            }
+        }
+    }
 
     /// A segment stored as a NURBS curve is its line by the same parameter: over knots that do
     /// not start at 0 or run the segment's length, either way along it, from any part of it,

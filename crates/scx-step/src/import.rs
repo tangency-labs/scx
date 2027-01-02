@@ -258,8 +258,8 @@ pub enum BuildError {
     },
     /// An edge whose vertices are the same point of a curve that does not close, or two
     /// vertices at the same parameter of one: an edge of no length. Also a `POLY_LOOP` of
-    /// fewer than three points or with a side of no length, and a `FACE` whose polygons have no
-    /// area to give it a plane, or next to none.
+    /// fewer than three points or with a side thinner than the document's resolution, and a
+    /// `FACE` whose polygons have no area to give it a plane, or next to none.
     Degenerate {
         /// The `EDGE_CURVE` (or the `POLY_LOOP`, or the `FACE`).
         edge: u64,
@@ -727,7 +727,8 @@ impl std::error::Error for AreaFault {}
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DirectrixFault {
-    /// The path is not a chain of lines and circular arcs or a supported single curve for a solid disc.
+    /// The path is not all of curves that a disc is swept along: lines, circular arcs, parts of an ellipse
+    /// or of a parabola, and splines of degree 2 or 3.
     Kind,
     /// It has a corner where this curve of it starts: its direction turns there by this angle, in
     /// radians.
@@ -735,6 +736,13 @@ pub enum DirectrixFault {
     /// The disc reaches the minimum radius of curvature (mm) of a smooth path, or goes past
     /// the centre of an arc (up to it in half a turn or more).
     Tight(f64),
+    /// The wall passed the distance bound, but freedom from folds was not proved.
+    FoldUndecided {
+        /// Smallest radius of curvature (mm) found at the stations of this run.
+        bend: f64,
+        /// Parameter of the run at that station.
+        parameter: f64,
+    },
     /// The swept wall could not be bounded within the allowed distance.
     Wall,
     /// The parameters that the disc is swept between are not all on it, or are more than a whole
@@ -751,9 +759,12 @@ impl DirectrixFault {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Kind => ErrorKind::Unsupported,
-            Self::Corner(_) | Self::Tight(_) | Self::Wall | Self::Outside | Self::Unsure => {
-                ErrorKind::Refused
-            }
+            Self::Corner(_)
+            | Self::Tight(_)
+            | Self::FoldUndecided { .. }
+            | Self::Wall
+            | Self::Outside
+            | Self::Unsure => ErrorKind::Refused,
         }
     }
 
@@ -764,6 +775,7 @@ impl DirectrixFault {
             Self::Kind => "step_directrix_kind",
             Self::Corner(_) => "step_directrix_corner",
             Self::Tight(_) => "step_directrix_tight",
+            Self::FoldUndecided { .. } => "step_directrix_fold_undecided",
             Self::Wall => "step_directrix_wall",
             Self::Outside => "step_directrix_outside",
             Self::Unsure => "step_directrix_unsure",
@@ -775,7 +787,7 @@ impl fmt::Display for DirectrixFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Kind => f.write_str(
-                "expected lines and circular arcs, or a full ellipse, one piece of a parabola or one piece of a cubic for a solid disc",
+                "expected a path of lines, circular arcs, parts of an ellipse or of a parabola, and splines of degree 2 or 3",
             ),
             Self::Corner(angle) => write!(
                 f,
@@ -787,6 +799,10 @@ impl fmt::Display for DirectrixFault {
                     "the disc reaches or exceeds the path’s radius of curvature of {radius} mm"
                 )
             }
+            Self::FoldUndecided { bend, parameter } => write!(
+                f,
+                "could not rule out a fold at the tightest sampled bend (radius {bend} mm at parameter {parameter})"
+            ),
             Self::Wall => f.write_str(
                 "the distance to the true swept wall could not be bounded within tolerance",
             ),
@@ -1330,10 +1346,14 @@ pub enum Note {
     /// equal coordinates): it has no length in any document. Such an edge that goes with a face
     /// left out ([`Self::SliverDropped`]) is noted where another face's loop has it at another
     /// corner, or with an orientation that cannot be read: the file is wrong there.
+    ///
+    /// Also a side of a `POLY_LOOP` thinner than the document's resolution, whatever accuracy the
+    /// file states: its two points are one corner, under the lower entity number, in every face.
     EdgeCollapsed {
-        /// The `EDGE_CURVE`.
+        /// The `EDGE_CURVE`, or the first `POLY_LOOP` with the side.
         edge: u64,
-        /// Its two `VERTEX_POINT`s, as the file lists them (the same twice where it lists one).
+        /// Its two `VERTEX_POINT`s, as the file lists them (the same twice where it lists one), or
+        /// the side's two `CARTESIAN_POINT`s, the lower entity number first.
         vertices: [u64; 2],
     },
     /// With gaps closed: two vertices of a face within the allowance of each other cut a closed curve
@@ -1633,6 +1653,16 @@ pub enum Note {
         /// The faces refused alone and left out.
         left_out: usize,
     },
+    /// The gaps of an open surface model could not be closed: it is the sheet as the file wrote it,
+    /// its faces not joined. [`Built::unsewn`] holds why. A sewing that was stopped or whose budget
+    /// ran out is never told so: the body is refused, as [`BuildError::Cancelled`] or
+    /// [`BuildError::Exhausted`].
+    NotSewn {
+        /// The body.
+        body: u64,
+        /// The face the refusal is at; `None` where it names none.
+        face: Option<u64>,
+    },
     /// A raise past `MAX_ACCURACY_RATIO` of the resolution: made, but the entity is
     /// coarser than the kernel's accuracy policy keeps.
     PastRatio {
@@ -1793,6 +1823,11 @@ pub struct Built {
     /// [`build_as_surfaces`](crate::build_as_surfaces)); `None` for a body built as the file
     /// wrote it.
     pub surfaces: Option<AsSurfaces>,
+    /// Why the gaps of an open surface model could not be closed
+    /// ([`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps)): the body is the sheet as the
+    /// file wrote it, with a [`Note::NotSewn`] that names the face. `None` where they were closed, and
+    /// where that wasn't asked. Never a stop or a budget that ran out: those refuse the body.
+    pub unsewn: Option<Box<BuildError>>,
     /// The face before each one whose number is unused ([`Self::face_numbers`]), `None` for the
     /// first of the body: in the order of the ids.
     pub(crate) unused_numbers: Vec<Option<FaceId>>,

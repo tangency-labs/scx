@@ -29,6 +29,7 @@
 //!    past the pin's largest tolerance (1 mm) is built and recorded, not refused: the body
 //!    carries it as the entity's accuracy, and the import check names an entity that
 //!    accuracy swallows.
+//!    Before that, a seam past the zone off its one surface is laid on it (module `laid`).
 //! 3. **Faces.** Loops are given relative to the surface's natural normal and written by
 //!    the exact pcurve writer, with a collapsed edge where a loop passes a pole. A use the
 //!    closed forms do not give is the certified uv line of a B-spline face's net where its
@@ -86,6 +87,7 @@ use crate::{GapKind, ProvedTo, Raise, ShellRole, SolidOrSheet, Uncertainty};
 mod extend;
 mod hollows;
 mod ids;
+mod laid;
 mod onto_seam;
 mod passes;
 mod pieces;
@@ -627,6 +629,8 @@ pub struct Assembler<'a> {
     kept_on_one: Vec<BuildError>,
     /// The edges of a solid kept with a wide gap ([`Assembled::kept_wide`]).
     kept_wide: Vec<BuildError>,
+    /// [`Self::size`] before the first seam was laid on its wall.
+    drawn: Option<f64>,
     /// Each solid shell built as pieces ([`pieces`]): its entity and the index in `faces` of
     /// a face of each piece.
     split: Vec<(u64, Vec<usize>)>,
@@ -756,6 +760,7 @@ impl<'a> Assembler<'a> {
             kept_past: None,
             kept_on_one: Vec::new(),
             kept_wide: Vec::new(),
+            drawn: None,
             split: Vec::new(),
             body: None,
         }
@@ -856,8 +861,12 @@ impl<'a> Assembler<'a> {
     }
 
     /// The body's size: the diagonal of the box of its edges (and of the whole body's
-    /// vertices, [`Self::within_body`]); `None` with no edge.
+    /// vertices, [`Self::within_body`]); `None` with no edge. As the file draws them: a seam laid on
+    /// its wall ([`Self::lay_seams`]) does not make the body larger, nor the gaps it may have wider.
     fn size(&self) -> Option<f64> {
+        if self.drawn.is_some() {
+            return self.drawn;
+        }
         self.edges
             .iter()
             .filter_map(edge_in_box)
@@ -1821,6 +1830,7 @@ impl<'a> Assembler<'a> {
         // its seams and gaps are read on it.
         self.settle_lunes();
         self.seams(budget, cx.stop)?;
+        self.lay_seams(budget, cx.stop)?;
         self.gaps(budget, cx.stop)?;
         self.pole_meridians(budget, cx.stop)?;
         self.pieces();

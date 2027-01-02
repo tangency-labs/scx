@@ -25,23 +25,29 @@
 //!   settles that (rule 3), as the cube's top chamfers past its upright ones are built
 //!   (`pin_move_pm1_2c.rs`), and as a round beside a chamfered narrow end is, whose two cuts
 //!   share no volume (row `PF8446`).
+//! - The body goes on past `E` at `v'`: `F` leaves `E`'s plane there on its outer side, along `F`'s
+//!   edge on `G`. Where `F` turns back instead, as an end wall that leans out less above a bend
+//!   (#4681), the body is on the inner side of `E`'s plane there, and a cap at `v'` square to `t` would
+//!   leave a stub of the edge's corner (rule 3). One flush on `F` is the same end, unless the wall comes out past
+//!   `F`'s plane within the section ([`comes_out`]): that wall bends twice, and ends on `E`'s plane too. A step
+//!   along the edge past `F` is a still narrower end instead, whose front `F` is.
 //! - (1) The cap lies flush on `F` where `F` crosses the run-out. Its plane through
 //!   `v'` must stay past `v`'s section plane over the whole section, so it never cuts the
 //!   chain's own run before its end: across the section's widest span `s` the plane leans
 //!   back by at most `s sqrt(1 - c^2) / c` along `t`, `c = |n . t|`, so it is taken where
 //!   `d c >= s sqrt(1 - c^2)`. A face along the run-out (`c = 0`) never caps. The cap lies
 //!   flush on `F` and adds no plane of its own.
-//! - (2) Otherwise the cap is the plane through `v'` square to `t`: the blend ends flat
-//!   where `E` ends. A round takes it only where `F` turns back out of `E`, so that the body
-//!   goes on past `E` as a narrower end (row `PF8133`, the pin's `narrow_end_cap_section`,
-//!   #33634), and either cap only past an `E` known to be a plane: a curved end cuts the round
-//!   itself. Where `F` turns away from the round instead, nothing of the body stands beside
-//!   the run-out, and a cap would leave a stub of the edge's corner: the round runs on there
-//!   ([`crate::crease`]'s `line_cap`).
+//! - (2) Otherwise, where the body goes on past `E`, the cap is the plane through `v'` square to `t`: the
+//!   blend ends flat where `E` ends (row `PF8133`, the pin's `narrow_end_cap_section`, #33634). A round takes
+//!   either cap only past an `E` known to be a plane: a curved end cuts the round itself.
 //!   A curved `F` is read by its normal at `v'` and takes this cap alone, where it leaves `E` at
 //!   a corner (row `PF8446`): its plane there is no face of the body to lie flush on.
-//! - (3) Where no edge of `E` from `v` ends inside the band, or the face beyond is not one
-//!   plane square to `G` or leaning back, the pin's cut on `E`'s plane stands (the caller's).
+//!   Where `F` stands across the run-out and leans out further than `E`, an end wall that bends, the
+//!   finished blend is taken on up `F` from this cap, where a run-on is built there ([`crate::crease::rising`], #3610).
+//! - (3) Where no edge of `E` from `v` ends inside the band, neither cap is taken, or the face beyond is not one plane square to `G` or leaning back, the pin's cut on `E`'s plane
+//!   stands (the caller's).
+//! - `E` is the whole flat wall, in however many faces it lies side by side along `G`: a line in a plane
+//!   ends nothing ([`straight_on`], #4597), so `v'` and `F` are read where the last of them ends.
 //! - An end that meets another chamfer of the same request across `E`
 //!   ([`crate::plan::Earlier::ends`], row `PF7628`) is not read here: the two chamfers are one
 //!   corner past `E`, and a cap would leave a stub proud of the other. The pin's cut stands.
@@ -50,9 +56,10 @@
 //! chamfer the face at `v'` is the boss's side, along the run-out.
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::flat::Flats;
+use crate::flat::{Flats, Halt};
 use crate::runout::leaving;
 
 /// The cosine past which the face beyond the end face bevels the support (module docs): no
@@ -91,16 +98,22 @@ pub(crate) struct EndSection {
 ///
 /// # Errors
 ///
-/// A NURBS face to read as a plane first ([`Flats::plane`]), where the operation `promotes` nets
-/// to the planes they are: asked again, the answer is a plane's (row `PF8133`).
+/// [`BeyondWhy::Read`]: a NURBS face to read as a plane first ([`Flats::plane`]), where the operation
+/// `promotes` nets to the planes they are: asked again, the answer is a plane's (row `PF8133`). The budget's
+/// and the stop's.
 pub(crate) fn run_out(
     body: &Brep,
     sec: &EndSection,
     end: FaceId,
     (flats, promotes): (&Flats, bool),
     tol: f64,
-) -> Result<Option<RunOut>, FaceId> {
-    let facing = |f: FaceId| flats.facing_read(body, f, promotes);
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<RunOut>, BeyondWhy> {
+    let facing = |f: FaceId| {
+        flats
+            .facing_read(body, f, promotes)
+            .map_err(BeyondWhy::Read)
+    };
     let (v, pv) = sec.vertex;
     let t = sec.out;
     // a wall the edge runs into (its concave side edge under a convex blend) is no narrow end:
@@ -120,7 +133,7 @@ pub(crate) fn run_out(
     let Some(vx) = body.vertex(v) else {
         return Ok(None);
     };
-    for e in vx.edges() {
+    'edges: for e in vx.edges() {
         if e.id() == sec.edge {
             continue;
         }
@@ -137,29 +150,44 @@ pub(crate) fn run_out(
             continue;
         };
         let [a, b] = e.ends();
-        let far = if a == v { b } else { a };
-        let Some(q) = body.vertex(far).map(scx_brep::Vertex::point) else {
-            continue;
+        let mut far = if a == v { b } else { a };
+        // the last face of the flat wall `end` is one of
+        let mut wall = end;
+        let (d, q) = loop {
+            let Some(q) = body.vertex(far).map(scx_brep::Vertex::point) else {
+                continue 'edges;
+            };
+            let d = (q - pv).dot(t);
+            if d.is_nan() || d <= tol {
+                continue 'edges;
+            }
+            let (p, w) = (square(q - pv), square(leg));
+            let ww = w.dot(w);
+            if ww.is_nan() || ww <= 0.0 {
+                continue 'edges;
+            }
+            let lam = p.dot(w) / ww;
+            // a far end in line with the blended edge leaves the band no width there
+            if !(lam > 0.0 && lam < 1.0 && p.length() > tol && (p - w * lam).length() <= tol) {
+                continue 'edges;
+            }
+            let pay = |n| crate::flat::pay(n, budget, stop);
+            match straight_on(body, (wall, g), far, pay)? {
+                // (each step goes on along one line, so none comes back)
+                Some(on) if on.straight && out.is_some() => {
+                    if facing(g)?.is_none() || facing(on.face)?.is_none() {
+                        break (d, q);
+                    }
+                    (wall, far) = (on.face, on.end);
+                }
+                _ => break (d, q),
+            }
         };
-        let d = (q - pv).dot(t);
-        if d.is_nan() || d <= tol {
-            continue;
-        }
-        let (p, w) = (square(q - pv), square(leg));
-        let ww = w.dot(w);
-        if ww.is_nan() || ww <= 0.0 {
-            continue;
-        }
-        let lam = p.dot(w) / ww;
-        // a far end in line with the blended edge leaves the band no width there
-        if !(lam > 0.0 && lam < 1.0 && p.length() > tol && (p - w * lam).length() <= tol) {
-            continue;
-        }
-        // the faces at v' other than `end` and `G`
+        // the faces at v' other than the wall's and `G`
         let mut beyond: Vec<FaceId> = Vec::new();
         for e2 in body.vertex(far).iter().flat_map(|x| x.edges()) {
             for f in e2.fins() {
-                if f.face != end && f.face != g && !beyond.contains(&f.face) {
+                if f.face != wall && f.face != g && !beyond.contains(&f.face) {
                     beyond.push(f.face);
                 }
             }
@@ -191,10 +219,17 @@ pub(crate) fn run_out(
         let c = nf.dot(t).abs();
         let on_face = (plane.is_some() && c > 0.0 && d * c >= s * (1.0 - c * c).max(0.0).sqrt())
             .then_some((*f, nf));
-        // (2) otherwise the plane through v' square to the run-out
-        if sec.round && on_face.is_none() && !out.is_some_and(|n| goes_on(body, n, *f, g, far)) {
+        // (3) the body turns back past the wall: what of it is there lies on the inner side of `end`'s plane,
+        // which cuts the blend. So it is where `F` would cap it, but the wall comes out past `F` within the section
+        if out.is_some_and(|n| !goes_on(body, n, *f, g, far))
+            && (on_face.is_none() || {
+                let pay = |n| crate::flat::pay(n, budget, stop);
+                comes_out(body, (*f, g), (v, far), (t, nf, square(leg)), tol, pay)?
+            })
+        {
             return Ok(None);
         }
+        // (2) otherwise the plane through v' square to the run-out
         let (on, mut normal) = on_face.map_or((None, t), |(f, n)| (Some(f), n));
         if normal.dot(t) > 0.0 {
             normal *= -1.0;
@@ -222,6 +257,259 @@ pub(crate) fn runs_past(body: &Brep, edge: EdgeId, v: VertexId, end: FaceId, tol
                 .vertex(if a == v { b } else { a })
                 .is_some_and(|w| (vx.point() - w.point()).dot(d) > tol)
     })
+}
+
+/// Whether an end wall comes out past the plane of its face `f` (outward normal `nf`), farther along the support
+/// `side` than `far`, where `f` begins, and within the section's width `across` on it. `false` where it comes out
+/// along the blended edge, `t`: a narrower end stands there, and `f` is its front. Each edge is read by its ends.
+/// `v` is the blended edge's end, and `pay` is asked before each edge is read.
+///
+/// # Errors
+///
+/// `pay`'s.
+// perf: #4681: three edges at the end of each face beside the section, for a cap on a wall that turns back
+fn comes_out<E>(
+    body: &Brep,
+    (f, side): (FaceId, FaceId),
+    (v, far): (VertexId, VertexId),
+    (t, nf, across): (Vec3, Vec3, Vec3),
+    tol: f64,
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<bool, E> {
+    let place = |w: VertexId| body.vertex(w).map(scx_brep::Vertex::point);
+    let (Some(pv), Some(foot)) = (place(v), place(far)) else {
+        return Ok(false);
+    };
+    // where `f` ends on the support
+    let mut end = None;
+    for e in body.vertex(far).iter().flat_map(|x| x.edges()) {
+        pay(1)?;
+        let on = |x: FaceId| e.fins().any(|u| u.face == x);
+        if on(f) && on(side) {
+            let [a, b] = e.ends();
+            end = Some(if a == far { b } else { a });
+        }
+    }
+    let Some(mut at) = end else {
+        return Ok(false);
+    };
+    let mut wall = f;
+    // (the side's loop comes back to `v`)
+    while at != v && at != far {
+        let Some(p) = place(at) else {
+            return Ok(false);
+        };
+        // how far over the section, whose whole width is 1
+        let over = |q: Point3| (q - pv).dot(across) / across.dot(across);
+        let left = 1.0 - over(p);
+        if left.is_nan() || left * across.length() <= tol {
+            return Ok(false);
+        }
+        let Some(on) = straight_on(body, (wall, side), at, &mut pay)? else {
+            return Ok(false);
+        };
+        let Some(q) = place(on.end) else {
+            return Ok(false);
+        };
+        // the edge as far as the section goes
+        let (run, wide) = (q - p, over(q) - over(p));
+        let run = if wide > left {
+            run * (left / wide)
+        } else {
+            run
+        };
+        if (p + run - foot).dot(nf) > tol {
+            let along = run.cross(t).length() <= crate::crease::SMOOTH * run.length();
+            return Ok(!along);
+        }
+        (wall, at) = (on.face, on.end);
+    }
+    Ok(false)
+}
+
+/// The face past a wall's along a support ([`straight_on`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct On {
+    pub(crate) face: FaceId,
+    /// The far end of its edge on the support.
+    pub(crate) end: VertexId,
+    /// Whether that edge goes straight on from the wall's. Two flat faces are then in one plane: they share this
+    /// line and the edge between them.
+    pub(crate) straight: bool,
+}
+
+/// What follows the face `wall` along the face `side` at the corner `far` of both; `None` where other than three
+/// edges meet there, or an edge is not read. `pay` is asked before each edge is read.
+///
+/// # Errors
+///
+/// `pay`'s.
+pub(crate) fn straight_on<E>(
+    body: &Brep,
+    (wall, side): (FaceId, FaceId),
+    far: VertexId,
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<On>, E> {
+    let (mut back, mut next) = (None, None);
+    let mut count = 0_u32;
+    for e in body.vertex(far).iter().flat_map(|x| x.edges()) {
+        pay(1)?;
+        count += 1;
+        if count > 3 {
+            return Ok(None);
+        }
+        let on = |f: FaceId| e.fins().any(|u| u.face == f);
+        if !on(side) {
+            continue;
+        }
+        let Some(to) = leaving(body, e.id(), far) else {
+            return Ok(None);
+        };
+        if on(wall) {
+            back = Some(to);
+        } else {
+            let [a, b] = e.ends();
+            let end = if a == far { b } else { a };
+            let face = e.fins().map(|u| u.face).find(|f| *f != side);
+            next = face.map(|f| (f, end, to));
+        }
+    }
+    let (Some(back), Some((face, end, to)), 3) = (back, next, count) else {
+        return Ok(None);
+    };
+    let straight = back.dot(to) < 0.0 && back.cross(to).length() <= crate::crease::SMOOTH;
+    Ok(Some(On {
+        face,
+        end,
+        straight,
+    }))
+}
+
+/// The flat faces that go on in the planes of the flat faces an edge of the supports `sides` ends on at `v`, along
+/// either support ([`straight_on`]): the rest of its end wall, where lines part it. `flat` tells a flat face, and
+/// `pay` is asked before each edge is read.
+///
+/// # Errors
+///
+/// `pay`'s.
+// perf: #4597: the edges at the end, and three at the end of each face in line
+pub(crate) fn rest_of_wall<E>(
+    body: &Brep,
+    (v, sides): (VertexId, [FaceId; 2]),
+    mut flat: impl FnMut(FaceId) -> bool,
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<FaceId>, E> {
+    let mut rest = Vec::new();
+    for e in body.vertex(v).iter().flat_map(|x| x.edges()) {
+        pay(1)?;
+        let on = |f: FaceId| e.fins().any(|u| u.face == f);
+        let Some(side) = sides.into_iter().find(|f| on(*f)) else {
+            continue;
+        };
+        let Some(mut wall) = e.fins().map(|u| u.face).find(|f| !sides.contains(f)) else {
+            continue;
+        };
+        if !flat(side) || !flat(wall) {
+            continue;
+        }
+        let [a, b] = e.ends();
+        let mut far = if a == v { b } else { a };
+        while let Some(on) = straight_on(body, (wall, side), far, &mut pay)? {
+            if !on.straight || !flat(on.face) || on.end == v {
+                break;
+            }
+            rest.push(on.face);
+            (wall, far) = (on.face, on.end);
+        }
+    }
+    Ok(rest)
+}
+
+/// Whether a convex blend's rail on the face `side`, `foot` from the end `v` of the blended edge square to
+/// it, where the edge runs out along `out`, passes the far corner of the end face `end`, and as far as the rail
+/// reaches from there flat faces go on in `end`'s plane, or one turns back from it. Nothing of the body stands
+/// out of that plane beside the rail then, and the blend ends on it (module docs, rule 3), as where the rail
+/// runs out.
+///
+/// # Errors
+///
+/// [`BeyondWhy::Read`]: a NURBS face to read as a plane first; the budget's and the stop's.
+pub(crate) fn turns_back(
+    body: &Brep,
+    (v, out, foot): (VertexId, Vec3, Vec3),
+    (end, side): (FaceId, FaceId),
+    (flats, promotes): (&Flats, bool),
+    tol: f64,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, BeyondWhy> {
+    let Some(vx) = body.vertex(v) else {
+        return Ok(false);
+    };
+    // how deep a point lies from the edge, against the rail's depth
+    let deep = foot.length();
+    let depth = |w: VertexId| {
+        let p = body.vertex(w)?.point();
+        Some((p - vx.point()).dot(foot) / deep)
+    };
+    let mut corner = None;
+    for e in vx.edges() {
+        crate::flat::pay(1, budget, stop)?;
+        let on = |f: FaceId| e.fins().any(|u| u.face == f);
+        if on(end) && on(side) {
+            let [a, b] = e.ends();
+            corner = Some(if a == v { b } else { a });
+        }
+    }
+    let Some(mut far) = corner else {
+        return Ok(false);
+    };
+    let inside = |w: VertexId| depth(w).is_some_and(|d| d > tol && d < deep - tol);
+    if !inside(far) {
+        return Ok(false);
+    }
+    let facing = |f: FaceId| {
+        flats
+            .facing_read(body, f, promotes)
+            .map_err(BeyondWhy::Read)
+    };
+    let mut wall = end;
+    loop {
+        let pay = |n| crate::flat::pay(n, budget, stop);
+        let Some(on) = straight_on(body, (wall, side), far, pay)? else {
+            return Ok(false);
+        };
+        let reaches = depth(on.end).is_some_and(|d| d >= deep - tol);
+        if !(reaches || on.straight && inside(on.end)) {
+            return Ok(false);
+        }
+        let (Some(n), Some(_), Some(_)) = (facing(end)?, facing(side)?, facing(on.face)?) else {
+            return Ok(false);
+        };
+        // a wall the edge runs into has the body on past it
+        if n.dot(out) <= 0.0 {
+            return Ok(false);
+        }
+        if reaches {
+            return Ok(on.straight || !goes_on(body, n, on.face, side, far));
+        }
+        // (each step goes on along one line, so none comes back)
+        (wall, far) = (on.face, on.end);
+    }
+}
+
+/// Why [`run_out`] or [`turns_back`] does not tell.
+#[derive(Debug)]
+pub(crate) enum BeyondWhy {
+    /// A NURBS face is to be read as a plane first.
+    Read(FaceId),
+    /// The budget is spent or the call stopped.
+    Halt(Halt),
+}
+
+impl From<Halt> for BeyondWhy {
+    fn from(h: Halt) -> Self {
+        Self::Halt(h)
+    }
 }
 
 /// The outward unit normal at `far`, the point `at`, of the curved face `f` past the end face
@@ -254,6 +542,8 @@ fn curved_normal(
 fn goes_on(body: &Brep, n: Vec3, f: FaceId, g: FaceId, far: VertexId) -> bool {
     body.vertex(far).iter().flat_map(|v| v.edges()).any(|e| {
         let on = |x: FaceId| e.fins().any(|u| u.face == x);
-        on(f) && on(g) && leaving(body, e.id(), far).is_some_and(|w| w.dot(n) > 0.0)
+        on(f)
+            && on(g)
+            && leaving(body, e.id(), far).is_some_and(|w| w.dot(n) > crate::crease::SMOOTH)
     })
 }

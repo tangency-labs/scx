@@ -175,7 +175,6 @@ fn on_line((q, d): InPlane, p: Point3, zone: f64) -> bool {
 /// # Errors
 ///
 /// [`LocalError`]: the stop flag, the budget and the draft's defects.
-#[allow(clippy::too_many_lines)]
 pub fn cut_past_opening(
     body: &Brep,
     cavity: Cavity<'_>,

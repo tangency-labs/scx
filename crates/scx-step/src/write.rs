@@ -1563,7 +1563,11 @@ fn plan_with(
 /// Every instance of the file [`write`] gives, and what it says of them: all but the file.
 /// `external` names the parts' files ([`files`]), `kept` has the nets that go into this one, and
 /// `first` says which edition a PMI record needs.
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one file written in its order: every refusal first, then the instances"
+)]
 fn instances(
     parts: &[Part<'_>],
     root: usize,

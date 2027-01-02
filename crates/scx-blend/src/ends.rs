@@ -49,6 +49,10 @@ pub enum EndStyle {
     /// The rule before D166, as the pin has it: the blend stops square at the end, or runs on past it
     /// where the next edge leaves the part to it ([`OldRule`] tells which). The default for now, and the
     /// rule of a design saved under it. Not a choice to offer: [`EndStyle::OFFERED`] leaves it out.
+    ///
+    /// Where it would cap a chamfer or round square to the edge at the bend of an end wall that leans out, and
+    /// further out above the bend, the blend goes up the wall as under [`EndStyle::RunOn`] (#3610). Where that
+    /// can't be built it is capped there, or beside an end with a style of its own ends as under [`EndStyle::Square`].
     #[default]
     AsBefore,
     /// The blend stops at the end of the edge picked: square to it, or on the face across it
@@ -64,6 +68,10 @@ pub enum EndStyle {
     /// wall itself ends (Brett D193). Beside a shelf that leans over the edge at a small angle the blend so
     /// fades in past the shelf's end, over the stations the shelf's plane is still within it, where
     /// [`EndStyle::AsBefore`] has the whole section from the shelf's end on.
+    ///
+    /// Where such a wall steps out above a narrower end, the blend ends on that end's front if the step runs along
+    /// the edge, which is read within an angle of 1e-6 radians. Past that angle it ends farther out, on the lowest
+    /// part's plane: what the blend takes makes a jump there, on purpose. [`EndStyle::AsBefore`] does the same.
     Square,
     /// The blend's section at the end goes straight on along the edge's line, through the piece
     /// of stock it starts in, until that piece ends. It never follows the next edge.
@@ -150,12 +158,18 @@ pub struct BlendEnd {
     pub(crate) piece: EdgeId,
     /// Whether the edge ends on a level top that rises beside it ([`crate::crease::rising`]).
     pub(crate) rises: bool,
+    /// Whether the rule before D166 may cap the blend square to the edge at the bend of an end wall that leans out,
+    /// by neither style: only the finished blend tells. Where it does, the blend goes on up the wall (#3610).
+    pub(crate) capped: Capped,
     /// The first of the faces a chamfer asked to run on goes on over there ([`End::over_foot`]), or the
     /// underside that rises from the end, where the end face isn't square to the edge ([`End::under_overhang`]).
     pub(crate) foot: Option<Foot>,
     /// Whether a blend that stops ends on the plate's end face itself under an overhang there
     /// ([`End::under_overhang`]), so that nothing it made is past the end.
     pub(crate) held: bool,
+    /// Where a blend asked to run on may go into both of two flat walls ([`crate::round_into_wall::corners`]): whether it does,
+    /// or only its nets are to be put on their planes, and the underside of `foot` ends it there.
+    pub(crate) walls: Option<bool>,
 }
 
 /// Where a blend asked to run on goes on over faces that carry both its own on, or under a wall's overhang.
@@ -176,6 +190,15 @@ pub(crate) struct Under {
     end: FaceId,
     /// What stays past it.
     pub(crate) left: LeftUnderRise,
+}
+
+/// Whether the rule before D166 may cap a blend at the bend of the wall its edge ends on ([`BlendEnd::capped`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capped {
+    No,
+    Yes,
+    /// The same, with another edge of that wall picked, whose blend may move where this one ends.
+    BesidePick,
 }
 
 impl BlendEnd {
@@ -679,7 +702,7 @@ fn ends_of(
             opened = !walls.fill && (walls.wall || !walls.widens.is_empty());
         }
         // a level top that rises beside the end is one to run on up to
-        let mut rises = false;
+        let (mut rises, mut capped) = (false, Capped::No);
         if openings == Openings::Read
             && place.read
             && !opened
@@ -703,8 +726,28 @@ fn ends_of(
             } else {
                 EndChoice::None(NoChoice::RiseNotFollowed)
             };
+            if rise.slope && !rise.fill && rise.followed() {
+                let tol = body.resolution().approx().mm();
+                let paid = |n| crate::flat::pay(n, budget, stop);
+                let walls: BTreeSet<FaceId> = (rising::bends(body, e, v, tol, paid)?.iter())
+                    .map(|b| b.wall)
+                    .collect();
+                let mut alone = true;
+                for u in (walls.iter().filter_map(|f| body.face(*f))).flat_map(scx_brep::Face::uses)
+                {
+                    pay(budget, stop)?;
+                    alone &= !picked.contains(&u.record().edge);
+                }
+                capped = match (walls.is_empty(), alone) {
+                    (true, _) => Capped::No,
+                    (false, true) => Capped::Yes,
+                    (false, false) => Capped::BesidePick,
+                };
+            }
             // the rule before stopped on a level top in one piece, and followed the slope past a split one
             said.2 = match (rise.splits.is_empty(), rise.fill && rise.followed()) {
+                // as a run-on where it is capped and that is built, which only the building tells
+                _ if capped != Capped::No => OldRule::Unknown,
                 (true, _) => OldRule::Is(EndStyle::Square),
                 (false, true) => OldRule::Is(EndStyle::RunOn),
                 (false, false) => OldRule::Unknown,
@@ -758,9 +801,31 @@ fn ends_of(
             old_rule,
             piece: e,
             rises,
+            capped,
             foot,
             held,
+            walls: None,
         });
+    }
+    // at a corner of two flat walls that neither ends alone, a run-on goes into both
+    if openings == Openings::Read && !out.is_empty() {
+        let corners = crate::round_into_wall::corners(body, asks, opts, budget, cx)?;
+        for x in &mut out {
+            pay(budget, stop)?;
+            let Some(&sure) = corners.get(&(x.edge, x.vertex)) else {
+                continue;
+            };
+            // (under an overhang too, where the rule before ends on the underside alone)
+            let other = x.foot.is_some_and(|f| f.under.is_none());
+            if x.rises || other || x.piece != x.edge || matches!(x.choice, EndChoice::Unread(_)) {
+                continue;
+            }
+            if x.choice != EndChoice::Offered {
+                x.old_rule = OldRule::Is(EndStyle::Square);
+            }
+            x.choice = EndChoice::Offered;
+            x.walls = Some(sure || x.foot.is_none());
+        }
     }
     Ok(out)
 }
@@ -1686,6 +1751,8 @@ pub(crate) fn built(
             (EndStyle::Square | EndStyle::RunOn, ..) => *style,
             // every rule ends on the faces there
             (EndStyle::AsBefore, choice, _) if choice.settled() => EndStyle::Square,
+            (EndStyle::AsBefore, ..) if end.capped == Capped::Yes => EndStyle::RunOn,
+            (EndStyle::AsBefore, ..) if end.capped == Capped::BesidePick => EndStyle::Square,
             (EndStyle::AsBefore, _, OldRule::Is(style)) => style,
             (EndStyle::AsBefore, _, rule) => {
                 return Err(InsertError::EndStyle {

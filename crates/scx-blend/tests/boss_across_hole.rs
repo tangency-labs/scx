@@ -1471,3 +1471,92 @@ fn a_round_whose_fill_ends_just_under_an_arm_over_the_mouth_is_right() {
         }
     }
 }
+
+/// The cone of `radii`, 2.4 long from `from` along `along`, as far as it stands over the plate.
+fn lying_cone(from: Point3, along: Vec3, radii: [f64; 2]) -> Brep {
+    let x = if along == Vec3::X { Vec3::Z } else { Vec3::X };
+    let at = frame(from, along, x);
+    let cone = with_cx(|cx| scx_make::cone(&at, radii.map(mm), mm(2.4), cx));
+    cut(
+        &cone.unwrap().body,
+        &block([20.0, -60.0, -9.0], [40.0, 20.0, 0.0]),
+    )
+}
+
+/// Issue 4289. A cone on its side meets the plate in a hyperbola, or in a parabola where its side is parallel to the
+/// plate. The mouth it lies across is read all the same: the round builds what it does made first, or is refused by
+/// name, and never fills the hole.
+#[test]
+fn a_round_goes_round_a_cone_on_its_side_across_a_hole() {
+    let edge = [p3(2.0, 0.0, 0.0)];
+    let (along, across) = (Vec3::X, Vec3::Y);
+    let slope = 0.2 / 2.4;
+    let mut cones = vec![
+        (
+            "tilted down",
+            p3(30.8, -4.5, 0.2),
+            Vec3::new(0.0, 1.0, -slope),
+            [0.5, 0.3],
+        ),
+        (
+            "tilted up",
+            p3(30.8, -4.5, 0.2),
+            Vec3::new(0.0, 1.0, slope),
+            [0.5, 0.3],
+        ),
+        ("across, wide", p3(30.8, -4.5, 0.2), across, [1.5, 0.5]),
+        ("along, wide", p3(29.3, -3.4, 0.2), along, [1.5, 0.5]),
+    ];
+    for lift in [0.2, 0.01, -0.01, -0.2] {
+        cones.push(("across", p3(30.8, -4.5, lift), across, [0.5, 0.3]));
+        cones.push(("along", p3(29.3, -3.4, lift), along, [0.5, 0.3]));
+    }
+    for floor in [-30.0, -2.0] {
+        let hole = |b: &Brep| cut(b, &post([30.0, -3.0], 1.0, [floor, 20.0], 0.0));
+        for (way, from, dir, radii) in &cones {
+            let boss = lying_cone(*from, *dir, *radii);
+            let part = union(&hole(&step()), &boss);
+            full_clean(&part, way);
+            for r in [1.9, 2.5, 4.0, 9.0] {
+                let what = format!("{way} from {from:?}, floor {floor}, round {r}");
+                let made = fillet(&part, &edge, r);
+                let made = match made {
+                    Ok(made) => made,
+                    // the fill reaches the mouth or the cone there
+                    Err(e) if r > 2.0 => {
+                        assert!(sealed(&e), "{what}: {e}");
+                        continue;
+                    }
+                    Err(e) => panic!("{what}: {e}"),
+                };
+                full_clean(&made, &what);
+                let first = union(&hole(&fillet(&step(), &edge, r).unwrap()), &boss);
+                close(vol(&made), vol(&first), 2e-9, &what);
+            }
+        }
+    }
+}
+
+/// A pocket a cone on its side leaves in the plate, its mouth in the band of the round along the plate's outer edge:
+/// the round goes over it as over any other pocket.
+#[test]
+fn a_round_goes_over_the_pocket_of_a_cone_on_its_side() {
+    let edge = [p3(2.0, -40.0, 0.0)];
+    for (from, along) in [
+        (p3(29.0, -37.0, 0.2), Vec3::X),
+        (p3(29.0, -37.0, -0.2), Vec3::X),
+        (p3(29.0, -38.2, 0.01), Vec3::Y),
+    ] {
+        let at = frame(from, along, Vec3::Z);
+        let cone = with_cx(|cx| scx_make::cone(&at, [mm(0.5), mm(0.3)], mm(2.4), cx));
+        let cone = cone.unwrap().body;
+        for r in [2.0, 4.0, 6.0] {
+            let what = format!("from {from:?}, round {r}");
+            let made = fillet(&cut(&step(), &cone), &edge, r);
+            let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+            full_clean(&made, &what);
+            let first = cut(&fillet(&step(), &edge, r).unwrap(), &cone);
+            close(vol(&made), vol(&first), 2e-9, &what);
+        }
+    }
+}

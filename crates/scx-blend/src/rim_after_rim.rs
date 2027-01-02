@@ -605,7 +605,7 @@ const fn ends(kind: ErrorKind) -> bool {
 ///
 /// # Errors
 ///
-/// A spent budget, a stop or a defect.
+/// A spent budget, a stop, a defect, or an end whose place was not told.
 fn region(
     rim: &Rim,
     chain: usize,
@@ -618,7 +618,11 @@ fn region(
     });
     match made {
         Ok(r) => Ok(Some(r)),
-        Err(e) if ends(e.kind()) => Err(e),
+        // (the cap's own edges mean nothing to the caller)
+        Err(e) if e.is_final() || ends(e.kind()) => Err(match rim.edges.first() {
+            Some(&edge) => e.end_on_part(edge),
+            None => e,
+        }),
         Err(_) => Ok(None),
     }
 }

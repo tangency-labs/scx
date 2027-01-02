@@ -36,9 +36,8 @@
 
 use std::sync::Arc;
 
-use scx_boolean::{BooleanOp, boolean_with};
-use scx_brep::op::Cx;
-use scx_brep::op::MergeFaces;
+use scx_boolean::{BooleanOp, NoItems, boolean_with};
+use scx_brep::op::{Cx, Done, MergeFaces};
 use scx_brep::{Brep, Entity, FaceId, Operand, Origin};
 use scx_curve::{Circle, Curve, CurveError, Ellipse};
 use scx_num::cert::{Basis, Owed};
@@ -58,7 +57,7 @@ use super::walls::Profile;
 use super::{Placement, SweepFaces};
 use crate::Made;
 use crate::PatchSide;
-use crate::error::{Defect, MakeError, Unsupported};
+use crate::error::{Defect, MakeError, Unsupported, of_boolean};
 use crate::extrude::{
     free_form_degree, given, joins_in_loop, loops_of, one_curve_kinds, piece_nurbs, runs_of,
 };
@@ -336,8 +335,8 @@ pub(super) fn stretched(plane: &Frame, placed: &Placement) -> bool {
 ///
 /// [`Unsupported::Segment`] for a profile segment of a kind [`mapped`] does not carry;
 /// the loft's refusals ([`MakeError::Loft`]); [`Unsupported::SkinHole`] when a hole's tube
-/// is not cut from the outer one; a [`Defect`] for a degenerate section or a face the cut
-/// did not keep as one.
+/// is not cut from the outer one, and [`MakeError::Stopped`] when the caller stops that cut; a
+/// [`Defect`] for a degenerate section or a face the cut did not keep as one.
 pub(super) fn build(
     profile: Profile<'_>,
     joins: &[Vec<bool>],
@@ -599,15 +598,7 @@ fn tubes(
                 body = Some(tube.body);
             }
             Some(outer) => {
-                // both are the sweep's own bodies: merge across their construction edges
-                let done = boolean_with(
-                    &outer,
-                    &tube.body,
-                    BooleanOp::Subtract,
-                    MergeFaces::AcrossOperandEdges,
-                    cx,
-                )
-                .map_err(|e| MakeError::Unsupported(Unsupported::SkinHole(e)))?;
+                let done = bored(&outer, &tube.body, cx)?;
                 let kept = |f: FaceId| traced(&done.changes, f, Operand::from_raw(0), true);
                 start = start.map(kept).transpose()?;
                 end = end.map(kept).transpose()?;
@@ -652,6 +643,13 @@ fn tubes(
             }),
         },
     })
+}
+
+/// The skin `outer` with a hole's `tube` cut out of it. Both are the sweep's own bodies, so they
+/// merge across their construction edges.
+fn bored(outer: &Brep, tube: &Brep, cx: &mut Cx<'_>) -> Result<Done<NoItems>, MakeError> {
+    let (op, merge) = (BooleanOp::Subtract, MergeFaces::AcrossOperandEdges);
+    boolean_with(outer, tube, op, merge, cx).map_err(|e| of_boolean(e, Unsupported::SkinHole))
 }
 
 /// The runs a joined sweep's skin makes one wall of (PF2618, `scx_paths`' sweep along a
@@ -790,7 +788,34 @@ fn traced(
 
 #[cfg(test)]
 mod tests {
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::budget::{Stop, Stopped};
+
     use super::*;
+    use crate::block::block;
+
+    /// A stop while a hole's tube is cut from the skin round it is a stop, not a hole that this
+    /// build does not cut. It is set before the cut, which is made with it clear.
+    #[test]
+    fn a_stop_in_the_cut_of_a_hole_from_a_skin_is_told_as_a_stop() {
+        let (doc, stop, mut plain) = (Document::default(), Stop::new(), PlainCx::new());
+        let bar = |at: f64, side: f64| {
+            let frame = Frame::new(Point3::new(at, at, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let size = [side, side, 10.0].map(Length::from_mm);
+            block(&frame, size, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        };
+        let (outer, tube) = (bar(0.0, 4.0), bar(1.0, 2.0));
+        let mut faces = || {
+            let done = bored(&outer, &tube, &mut plain.cx_stopping(&doc, &stop));
+            done.map(|d| d.body.faces().count())
+        };
+        assert_eq!(faces(), Ok(10));
+        stop.set();
+        assert_eq!(faces(), Err(MakeError::Stopped(Stopped)));
+    }
 
     /// A mirror image of an arc runs through the images of its points, on the same side, whether
     /// it is of a circle or of an ellipse, over less than a half turn or more. So does a turned one.

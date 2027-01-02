@@ -30,7 +30,7 @@ use crate::error::{LocalCause, LocalError, LocalRefusal};
 
 /// The plane of plane face `f` and its unit normal out of the material; `None` for another
 /// surface or a face with material on both sides or neither.
-fn outward(body: &Brep, f: FaceId) -> Option<(&Plane, Vec3)> {
+pub(super) fn outward(body: &Brep, f: FaceId) -> Option<(&Plane, Vec3)> {
     let face = body.face(f)?;
     let Surface::Plane(p) = face.surface() else {
         return None;

@@ -29,6 +29,7 @@ pub(crate) use geometry::{dog_legs, jumps, one_use, past_a_period};
 use std::collections::BTreeSet;
 
 use scx_base::union_find;
+use scx_num::budget::Stopped;
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -37,6 +38,7 @@ use scx_num::units::Resolution;
 
 use crate::finish::{FinishCause, StructureCause};
 use crate::id::{EdgeId, Entity, FaceId, RegionId, ShellId, VertexId};
+use crate::paying::{Purse, READ_PER_UNIT};
 use crate::record::{
     EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, FaceSide, Fin, ShellRecord, UseGeom,
 };
@@ -74,22 +76,137 @@ fn each<I: Id, T, E>(
     Ok(())
 }
 
-/// Every check over the whole body, in order; the first failure is the cause.
+/// The slots gone through between two looks at the stop, where they may hold no record.
+const SLOTS: usize = 1024;
+
+/// [`each`] with a purse, which pays for going through the deleted slots and hears the stop among
+/// them; `f` pays for the records.
+fn each_by<I: Id, T>(
+    table: &Table<I, T>,
+    sel: Sel<'_, I>,
+    purse: &mut Purse<'_>,
+    mut f: impl FnMut(I, &T, &mut Purse<'_>) -> Result<(), FinishCause>,
+) -> Result<(), FinishCause> {
+    match sel {
+        Sel::All => {
+            purse.count::<FinishCause>(|| table.slots() - table.live())?;
+            for slot in 0..table.slots() {
+                if slot % SLOTS == SLOTS - 1 {
+                    purse.look()?;
+                }
+                if let Some((id, r)) = table.at(slot) {
+                    f(id, r, purse)?;
+                }
+            }
+            Ok(())
+        }
+        // No list holds more ids than were paid for when it was made.
+        Sel::Only(_) => each(table, sel, |id, r| f(id, r, purse)),
+    }
+}
+
+/// [`each_by`] of the structure checks, every record paid for before `f` reads it: itself, and the
+/// entries `reads` says it holds.
+fn each_paid<I: Id, T>(
+    table: &Table<I, T>,
+    sel: Sel<'_, I>,
+    purse: &mut Purse<'_>,
+    reads: impl Fn(&T) -> usize,
+    mut f: impl FnMut(I, &T) -> Result<(), StructureCause>,
+) -> Result<(), FinishCause> {
+    each_by(table, sel, purse, |id, r, purse| {
+        purse.record::<FinishCause>(|| reads(r))?;
+        f(id, r).map_err(FinishCause::Structure)
+    })
+}
+
+/// [`face_refs`] of the selected faces: the first pass over their loops and uses, so the loops are
+/// paid for before the uses in them are counted.
+fn each_face_refs(
+    t: &Tables,
+    sel: Sel<'_, FaceId>,
+    purse: &mut Purse<'_>,
+) -> Result<(), FinishCause> {
+    each_by(&t.faces, sel, purse, |id, r, purse| {
+        purse.record::<FinishCause>(|| r.loops.len())?;
+        purse.count::<FinishCause>(|| uses_in(r))?;
+        face_refs(t, id, r).map_err(FinishCause::Structure)
+    })
+}
+
+/// The uses of a face. An empty loop, which only a draft that will be refused has, counts as a unit's
+/// worth of them: it is looked at all the same.
+pub(crate) fn uses_in(face: &FaceRecord) -> usize {
+    let uses = face.loops.iter().map(|l| match l.uses.len() {
+        0 => READ_PER_UNIT,
+        n => n,
+    });
+    uses.sum()
+}
+
+/// The wires and lone vertices of a shell.
+const fn listed(shell: &ShellRecord) -> usize {
+    shell.wires.len() + shell.lone_vertices.len()
+}
+
+/// What a pass over every shell goes through: the slots, and what the records list.
+fn shells_listed(t: &Tables) -> usize {
+    t.shells.slots() + t.shells.iter().map(|(_, s)| listed(s)).sum::<usize>()
+}
+
+/// The slots of every table, the deleted ones' too.
+fn slots(t: &Tables) -> usize {
+    t.regions.slots() + t.shells.slots() + t.faces.slots() + t.edges.slots() + t.vertices.slots()
+}
+
+/// Pays for what [`stored`] goes through to count, where the checks have not been over every record.
+pub(crate) fn pay_to_count(t: &Tables, purse: &mut Purse<'_>) -> Result<(), FinishCause> {
+    purse.count::<FinishCause>(|| slots(t))?;
+    purse.count::<FinishCause>(|| t.faces.iter().map(|(_, f)| f.loops.len()).sum())
+}
+
+/// What a pass over every table goes through: the slots, the deleted ones' too, and the uses, fins,
+/// wires and lone vertices the records hold.
+pub(crate) fn stored(t: &Tables) -> usize {
+    slots(t)
+        + t.shells.iter().map(|(_, s)| listed(s)).sum::<usize>()
+        + t.faces.iter().map(|(_, f)| uses_in(f)).sum::<usize>()
+        + t.adjacency.iter().map(|(_, a)| a.fins.len()).sum::<usize>()
+}
+
+/// The passes [`shells`] makes over [`stored`]: the sets and the roots, the edges' fins, the pieces at
+/// each vertex gathered from both sides of every face, sorted and joined, and each piece's root.
+const SHELL_PASSES: usize = 8;
+
+/// What is asked before anything is paid for, in the same order of a whole body and of an edit: the
+/// stop, an edge without its curve, and the outside region.
+fn entry(t: &Tables, pending: &BTreeSet<EdgeId>, purse: &mut Purse<'_>) -> Result<(), FinishCause> {
+    purse.look()?;
+    if let Some(&edge) = pending.first() {
+        return Err(FinishCause::MissingCurve { edge });
+    }
+    outside(t).map_err(FinishCause::Structure)
+}
+
+/// Every check over the whole body, in order; the first failure is the cause. `purse` pays for the
+/// checks before each step of them.
 pub(crate) fn run(
     t: &Tables,
     pending: &BTreeSet<EdgeId>,
     res: Resolution,
     oriented: bool,
+    purse: &mut Purse<'_>,
 ) -> Result<Option<Owed>, FinishCause> {
-    if let Some(&edge) = pending.first() {
-        return Err(FinishCause::MissingCurve { edge });
-    }
-    references(t).map_err(FinishCause::Structure)?;
-    structure(t).map_err(FinishCause::Structure)?;
-    geometry::check(t, res, Sel::All, Sel::All).map_err(FinishCause::Geometry)?;
-    let owed = radial::check(t, res, Sel::All).map_err(FinishCause::Geometry)?;
+    entry(t, pending, purse)?;
+    // What an earlier read left of a face may save work, but not where it would change what is paid.
+    let kept = purse.both().is_none();
+    references(t, purse)?;
+    structure(t, purse)?;
+    let pay = &mut |points| purse.units::<FinishCause>(|| points);
+    geometry::check(t, res, Sel::All, Sel::All, kept, pay)?;
+    let owed = radial::check(t, res, Sel::All, purse)?;
     if oriented {
-        orient::check(t, Sel::All).map_err(FinishCause::Orientation)?;
+        orient::check(t, Sel::All, purse)?;
     }
     Ok(owed)
 }
@@ -97,7 +214,7 @@ pub(crate) fn run(
 /// Every check over the instances `touched` names, in the order [`run`] takes them, with
 /// the same first failure; the orientation check only where `oriented`, as in [`run`]. On
 /// success, the faces whose geometry check ran: those whose boxes may differ from the body
-/// the draft was made from.
+/// the draft was made from. `purse` as in [`run`].
 pub(crate) fn run_touched(
     t: &Tables,
     pending: &BTreeSet<EdgeId>,
@@ -105,45 +222,64 @@ pub(crate) fn run_touched(
     touched: &Touched,
     oriented: bool,
     schedule: Option<&Schedule<'_>>,
+    purse: &mut Purse<'_>,
 ) -> Result<(Vec<FaceId>, Option<Owed>), FinishCause> {
-    if let Some(&edge) = pending.first() {
-        return Err(FinishCause::MissingCurve { edge });
-    }
+    entry(t, pending, purse)?;
+    // What an earlier read left of a face may save work, but not where it would change what is paid.
+    let kept = purse.both().is_none();
+    purse.pass::<FinishCause>(|| touched.reads(t))?;
     let plan = touched.plan(t);
     let some_shells = plan.shells.as_deref().map_or(Sel::All, Sel::Only);
     let s = |e| FinishCause::Structure(e);
-    outside(t).map_err(s)?;
-    each(&t.shells, some_shells, |id, r| shell_refs(t, id, r)).map_err(s)?;
-    each(&t.faces, Sel::Only(&plan.faces), |id, r| {
-        face_refs(t, id, r)
-    })
-    .map_err(s)?;
-    each(&t.edges, Sel::Only(&plan.edges), |id, r| {
-        edge_refs(t, id, r)
-    })
-    .map_err(s)?;
+    each_paid(&t.shells, some_shells, purse, listed, |id, r| {
+        shell_refs(t, id, r)
+    })?;
+    each_face_refs(t, Sel::Only(&plan.faces), purse)?;
+    each_paid(
+        &t.edges,
+        Sel::Only(&plan.edges),
+        purse,
+        |_| 0,
+        |id, r| edge_refs(t, id, r),
+    )?;
     // The uses of every face a selected fin names, sorted as `references` sorts them all.
-    let mut named: Vec<FaceId> = plan
-        .edges
-        .iter()
-        .filter_map(|&e| t.adjacency.get(e))
-        .flat_map(|a| a.fins.iter().map(|f| f.face))
-        .collect();
+    let fins = || {
+        let adj = plan.edges.iter().filter_map(|&e| t.adjacency.get(e));
+        adj.flat_map(|a| &a.fins)
+    };
+    purse.pass::<FinishCause>(|| plan.edges.len() + fins().count())?;
+    let mut named: Vec<FaceId> = fins().map(|f| f.face).collect();
     named.sort_unstable();
     named.dedup();
-    let uses = use_keys(
-        named
-            .iter()
-            .filter_map(|&f| Some((f, t.faces.get(f)?.as_ref()))),
-    );
-    each(&t.adjacency, Sel::Only(&plan.edges), |id, a| {
-        fin_refs(t, id, a, &uses)
-    })
-    .map_err(s)?;
-    each(&t.shells, some_shells, |id, r| shell_wires(t, id, r)).map_err(s)?;
-    each(&t.faces, Sel::Only(&plan.faces), |id, r| faces(t, id, r)).map_err(s)?;
+    let named = || {
+        let faces = named.iter();
+        faces.filter_map(|&f| Some((f, t.faces.get(f)?.as_ref())))
+    };
+    purse.count::<FinishCause>(|| named().map(|(_, r)| r.loops.len()).sum())?;
+    purse.pass::<FinishCause>(|| named().map(|(_, r)| 1 + uses_in(r)).sum())?;
+    let uses = use_keys(named(), purse)?;
+    each_paid(
+        &t.adjacency,
+        Sel::Only(&plan.edges),
+        purse,
+        |a| a.fins.len(),
+        |id, a| fin_refs(t, id, a, &uses),
+    )?;
+    each_paid(&t.shells, some_shells, purse, listed, |id, r| {
+        shell_wires(t, id, r)
+    })?;
+    each_paid(
+        &t.faces,
+        Sel::Only(&plan.faces),
+        purse,
+        |r| reads_of(t, r),
+        |id, r| faces(t, id, r),
+    )?;
+    purse.count::<FinishCause>(|| t.shells.slots())?;
+    purse.pass::<FinishCause>(|| shells_listed(t))?;
     let mut wires: Option<Vec<EdgeId>> = None;
     each(&t.edges, Sel::Only(&plan.edges), |id, r| {
+        purse.record::<FinishCause>(|| fins_at(t, id))?;
         edge_structure(t, id, r, |e| {
             let w = wires.get_or_insert_with(|| {
                 let mut w: Vec<EdgeId> = t
@@ -156,33 +292,47 @@ pub(crate) fn run_touched(
             });
             w.binary_search(&e).is_ok()
         })
-    })
-    .map_err(s)?;
+        .map_err(s)
+    })?;
+    let uses_now = || {
+        let now = plan.faces.iter().filter_map(|&f| t.faces.get(f));
+        now.map(|r| uses_in(r)).sum::<usize>()
+    };
+    purse.pass::<FinishCause>(|| {
+        touched.reads(t) + plan.edges.len() + uses_now() + shells_listed(t)
+    })?;
     if let Some(vertex) = touched.first_loose(t, &plan) {
         return Err(s(StructureCause::LooseVertex { vertex }));
     }
-    if !touched.shells_unchanged(t) {
-        shells(t).map_err(s)?;
+    // A face's starts are read for both its sides, and a shell it names lists its wires and vertices.
+    purse.pass::<FinishCause>(|| touched.reads(t) + 2 * uses_now() + shells_listed(t))?;
+    if !touched.shells_unchanged(t, purse)? {
+        pay_to_count(t, purse)?;
+        purse.pass::<FinishCause>(|| SHELL_PASSES * stored(t))?;
+        shells(t, purse)?;
     }
+    purse.pass::<FinishCause>(|| t.shells.slots() + t.regions.slots())?;
     regions(t).map_err(s)?;
-    let (edges, faces) = touched.geometry(t, &plan);
+    purse.pass::<FinishCause>(|| touched.reads(t))?;
+    let (edges, faces) = touched.geometry(t, &plan, purse)?;
     if let Some(schedule) = schedule.filter(|_| edges.len().saturating_add(faces.len()) >= 64) {
         geometry::grouped(t, res, &edges, &faces, schedule).map_err(FinishCause::Geometry)?;
     } else {
-        geometry::check(t, res, Sel::Only(&edges), Sel::Only(&faces))
-            .map_err(FinishCause::Geometry)?;
+        let pay = &mut |points| purse.units::<FinishCause>(|| points);
+        geometry::check(t, res, Sel::Only(&edges), Sel::Only(&faces), kept, pay)?;
     }
     // The radial order reads an edge's curve and fins and its faces' surfaces and uses:
     // a write to any of them marks the edge (research 63 §6.15).
-    let owed = radial::check(t, res, Sel::Only(&plan.edges)).map_err(FinishCause::Geometry)?;
+    let owed = radial::check(t, res, Sel::Only(&plan.edges), purse)?;
     // The orientation of a shell reads its faces' surfaces and uses and which shells they
     // name: a changed face marks both its shells.
     if !oriented {
         return Ok((faces, owed));
     }
     match plan.shells.as_deref() {
-        None => orient::check(t, Sel::All),
+        None => orient::check(t, Sel::All, purse)?,
         Some(named) => {
+            purse.pass::<FinishCause>(|| named.len() + 2 * plan.faces.len())?;
             let mut some: Vec<ShellId> = named.to_vec();
             for &f in &plan.faces {
                 if let Some(face) = t.faces.get(f) {
@@ -191,10 +341,9 @@ pub(crate) fn run_touched(
             }
             some.sort_unstable();
             some.dedup();
-            orient::check(t, Sel::Only(&some))
+            orient::check(t, Sel::Only(&some), purse)?;
         }
     }
-    .map_err(FinishCause::Orientation)?;
     Ok((faces, owed))
 }
 
@@ -282,19 +431,24 @@ fn edge_refs(t: &Tables, id: EdgeId, edge: &EdgeGeom) -> Result<(), StructureCau
 /// Every use of the faces given as `(face, edge, forward)`, sorted, so each fin finds its
 /// use by a binary search: linear in the faces' uses up to a log, where scanning the face's
 /// uses for each fin is quadratic in a long loop's length.
+///
+/// # Errors
+///
+/// Of the stop of `purse`, which has paid for the pass.
 fn use_keys<'a>(
     faces: impl Iterator<Item = (FaceId, &'a FaceRecord)>,
-) -> Vec<(FaceId, EdgeId, bool)> {
-    let mut uses: Vec<(FaceId, EdgeId, bool)> = faces
-        .flat_map(|(id, face)| {
-            face.loops
-                .iter()
-                .flat_map(|l| &l.uses)
-                .map(move |u| (id, u.edge, u.sense == Sense::Forward))
-        })
-        .collect();
+    purse: &mut Purse<'_>,
+) -> Result<Vec<(FaceId, EdgeId, bool)>, Stopped> {
+    let mut uses: Vec<(FaceId, EdgeId, bool)> = Vec::new();
+    for (id, face) in faces {
+        purse.look()?;
+        for l in &face.loops {
+            let of = l.uses.iter();
+            uses.extend(of.map(|u| (id, u.edge, u.sense == Sense::Forward)));
+        }
+    }
     uses.sort_unstable();
-    uses
+    Ok(uses)
 }
 
 /// Each of the edge's fins names a live face that uses the edge in the fin's sense; `uses`
@@ -320,13 +474,30 @@ fn fin_refs(
 /// The outside region is there and void, every id a record names is live, and every fin has
 /// its use: what lets a finished body's views look across records without an `Option`.
 /// Records are walked in kind order, then id order.
-pub(crate) fn references(t: &Tables) -> Result<(), StructureCause> {
-    outside(t)?;
-    each(&t.shells, Sel::All, |id, r| shell_refs(t, id, r))?;
-    each(&t.faces, Sel::All, |id, r| face_refs(t, id, r))?;
-    each(&t.edges, Sel::All, |id, r| edge_refs(t, id, r))?;
-    let uses = use_keys(t.faces.iter().map(|(id, f)| (id, f.as_ref())));
-    each(&t.adjacency, Sel::All, |id, a| fin_refs(t, id, a, &uses))
+pub(crate) fn references(t: &Tables, purse: &mut Purse<'_>) -> Result<(), FinishCause> {
+    outside(t).map_err(FinishCause::Structure)?;
+    each_paid(&t.shells, Sel::All, purse, listed, |id, r| {
+        shell_refs(t, id, r)
+    })?;
+    each_face_refs(t, Sel::All, purse)?;
+    each_paid(
+        &t.edges,
+        Sel::All,
+        purse,
+        |_| 0,
+        |id, r| edge_refs(t, id, r),
+    )?;
+    purse.pass::<FinishCause>(|| {
+        t.faces.slots() + t.faces.iter().map(|(_, f)| uses_in(f)).sum::<usize>()
+    })?;
+    let uses = use_keys(t.faces.iter().map(|(id, f)| (id, f.as_ref())), purse)?;
+    each_paid(
+        &t.adjacency,
+        Sel::All,
+        purse,
+        |a| a.fins.len(),
+        |id, a| fin_refs(t, id, a, &uses),
+    )
 }
 
 /// The side of a face a fin's use faces next, turning about the edge by the right-hand
@@ -397,8 +568,11 @@ fn edge_structure(
 /// record must hold with its neighbours, in kind order (shells' wires, faces' loops and
 /// uses, edges' fins, vertices), then what holds of shells and regions as wholes, which
 /// relies on the sides the edge pass checked.
-pub(crate) fn structure(t: &Tables) -> Result<(), StructureCause> {
-    each(&t.shells, Sel::All, |id, r| shell_wires(t, id, r))?;
+pub(crate) fn structure(t: &Tables, purse: &mut Purse<'_>) -> Result<(), FinishCause> {
+    each_paid(&t.shells, Sel::All, purse, listed, |id, r| {
+        shell_wires(t, id, r)
+    })?;
+    purse.pass::<FinishCause>(|| t.edges.slots() + shells_listed(t))?;
     let mut wire = vec![false; t.edges.slots()];
     for (_, shell) in t.shells.iter() {
         for &e in &shell.wires {
@@ -407,10 +581,19 @@ pub(crate) fn structure(t: &Tables) -> Result<(), StructureCause> {
             }
         }
     }
-    each(&t.faces, Sel::All, |id, r| faces(t, id, r))?;
-    each(&t.edges, Sel::All, |id, r| {
+    each_paid(
+        &t.faces,
+        Sel::All,
+        purse,
+        |r| reads_of(t, r),
+        |id, r| faces(t, id, r),
+    )?;
+    each_by(&t.edges, Sel::All, purse, |id, r, purse| {
+        purse.record::<FinishCause>(|| fins_at(t, id))?;
         edge_structure(t, id, r, |e| wire.get(e.index()).copied().unwrap_or(false))
+            .map_err(FinishCause::Structure)
     })?;
+    purse.pass::<FinishCause>(|| 2 * t.vertices.slots() + t.edges.slots() + shells_listed(t))?;
     let mut ends = vec![false; t.vertices.slots()];
     let lone = t
         .shells
@@ -426,10 +609,25 @@ pub(crate) fn structure(t: &Tables) -> Result<(), StructureCause> {
         .iter()
         .find(|(v, _)| !ends.get(v.index()).copied().unwrap_or(false))
     {
-        return Err(StructureCause::LooseVertex { vertex });
+        return Err(FinishCause::Structure(StructureCause::LooseVertex {
+            vertex,
+        }));
     }
-    shells(t)?;
-    regions(t)
+    purse.pass::<FinishCause>(|| SHELL_PASSES * stored(t))?;
+    shells(t, purse)?;
+    purse.pass::<FinishCause>(|| t.shells.slots() + t.regions.slots())?;
+    regions(t).map_err(FinishCause::Structure)
+}
+
+/// The fins at edge `id`.
+fn fins_at(t: &Tables, id: EdgeId) -> usize {
+    t.adjacency.get(id).map_or(0, |a| a.fins.len())
+}
+
+/// What [`faces`] goes through for one face: its uses, sorted twice, and for each every fin of its edge.
+fn reads_of(t: &Tables, face: &FaceRecord) -> usize {
+    let uses = face.loops.iter().flat_map(|l| &l.uses);
+    uses.map(|u| 3 + fins_at(t, u.edge)).sum()
 }
 
 /// One face's loops and uses: loops present, non-empty and connected end to start; each
@@ -566,8 +764,9 @@ fn radial(t: &Tables, id: EdgeId) -> impl Iterator<Item = (Fin, Fin)> + '_ {
 
 /// Every shell bounds something and is one piece. The pieces are face sides, wires and
 /// lone vertices; two face sides are joined across an edge where they meet radially (the
-/// sides [`structure`] checked), and any two pieces of one shell at a common vertex.
-fn shells(t: &Tables) -> Result<(), StructureCause> {
+/// sides [`structure`] checked), and any two pieces of one shell at a common vertex. The caller has
+/// paid for [`SHELL_PASSES`]; `purse` hears the stop at the edges and faces.
+fn shells(t: &Tables, purse: &mut Purse<'_>) -> Result<(), FinishCause> {
     let nf = t.faces.slots() * 2;
     let ne = t.edges.slots();
     let side_slot = |f: FaceId, side: FaceSide| f.index() * 2 + side as usize;
@@ -575,6 +774,7 @@ fn shells(t: &Tables) -> Result<(), StructureCause> {
     let lone_slot = |v: VertexId| nf + ne + v.index();
     let mut sets = Sets::new(nf + ne + t.vertices.slots());
     for (id, _) in t.edges.iter() {
+        purse.look()?;
         for (fin, next) in radial(t, id) {
             sets.join(
                 side_slot(fin.face, after(fin.sense)),
@@ -586,6 +786,7 @@ fn shells(t: &Tables) -> Result<(), StructureCause> {
     // vertex are joined.
     let mut at: Vec<(ShellId, VertexId, usize)> = Vec::new();
     for (id, face) in t.faces.iter() {
+        purse.look()?;
         for side in FaceSide::BOTH {
             let shell = face.side(side);
             for u in face.loops.iter().flat_map(|l| &l.uses) {
@@ -629,6 +830,7 @@ fn shells(t: &Tables) -> Result<(), StructureCause> {
         }
     };
     for (id, face) in t.faces.iter() {
+        purse.look()?;
         for side in FaceSide::BOTH {
             piece(face.side(side), side_slot(id, side), &mut sets);
         }
@@ -646,10 +848,12 @@ fn shells(t: &Tables) -> Result<(), StructureCause> {
         .iter()
         .find(|(s, _)| root.get(s.index()).is_none_or(Option::is_none))
     {
-        return Err(StructureCause::EmptyShell { shell });
+        return Err(FinishCause::Structure(StructureCause::EmptyShell { shell }));
     }
     match split {
-        Some(shell) => Err(StructureCause::ShellNotConnected { shell }),
+        Some(shell) => Err(FinishCause::Structure(StructureCause::ShellNotConnected {
+            shell,
+        })),
         None => Ok(()),
     }
 }

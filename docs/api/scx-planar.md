@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`).
 
-**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 653 (653 with a doc comment)
+**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 655 (655 with a doc comment)
 
 ### Entry-point functions
 
@@ -367,6 +367,7 @@
 | `Region::area` | `fn area(&self) -> f64` | [region.rs](../../crates/scx-planar/src/region.rs) | The area: the outer loop's, less the holes'. |
 | `Region::classify` | `fn classify(&self, p: Point2) -> Result<Place, PlanarError>` | [region.rs](../../crates/scx-planar/src/region.rs) | Where `p` lies: `Place::Boundary` unless it is proved more than the resolution from every segment, then by winding number. |
 | `Region::holds_lines` | `fn holds_lines(&self, lines: &[InnerLine]) -> bool` | [region.rs](../../crates/scx-planar/src/region.rs) | Whether every one of `lines` runs inside the region, more than the resolution from every segment of its loops and from every other line, but where two of them share an end (`InnerLine`): the whole line is held against each, by the test `Region::new` holds two neighbours of a loop to there and any other two segments to elsewhere. |
+| `Region::arcs_within` | `fn arcs_within(&self, zone: f64, budget: &mut Budget, stop: &Stop) -> Result<Self, RegionBooleanError>` | [one_circle.rs](../../crates/scx-planar/src/region/one_circle.rs) | The region with each run of arcs that follow each other, turn one way and lie within `zone` of one circle moved onto it, each arc a segment as before. |
 | `Region::centroid` | `fn centroid(&self) -> Option<Point2>` | [segment_measure.rs](../../crates/scx-planar/src/segment_measure.rs) | The centroid of its area, holes taken out, from the exact area moments of its segments (SolidCraft's `Region2Geom::centroid` weighs polyline centroids). `None` for no area. |
 | `Region::interior_point` | `fn interior_point(&self) -> Option<Point2>` | [segment_measure.rs](../../crates/scx-planar/src/segment_measure.rs) | A point strictly inside it, for picking and labels, proved by `Region::classify` (`Place::Inside`): the centroid when it is inside; else the middle of an inside span of one of 15 lines across its height, from the loops' polylines at a thousandth of its size (SolidCraft's `Region2Geom::interior_point`, whose candidates are taken on trust and which falls back to the centroid). |
 | `Region::interior_point_until` | `fn interior_point_until<E>(&self, mut go_on: impl FnMut() -> Result<(), E>) -> Result<Option<Point2>, E>` | [segment_measure.rs](../../crates/scx-planar/src/segment_measure.rs) | `Region::interior_point` for a caller that pays for its work: `go_on` is asked for each segment, chord and candidate's segment before it is read. |
@@ -598,6 +599,7 @@
 | `ReachError::kind` | `const fn kind(&self) -> ErrorKind` | [reach.rs](../../crates/scx-planar/src/reach.rs) | Always `ErrorKind::Refused`: the input has no finite bound. |
 | `ReachError::name` | `const fn name(&self) -> &'static str` | [reach.rs](../../crates/scx-planar/src/reach.rs) | A stable name. |
 | `scx_planar::RegionBooleanError` | `enum RegionBooleanError` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | Why `boolean` has no answer. |
+| `RegionBooleanError::kind` | `const fn kind(&self) -> ErrorKind` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | The cause's kind: `ErrorKind::Exhausted` and `ErrorKind::Cancelled` for the budget and the stop, `ErrorKind::Defect` for pieces that do not close, and `ErrorKind::Unsupported` for the others: valid operands that the arrangement does not settle or does not take. |
 | `scx_planar::SketchProjectionError` | `enum SketchProjectionError` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | Why a projection is refused. |
 | `SketchProjectionError::kind` | `const fn kind(&self) -> scx_num::error::ErrorKind` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | `ErrorKind::Refused`, or the budget's and the stop's own kinds. |
 | `SketchProjectionError::name` | `const fn name(&self) -> &'static str` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | A stable name. |

@@ -423,6 +423,7 @@ fn lone(
     // the curve across is constant along the sections, so a pace they share is none of it; weights
     // they share would scale its bulge
     run_by_length(&mut strands, over, zone, budget, stop)?;
+    joints_met(&mut strands, budget, stop)?;
     let accuracy = accuracy_of(strands.iter().chain([&across]), doc)?;
     let u0 = lone_mean(&strands);
     // The sections' parameters that matter: their ends and the crossing, where it is inside.
@@ -1376,6 +1377,7 @@ pub(super) fn loft_strands(
         })
         .collect::<Result<_, PatchError>>()?;
     run_by_length(&mut strands, Across::Lines, zone, budget, stop)?;
+    joints_met(&mut strands, budget, stop)?;
     let shares: Vec<f64> = (0..=LOFT_SAMPLES)
         .map(|i| i as f64 / LOFT_SAMPLES as f64)
         .collect();
@@ -1607,6 +1609,28 @@ fn run_by_length(
     Ok(())
 }
 
+/// [`scx_nurbs::one_knot_for_one_place`] on curves that run by their length, for [`BREAK_GAP`] as a
+/// share of the curve: a share is a length over the whole length, each with the rounding of the
+/// coordinates it is summed from (a few `1e-15` of an edge 147 long, 200 from the origin). That is
+/// 1e-10 on a curve 100 long, so two joints drawn apart stay two.
+///
+/// Only the form that is blended changes. A curve that runs by its length moves by no more than its
+/// knot, as a share of its length: 1e-7 on a curve 1e5 long, and that for each curve after the first
+/// in a chain. The sheet is proved against the curves as given, so its bounds hold the move.
+pub(super) fn one_knot_for_one_place(
+    family: &mut [&mut NurbsCurve<4>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
+    scx_nurbs::one_knot_for_one_place(family, BREAK_GAP, &mut |n| pace::pay(budget, stop, n))
+}
+
+/// [`one_knot_for_one_place`] on the forms of `family` that are blended.
+fn joints_met(family: &mut [Strand], budget: &mut Budget, stop: &Stop) -> Result<(), PatchError> {
+    let mut works: Vec<_> = family.iter_mut().map(|s| &mut s.work).collect();
+    one_knot_for_one_place(&mut works, budget, stop)
+}
+
 /// What a sheet through `strands` is certified to: the zone, half of it with one that is a refit.
 fn accuracy_of<'s>(
     strands: impl IntoIterator<Item = &'s Strand>,
@@ -1835,6 +1859,8 @@ fn network(
         run_by_length(&mut us, over_u, zone, budget, stop)?;
         run_by_length(&mut vs, over_v, zone, budget, stop)?;
     }
+    joints_met(&mut us, budget, stop)?;
+    joints_met(&mut vs, budget, stop)?;
     // A point has no positions along it to average: it takes the common ones.
     let u_at = if n == 1 {
         vec![lone_mean(&us)]
@@ -3855,7 +3881,9 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-    use super::{KNOT_ROUNDING, PatchError, crossings, samples, summed};
+    use super::{
+        BREAK_GAP, KNOT_ROUNDING, PatchError, Strand, crossings, joints_met, samples, summed,
+    };
 
     /// The Bezier curve of `points`.
     fn bezier(points: &[[f64; 3]]) -> NurbsCurve<3> {
@@ -3863,6 +3891,124 @@ mod tests {
         let mut knots = vec![0.0; p + 1];
         knots.extend(vec![1.0; p + 1]);
         NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points.to_vec(), None).unwrap()
+    }
+
+    /// A cubic on `[0, 1]` with the inner `knots`, each held as often as it says.
+    fn held_at(knots: &[(f64, usize)]) -> Strand {
+        let mut all = vec![0.0; 4];
+        for &(t, held) in knots {
+            all.extend(core::iter::repeat_n(t, held));
+        }
+        all.extend([1.0; 4]);
+        let kv = KnotVector::new(3, all).unwrap();
+        let n = kv.point_count();
+        let at = |i: usize| i as f64 / (n - 1) as f64;
+        let points = (0..n).map(|i| [at(i), at(i) * at(i), 0.0]).collect();
+        let rail = NurbsCurve::new(kv, points, None).unwrap();
+        Strand {
+            work: super::homogeneous(&rail).unwrap(),
+            rail,
+            own: vec![0.0, 1.0],
+            point: false,
+            given: None,
+        }
+    }
+
+    /// The inner knots of each of `family` once they are one where they are one place.
+    fn joined(family: &[&[(f64, usize)]]) -> Vec<Vec<(f64, usize)>> {
+        let mut strands: Vec<Strand> = family.iter().map(|k| held_at(k)).collect();
+        joints_met(&mut strands, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        for (s, given) in strands.iter().zip(family) {
+            let rail: Vec<_> = s.rail.knot_vector().breakpoints().collect();
+            assert_eq!(&rail[1..rail.len() - 1], *given, "the curve as given");
+            assert_eq!(s.work.points().len(), s.rail.points().len());
+        }
+        let inner = |s: &Strand| {
+            let all: Vec<_> = s.work.knot_vector().breakpoints().collect();
+            all[1..all.len() - 1].to_vec()
+        };
+        strands.iter().map(inner).collect()
+    }
+
+    #[test]
+    fn knots_a_rounding_apart_are_one_whatever_the_order_of_the_curves() {
+        let (a, g) = (0.375, 0.8 * BREAK_GAP);
+        // a chain: the first and the last lie further apart than a rounding
+        let chain = [a, a + g, a + 2.0 * g];
+        let held_of = |i: usize| if i == 1 { 3 } else { 1 };
+        for o in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let knots = o.map(|i| [(chain[i], 2), (0.75, 1)]);
+            let got = joined(&[&knots[0], &knots[1], &knots[2]]);
+            assert_eq!(got, vec![vec![(a, 2), (0.75, 1)]; 3], "{o:?}");
+            // the one held most often stays
+            let held = o.map(|i| [(chain[i], held_of(i))]);
+            let got = joined(&[&held[0], &held[1], &held[2]]);
+            let want = o.map(|i| vec![(chain[1], held_of(i))]);
+            assert_eq!(got, want, "{o:?}");
+        }
+    }
+
+    #[test]
+    fn knots_further_apart_or_of_one_curve_stay_as_they_are() {
+        let a = 0.375;
+        for (one, other) in [
+            (vec![(a, 2)], vec![(a + 1.1 * BREAK_GAP, 2)]),
+            // 1e-8 on a curve 100 long
+            (vec![(a, 2)], vec![(a + 1e-10, 2)]),
+            // a short piece of one curve, a knot of the other between its ends
+            (
+                vec![(a, 1), (a + BREAK_GAP, 1)],
+                vec![(a + 0.5 * BREAK_GAP, 1)],
+            ),
+            // a piece so short that a rounding is much of it
+            (
+                vec![(a, 1), (a + 3.0 * BREAK_GAP, 1)],
+                vec![(a - 0.9 * BREAK_GAP, 2)],
+            ),
+        ] {
+            let want = vec![one.clone(), other.clone()];
+            assert_eq!(joined(&[&one, &other]), want);
+            let want = vec![other.clone(), one.clone()];
+            assert_eq!(joined(&[&other, &one]), want);
+        }
+    }
+
+    #[test]
+    fn making_knots_one_is_paid_for_and_stopped() {
+        let cost = |n: usize| {
+            let at = |off: f64| -> Vec<_> {
+                let t = |i: usize| (i as f64 / n as f64 + off, 2);
+                (1..n).map(t).collect()
+            };
+            let (a, b) = (at(0.0), at(3e-15));
+            let family = || vec![held_at(&a), held_at(&b)];
+            let go = Stop::new();
+            let mut budget = Budget::unlimited();
+            joints_met(&mut family(), &mut budget, &go).unwrap();
+            let cost = budget.used();
+            let on =
+                |grant: u64, stop: &Stop| joints_met(&mut family(), &mut Budget::new(grant), stop);
+            assert!(on(cost, &go).is_ok());
+            for less in [cost - 1, cost / 2, 0] {
+                assert!(
+                    matches!(on(less, &go), Err(PatchError::Exhausted(_))),
+                    "{less} of {cost}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            assert!(matches!(on(u64::MAX, &stop), Err(PatchError::Stopped)));
+            cost
+        };
+        let (one, four) = (cost(100), cost(400));
+        assert!(3 * one < four && four < 5 * one, "{one}, {four}");
     }
 
     #[test]

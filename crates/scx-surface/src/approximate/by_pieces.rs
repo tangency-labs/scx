@@ -145,7 +145,6 @@ impl<'a, S: PieceBound> ByPieces<'a, S> {
     }
 
     /// The largest bound of the cell's pieces (module docs), with the largest rounding share.
-    #[allow(clippy::too_many_lines)]
     fn closed(
         &self,
         fit: &NurbsSurface<3>,

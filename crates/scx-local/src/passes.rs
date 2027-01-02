@@ -2240,6 +2240,9 @@ fn curve_level_range(
             }
         }
         _ => {
+            if let Some(round) = round_the_axis(curve, *interval, l, origin, acc, meter)? {
+                return Ok(Some(round));
+            }
             if solved(curve, *interval, origin, axis, acc, meter, &mut at)?.is_none() {
                 return Ok(None);
             }
@@ -2264,6 +2267,83 @@ fn extremes(at: Vec<Point3>, l: Level, origin: Point3, acc: f64) -> [(f64, f64);
         }
     }
     [lo, hi]
+}
+
+/// The extreme levels along a spline `curve` that runs round the axis of `l`, as the rails of a spline round of a
+/// turned body do. The squared distance from the axis over each of its pieces is the quotient of two Bernstein forms and lies
+/// between the least and the greatest quotient of their coefficients ([`scx_nurbs::radial`]): that bounds the nearest distance from below and
+/// the farthest from above, and the curve's own points at the pieces' ends bound them from the other side. Each level is the middle
+/// of its two bounds, with half of what is between them on its slack. `None` for any other curve, and where a level is not
+/// known to half of `acc` that way.
+///
+/// Every point of such a curve is as good as nearest, so the search for the nearest and the farthest
+/// ([`solved`]) has nothing to find, and splits the curve down to its smallest pieces (issue #2875).
+///
+/// perf: one evaluation for a curve whose start does not run round the axis, else one reading of each of its
+/// pieces, paid one by one; a curve whose pieces are too long for it is searched after.
+fn round_the_axis(
+    curve: &Curve,
+    interval: scx_num::extent1d::Extent1d,
+    l: Level,
+    origin: Point3,
+    acc: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<[(f64, f64); 2]>, LocalError> {
+    /// The sine of the angle to the circle from which a start does not run round the axis.
+    const ASIDE: f64 = 1.0e-3;
+    let (Level::Cylinder { axis, .. }, Curve::Nurbs(net)) = (l, curve) else {
+        return Ok(None);
+    };
+    let (first, last) = net.knot_vector().ends();
+    if !(first <= interval.min() && interval.max() <= last) {
+        return Ok(None);
+    }
+    meter.spend(1)?;
+    let jet = curve.jet::<1>(interval.min(), scx_nurbs::Approach::Above);
+    let (start, along) = (curve.point(interval.min()), jet.d[0]);
+    let out = start - (origin + axis * axis.dot(start - origin));
+    let round = axis.cross(out);
+    let run = along.dot(round);
+    if !(run.abs() >= (1.0 - ASIDE) * along.length() * round.length() && run != 0.0) {
+        return Ok(None);
+    }
+    // the distances bounded from outside, and those of points of the curve
+    let (mut bound, mut met) = ([f64::INFINITY, 0.0_f64], [f64::INFINITY, 0.0_f64]);
+    let mut from = interval.min();
+    let inside = net.knot_vector().breakpoints_from(from).map(|(t, _)| t);
+    let inside = inside
+        .skip_while(|&t| t <= interval.min())
+        .take_while(|&t| t < interval.max());
+    for to in inside.chain([interval.max()]) {
+        meter.spend(1)?;
+        let Some(square) = net.axis_sq_range(from, to, origin, axis) else {
+            return Ok(None);
+        };
+        let over = square.sqrt();
+        bound = [bound[0].min(over.lo), bound[1].max(over.hi)];
+        let rho = axis_distance(origin, axis, curve.point(from)).0;
+        met = [met[0].min(rho), met[1].max(rho)];
+        from = to;
+    }
+    let rho = axis_distance(origin, axis, curve.point(from)).0;
+    met = [met[0].min(rho), met[1].max(rho)];
+    if !(met[0] - bound[0] <= acc && bound[1] - met[1] <= acc) {
+        return Ok(None);
+    }
+    let centre = origin + axis * axis.dot(start - origin);
+    let level = |bound: f64, met: f64| {
+        let (middle, half) = (0.5 * (bound + met), 0.5 * (bound - met).abs());
+        let (h, slack) = level_height(l, centre + out * (middle / out.length()), acc);
+        // the rounding of the points met, as in `extremes`
+        (h, slack + half + gamma(16) * (start - origin).length())
+    };
+    // the levels of a wall with its solid outside fall with the distance
+    let (near, far) = (level(bound[0], met[0]), level(bound[1], met[1]));
+    Ok(Some(if near.0 <= far.0 {
+        [near, far]
+    } else {
+        [far, near]
+    }))
 }
 
 /// The points of `curve` over `interval` nearest to and farthest from the axis through
@@ -2491,6 +2571,83 @@ mod tests {
                 hi.0 >= shi - hi.1 && hi.0 - shi <= 1e-6,
                 "{a}..{b}: {hi:?} vs {shi}"
             );
+        }
+    }
+
+    /// A cubic in 64 pieces that waves `a` to either side of a circle of radius 6 about z, five times in a turn.
+    fn wavy(a: f64, back: bool) -> Curve {
+        const PIECES: u32 = 64;
+        let step = core::f64::consts::TAU / f64::from(PIECES);
+        let at = |k: u32| {
+            let k = if back { PIECES - k } else { k };
+            let t = f64::from(k) * step;
+            let (s, c) = (fmath::sin(t), fmath::cos(t));
+            let (r, dr) = (
+                6.0 + a * fmath::cos(5.0 * t),
+                -5.0 * a * fmath::sin(5.0 * t),
+            );
+            let way = if back { -1.0 } else { 1.0 };
+            let p = Point3::new(r * c, r * s, 4.0);
+            let d = Vec3::new(dr * c - r * s, dr * s + r * c, 0.0);
+            (p, d * (way * step / 3.0))
+        };
+        let mut poles = vec![at(0).0.to_array()];
+        let mut knots = vec![0.0; 4];
+        for k in 0..PIECES {
+            let ((p, d), (q, e)) = (at(k), at(k + 1));
+            poles.extend([p + d, q - e, q].map(Point3::to_array));
+            knots.extend([f64::from(k + 1); 3]);
+        }
+        knots.push(f64::from(PIECES));
+        let knots = scx_nurbs::KnotVector::new(3, knots).unwrap();
+        let net = scx_nurbs::NurbsCurve::new(knots, poles, None).unwrap();
+        Curve::Nurbs(std::sync::Arc::new(net))
+    }
+
+    /// A spline rail round the axis is read a piece at a time, whichever way it runs and whichever side the solid is on: its
+    /// levels hold every one sampled, each within its slack of one. A grant one short and a stop come out as themselves.
+    #[test]
+    fn a_wavy_rails_level_range_is_read_by_its_pieces() {
+        let acc = 1e-5;
+        let ivl = Extent1d::new(0.0, 64.0).unwrap();
+        for (a, sign, back) in [
+            (0.0, 1.0, false),
+            (4e-6, 1.0, false),
+            (4e-6, -1.0, true),
+            (9e-6, 1.0, true),
+            (1e-4, -1.0, false),
+        ] {
+            let curve = wavy(a, back);
+            let l = Level::Cylinder {
+                origin: Point3::new(0.0, 0.0, 1.0),
+                axis: Vec3::Z,
+                radius: 5.0,
+                sign,
+            };
+            let (mut free, stop) = (Budget::unlimited(), Stop::new());
+            let meter = &mut Meter::new(&mut free, &stop);
+            let [lo, hi] = curve_level_range(&curve, ivl, l, acc, meter)
+                .unwrap()
+                .unwrap();
+            let work = free.used();
+            assert_eq!(work, 65, "{a}");
+            let (mut slo, mut shi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for i in 0..=20_000 {
+                let (h, _) = level_height(l, curve.point(64.0 * f64::from(i) / 20_000.0), 0.0);
+                (slo, shi) = (slo.min(h), shi.max(h));
+            }
+            for ((h, slack), seen) in [(lo, slo), (hi, shi)] {
+                assert!(slack <= 1.6 * acc, "{a}: {slack}");
+                assert!((h - seen).abs() <= slack - acc + 1e-9, "{a}: {h} {seen}");
+            }
+            let mut short = Budget::new(work - 1);
+            let got = curve_level_range(&curve, ivl, l, acc, &mut Meter::new(&mut short, &stop));
+            let kind = scx_num::error::ErrorKind::Exhausted;
+            assert!(got.is_err_and(|e| e.kind() == kind), "{a}");
+            stop.set();
+            let mut free = Budget::unlimited();
+            let got = curve_level_range(&curve, ivl, l, acc, &mut Meter::new(&mut free, &stop));
+            assert!(matches!(got, Err(LocalError::Stopped)), "{a}");
         }
     }
 

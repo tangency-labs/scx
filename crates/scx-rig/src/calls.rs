@@ -207,6 +207,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", net_goal: Approx"),
     ("opts", ", wedges: []"),
     ("opts", ", old_ends: []"),
+    ("opts", ", built_on: []"),
     ("opts", ", rim_corner: AsBefore"),
 ];
 
@@ -597,7 +598,6 @@ impl Loaded {
         Ok(spec)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn blend_args(&self, o: &Value) -> Read<(Vec<scx_blend::BlendAsk>, scx_blend::BlendOptions)> {
         use scx_blend::{
             BlendAsk, BlendOptions, Chamfer, ChamferCorner, ChamfersMeet, EdgeOverflow, EdgeTurn,
@@ -875,7 +875,6 @@ impl Loaded {
     /// # Errors
     ///
     /// [`InputError`] where an argument cannot be read or rebuilds otherwise than captured.
-    #[allow(clippy::too_many_lines)]
     pub fn call(&self) -> Read<Result<Answer, Refusal>> {
         let o = get(&self.case, "options");
         let stop = Stop::new();
@@ -976,11 +975,15 @@ impl Loaded {
             Op::Check => scx_check::check(self.body("body")?, &mut cx, scope(o)?)
                 .map(|f| findings_answer(&f))
                 .map_err(|e| named!(e)),
-            Op::CheckEdit => {
-                scx_check::check_edit(self.body("body")?, self.body("base")?, &mut cx, scope(o)?)
-                    .map(|f| findings_answer(&f))
-                    .map_err(|e| named!(e))
-            }
+            Op::CheckEdit => scx_check::check_edit(
+                self.body("body")?,
+                self.body("base")?,
+                None,
+                &mut cx,
+                scope(o)?,
+            )
+            .map(|f| findings_answer(&f))
+            .map_err(|e| named!(e)),
             Op::Mass => {
                 let spec = self.mass_spec(o)?;
                 let mut scratch = Scratch::new();

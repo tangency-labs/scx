@@ -189,6 +189,7 @@ fn reading<R>(ex: &Exchange, f: impl FnOnce(&mut Reading<'_>) -> R) -> R {
         joins: Joins::default(),
         poly_sides: BTreeMap::new(),
         next_side: 0,
+        short_side: f64::INFINITY,
         by_0_8: None,
     })
 }

@@ -302,6 +302,193 @@ fn a_slope_over_ten_degrees_ends_on_the_blocks_top() {
     }
 }
 
+/// [`sloping_rib`] on a block whose front stands `back` behind the slope's foot: the rib's underside
+/// carries the block's top on there, facing the other way.
+fn rib_over_the_front(run: f64, back: f64, at: &Frame, start: usize) -> Brep {
+    let points = [
+        [-20.0, -10.0, -5.0],
+        [-back, -10.0, -5.0],
+        [-back, 10.0, -5.0],
+        [-20.0, 10.0, -5.0],
+        [-20.0, -10.0, 0.0],
+        [-back, -10.0, 0.0],
+        [-back, 10.0, 0.0],
+        [-20.0, 10.0, 0.0],
+        [-back, -1.0, 0.0],
+        [-back, 1.0, 0.0],
+        [-15.0, 1.0, 0.0],
+        [-15.0, -1.0, 0.0],
+        [run, -1.0, 6.0],
+        [run, 1.0, 6.0],
+        [-15.0, 1.0, 6.0],
+        [-15.0, -1.0, 6.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ]
+    .map(|[x, y, z]| at.to_world(Point3::new(x, y, z)));
+    let rings: [&[usize]; 12] = [
+        &[0, 3, 2, 1],
+        &[0, 1, 5, 4],
+        &[2, 3, 7, 6],
+        &[3, 0, 4, 7],
+        &[1, 2, 6, 9, 8, 5],
+        &[4, 5, 8, 11, 10, 9, 6, 7],
+        &[8, 9, 17, 16],
+        &[16, 17, 13, 12],
+        &[12, 13, 14, 15],
+        &[10, 11, 15, 14],
+        &[8, 16, 12, 15, 11],
+        &[9, 10, 14, 13, 17],
+    ];
+    let rings = rings.map(|ring| {
+        let mut ring = ring.to_vec();
+        let n = ring.len();
+        ring.rotate_left(start % n);
+        ring
+    });
+    let doc = Document::default();
+    scx_make::polyhedron(&points, &rings, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// Row `PF13414`: where the block stops short of the slope's foot the blend ends level with the block's
+/// top all the same, on planes and on their nets, whether nets are read as the planes they are or not.
+/// On planes a chamfer ran on along the slope's line and cut a groove down through the block; nets were
+/// refused. The section runs the slope's whole length, as in [`a_slope_over_ten_degrees_ends_on_the_blocks_top`].
+#[test]
+fn a_slope_past_the_front_ends_level_with_the_blocks_top() {
+    let (s, c) = (fmath::sin(0.65), fmath::cos(0.65));
+    let lies = [
+        (Vec3::Z, Vec3::X),
+        (Vec3::new(0.0, -s, c), Vec3::new(c, s * s, s * c)),
+    ];
+    let styles = [EndStyle::AsBefore, EndStyle::Square, EndStyle::RunOn];
+    // the issue's set-back and size on every slope, and one of these beside it
+    let others = [(2.0, 0.9), (0.1, 0.9), (0.5, 0.3)];
+    let mut turn = 0;
+    for (lie, (z, x)) in lies.into_iter().enumerate() {
+        let at = frame(Point3::ORIGIN, z, x - z * x.dot(z));
+        for (slope, degrees) in [10.01, 12.0, 20.0, 45.0].into_iter().enumerate() {
+            let run = 6.0 / fmath::tan(f64::to_radians(degrees));
+            let on = at.to_world(Point3::new(0.5 * run, 1.0, 3.0));
+            for (back, size) in [(0.5, 0.9), others[(slope + lie) % 3]] {
+                let b = rib_over_the_front(run, back, &at, turn);
+                let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+                let ends = styles[turn % 3];
+                turn += 1;
+                for (round, area) in [(false, 0.5), (true, 1.0 - PI / 4.0)] {
+                    let gain = -area * size * size * fmath::hypot(run, 6.0);
+                    for (b, read) in [(&b, true), (&nets, true), (&nets, false)] {
+                        for proofs in [Proofs::Prove, Proofs::Sample] {
+                            let what = format!(
+                                "{degrees} degrees, {back} back, size {size}, round {round}, {ends:?}, \
+                                 nets {}, read {read}, {proofs:?}",
+                                core::ptr::eq(b, &raw const nets)
+                            );
+                            let edge = vec![edge_at(b, on)];
+                            let ask = if round {
+                                round_ask(edge, size)
+                            } else {
+                                chamfer_ask(edge, size)
+                            };
+                            let opts = BlendOptions {
+                                ends,
+                                ..BlendOptions::default()
+                            };
+                            let settings = Settings::new()
+                                .with_proofs(proofs)
+                                .with_geometry_promotion_disabled(!read);
+                            let (doc, mut scratch, stop) =
+                                (Document::default(), Scratch::new(), Stop::new());
+                            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                            let made = blend_with(b, &[ask], &opts, &mut cx)
+                                .unwrap_or_else(|e| panic!("{what}: {e}"))
+                                .done
+                                .body;
+                            let off = vol(&made) - vol(b) - gain;
+                            assert!(off.abs() < 1e-5, "{what}: off by {off:e}");
+                            full_clean(&made, &what);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Both edges of the slope at once on the tilted part, .2 left of the rib's width between them: as far
+/// apart as where the part stands upright.
+#[test]
+fn both_edges_of_a_tilted_slope_past_the_front() {
+    let (s, c) = (fmath::sin(0.45), fmath::cos(0.45));
+    let at = frame(Point3::ORIGIN, Vec3::new(0.0, -s, c), Vec3::X);
+    for degrees in [10.01, 20.0] {
+        let run = 6.0 / fmath::tan(f64::to_radians(degrees));
+        let b = rib_over_the_front(run, 0.5, &at, 0);
+        let b = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        let on = |y: f64| edge_at(&b, at.to_world(Point3::new(0.5 * run, y, 3.0)));
+        for (round, area) in [(false, 0.5), (true, 1.0 - PI / 4.0)] {
+            let edges = vec![on(1.0), on(-1.0)];
+            let ask = if round {
+                round_ask(edges, 0.9)
+            } else {
+                chamfer_ask(edges, 0.9)
+            };
+            let settings = Settings::new().with_geometry_promotion_disabled(true);
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let what = format!("{degrees} degrees, round {round}");
+            let made = blend_with(&b, &[ask], &BlendOptions::default(), &mut cx)
+                .unwrap_or_else(|e| panic!("{what}: {e}"))
+                .done
+                .body;
+            let off = vol(&made) - vol(&b) + 2.0 * area * 0.81 * fmath::hypot(run, 6.0);
+            assert!(off.abs() < 1e-5, "{what}: off by {off:e}");
+            full_clean(&made, &what);
+        }
+    }
+}
+
+/// Nets left as nets: a grant too small for that blend ends it as `Exhausted`, never as another refusal
+/// or another body, and a stop as `Cancelled`.
+#[test]
+fn past_the_front_on_nets_the_blend_is_paid_for() {
+    let b = rib_over_the_front(28.0, 0.5, &Frame::WORLD, 0);
+    let b = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    let gain = -0.5 * 0.9 * 0.9 * fmath::hypot(28.0, 6.0);
+    let edge = edge_at(&b, Point3::new(14.0, 1.0, 3.0));
+    let doc = Document::default();
+    let run = |limit: Option<u64>, stop: &Stop| {
+        let settings = limit
+            .map_or_else(Settings::new, |l| Settings::new().with_budget(l))
+            .with_geometry_promotion_disabled(true);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let ask = [chamfer_ask(vec![edge], 0.9)];
+        blend_with(&b, &ask, &BlendOptions::default(), &mut cx)
+            .map(|m| (vol(&m.done.body) - vol(&b), m.done.report.work))
+            .map_err(|e| e.kind())
+    };
+    let go = Stop::new();
+    let (_, work) = run(None, &go).unwrap();
+    let limits = std::iter::successors(Some(0_u64), |l| Some(l + 1 + l / 6));
+    let mut short = 0;
+    for limit in limits.take_while(|&l| l < work).chain([work]) {
+        match run(Some(limit), &go) {
+            Ok((gained, _)) => assert!((gained - gain).abs() < 1e-5, "{limit}: {gained}"),
+            Err(e) => {
+                assert_eq!(e, ErrorKind::Exhausted, "{limit}");
+                short += 1;
+            }
+        }
+    }
+    assert!(short > 0);
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(run(None, &stop), Err(ErrorKind::Cancelled));
+}
+
 /// Both edges of the slope, and the same rib as a hollow, on nets whose axes are turned.
 #[test]
 fn both_edges_of_a_slope_and_a_hollow_end_on_the_blocks_top() {

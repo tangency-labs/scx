@@ -239,6 +239,19 @@ pub fn rims_show_with_span(
     Ok(near.and_then(|(near, shown)| shown.filter(|_| near <= reach)))
 }
 
+/// All rims of `f` in its surface's own parameters, each with the stretch of it used. `None` where one is no
+/// curve there: a lone vertex in the face, or a pole. In time linear in the face's uses.
+#[must_use]
+pub fn rims_as_drawn(f: Face<'_>) -> Option<Vec<(&Curve2, Extent1d)>> {
+    f.loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, interval } => Some((curve, *interval)),
+            UseGeom::Point(_) => None,
+        })
+        .collect()
+}
+
 /// The nearness of two faces, and with `known` what their rims show, with [`MOST_WORK`] units at most.
 fn asked(
     faces: [Face<'_>; 2],

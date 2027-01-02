@@ -11,7 +11,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, EdgeOverflow, InsertError};
+use scx_blend::{BlendAsk, BlendOptions, Blended, EdgeOverflow, GeomError, InsertError};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity};
 use scx_make::Span;
@@ -489,6 +489,9 @@ fn a_chip_far_along_a_bore_that_runs_near_the_edge_is_seen() {
     let part = cut(&foot, &bore);
     let q = 2.0 - 2.0_f64.sqrt();
     let chipped = union(&part, &block([30.0 * q - 0.05, 0.54, 0.54], [0.1; 3]));
+    // the axis is y = z = x / 30: on z = 0 the wall is x^2 + y^2 - (30 x + y)^2 / 902 = 0.3^2, whose
+    // greatest y is 0.3 sqrt(2)
+    let (reach, zone) = (0.3 * 2.0_f64.sqrt(), chipped.resolution().zone().mm());
     for proofs in MODES {
         let whole = blended(&foot, &[[-22.0, 0.0, 0.0]], round_ask, 2.0, proofs).unwrap();
         let truth = vol(&cut(&whole.done.body, &bore));
@@ -496,8 +499,14 @@ fn a_chip_far_along_a_bore_that_runs_near_the_edge_is_seen() {
             let (case, picks) = (format!("{proofs:?} {xs:?}"), xs.map(|x| [x, 0.0, 0.0]));
             match blended(&chipped, &picks, round_ask, 2.0, proofs) {
                 Err(InsertError::PastPartedEdge { .. }) => panic!("{case}: filled across the chip"),
-                // the class of the round of one piece at the bore's wall, which it runs along
-                Err(InsertError::Unrolled { .. }) => {}
+                // each rail passes over the bore's mouth on its flat, only rounds below its reach end on it
+                Err(InsertError::Geom {
+                    cause: GeomError::OverflowsSideEdge { fits, .. },
+                    ..
+                }) => assert!(
+                    fits < reach && reach - fits < 2.0 * zone,
+                    "{case}: {fits}, not {reach}"
+                ),
                 Err(e) => panic!("{case}: {e:?}"),
                 Ok(done) => panic!("{case}: built {}", vol(&done.done.body)),
             }

@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The faces 0.8.0 kept of a body it did not build as this version does, for
 //! [`Numbering::V0_8`]. 0.8.0 refused some bodies that are read now: an edge with a wide gap, a
-//! cone written from past its apex, a `FACE` of polygons, a face of no area beside a chain, an edge
+//! cone written from past its apex, a `FACE` of polygons, a polygon's side no longer than the stated
+//! accuracy, a face of no area beside a chain, an edge
 //! over the gap of an open rim, a short edge at the joint of one, a wall of no width along a closed spline, closed shells of one model
 //! that touch. Read as surfaces, such a body was the sheet of those of its
 //! faces that build alone, and they had the numbers 0, 1, 2 and so on. Which ones these are only a
@@ -731,7 +732,8 @@ mod tests {
             | Note::VoidsNotPlaced { .. }
             | Note::VoidsNotApart { .. }
             | Note::VoidsNotHeld { .. }
-            | Note::HollowOnWall { .. } => Since::Told,
+            | Note::HollowOnWall { .. }
+            | Note::NotSewn { .. } => Since::Told,
             Note::LocalRefinementLost { .. }
             | Note::CurveRefinementLost { .. }
             | Note::TurnedFace { .. }

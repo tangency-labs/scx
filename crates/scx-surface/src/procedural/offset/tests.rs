@@ -3835,3 +3835,76 @@ fn first_partials_are_read_from_the_bases_second() {
         }
     }
 }
+
+/// A fold in one corner that both screens pass over: `(u (1 - a v), v (1 - a u), 0)` has the
+/// signed Jacobian `1 - a (u + v)`, so for `a > 1/2` it turns over at the corner `(1, 1)`, while
+/// every row and column of its net still advances. [`crate::nurbs_health`] reads at points and
+/// [`crate::net_turns_back`] reads the net; only [`Offset::defined_over`], run on from the sound
+/// quarter of the square, tells it from the flat copies below `1/2`.
+#[test]
+fn a_folded_corner_past_both_screens_is_not_defined() {
+    for (a, defined) in [(0.2, true), (0.499, true), (0.51, false), (0.8, false)] {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let at = |u: f64, v: f64| [u * (1.0 - a * v), v * (1.0 - a * u), 0.0];
+        let net = vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)];
+        let s = NurbsSurface::new(k(), k(), Net::new(2, 2, net).unwrap(), None).unwrap();
+        assert!(defined || crate::nurbs_health(&s).is_healthy(), "{a}");
+        assert!(!crate::net_turns_back(&s), "{a}");
+        let said = Offset::defined_over(
+            &Surface::Nurbs(Arc::new(s)),
+            boxed(0.0, 0.0, 1.0, 1.0),
+            boxed(0.0, 0.0, 0.5, 0.5),
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        );
+        match said {
+            Ok(()) => assert!(defined, "{a}"),
+            Err(ProceduralError::Unbounded { .. }) => assert!(!defined, "{a}"),
+            Err(e) => panic!("{a}: {e:?}"),
+        }
+    }
+}
+
+/// The unit normal's enclosure (#1593) holds `m / |m|` for every `m` tried in the box, its ends and
+/// corners too; it is the axis itself where the other two are 0, and the whole range where the box
+/// holds 0.
+#[test]
+fn a_unit_vector_s_enclosure_holds_it_and_is_one_on_an_axis() {
+    let spans = [
+        (-3.0, -1.0),
+        (-1.0, 2.0),
+        (-0.5, 0.0),
+        (0.0, 0.0),
+        (0.0, 1e-9),
+        (0.5, 0.5),
+        (2.0, 7.0),
+    ];
+    let steps = [0.0, 0.3, 0.5, 1.0];
+    for x in spans {
+        for y in spans {
+            for z in spans {
+                let n = unit_over([x, y, z].map(|(a, b)| Ivl::new(a, b)));
+                for (a, b, c) in steps
+                    .iter()
+                    .flat_map(|&a| steps.iter().map(move |&b| (a, b)))
+                    .flat_map(|(a, b)| steps.iter().map(move |&c| (a, b, c)))
+                {
+                    let at = |(lo, hi): (f64, f64), t: f64| lo + t * (hi - lo);
+                    let m = [at(x, a), at(y, b), at(z, c)];
+                    let len = m.iter().map(|c| c * c).sum::<f64>().sqrt();
+                    if len == 0.0 {
+                        continue;
+                    }
+                    for (e, c) in n.iter().zip(m) {
+                        let (c, off) = (c / len, 4.0 * f64::EPSILON);
+                        assert!(e.lo <= c + off && c - off <= e.hi, "{c} in {e:?} of {m:?}");
+                    }
+                }
+            }
+        }
+    }
+    let flat = unit_over([Ivl::from(0.0), Ivl::from(0.0), Ivl::new(1.0, 900.0)]);
+    assert!(1.0 - flat[2].lo <= 1e-15 && flat[2].hi == 1.0, "{flat:?}");
+    let any = unit_over([Ivl::new(-1.0, 1.0); 3]);
+    assert!(any.iter().all(|c| (c.lo, c.hi) == (-1.0, 1.0)), "{any:?}");
+}

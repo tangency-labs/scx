@@ -404,6 +404,7 @@ fn shelled(
     // solidcraft#32524, pin #32578, row `PF4579`). Decided up front from the body's regions
     // and the open faces, not after a refusal.
     let read = tried.refused(cx);
+    let mut whole = BTreeSet::new();
     let made = match crate::by_shell::shell_by_shell(body, open, thickness, join, cx) {
         Ok(Some(done)) => Ok(done),
         Err(e) => Err(e),
@@ -431,7 +432,7 @@ fn shelled(
     }
     .map(|done| read.told(done, cx))
     .and_then(|done| crate::skins::with_lost_pieces(body, open, thickness, join, done, cx))
-    .and_then(|done| over_ledges(body, open, nets, (thickness, join), done, cx))
+    .and_then(|done| over_ledges(body, open, nets, (thickness, join), done, &mut whole, cx))
     .and_then(|done| {
         on_balance(done, cx, |done, budget, cx| {
             declared_openings(body, open, t, done, budget, cx)
@@ -503,7 +504,7 @@ fn shelled(
     }
     .and_then(|done| {
         on_balance(done, cx, |done, budget, cx| {
-            said_thin(body, open, t, done, budget, cx)
+            said_thin(body, open, t, &whole, done, budget, cx)
         })
     })
     .map(|(done, ())| done)
@@ -564,7 +565,8 @@ fn shelled(
 }
 
 /// `done`, the shell of `body` open at `open`, with the whole wall over the ledges beside its openings that
-/// the wall is too wide for (`crate::ledge`).
+/// the wall is too wide for (`crate::ledge`). Each of them that was made whole between planes alone goes into `whole`, with
+/// the side its wall is behind.
 ///
 /// # Errors
 ///
@@ -575,6 +577,7 @@ fn over_ledges(
     nets: Option<&BTreeSet<FaceId>>,
     (thickness, join): (Length, Join),
     done: Done<Shelled>,
+    whole: &mut BTreeSet<[FaceId; 2]>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     if open.is_empty() {
@@ -586,7 +589,7 @@ fn over_ledges(
         crate::ledge::short(body, made, ledges, read, proofs, budget, cx.stop)
     };
     let (mut done, ledges) = on_balance(done, cx, |done, budget, cx| {
-        let found = crate::ledge::narrow(body, &opened, thickness.mm(), budget, cx.stop)?;
+        let found = crate::ledge::narrow(body, &opened, thickness.mm(), *cx.doc, budget, cx.stop)?;
         short(&done.body, found, true, budget, cx)
     })?;
     let Some(refused) = crate::ledge::refusal(&ledges) else {
@@ -601,12 +604,18 @@ fn over_ledges(
     };
     let opened_before = shut(&done, &mut budget, cx);
     let walled = opened_before.and_then(|before| {
-        let walled = crate::ledge::walled(done, &opened, &ledges, &mut budget, cx, |stay, cx| {
-            match crate::by_shell::shell_by_shell(body, stay, thickness, join, cx)? {
+        let walled = crate::ledge::walled(
+            body,
+            done,
+            (&opened, &ledges),
+            thickness.mm() > 0.0,
+            &mut budget,
+            cx,
+            |stay, cx| match crate::by_shell::shell_by_shell(body, stay, thickness, join, cx)? {
                 Some(done) => Ok(done),
                 None => hollowed_once_or_twice(body, stay, nets, (thickness, join), cx),
-            }
-        })?;
+            },
+        )?;
         // the whole wall may not close an opening the shell has, nor be thin over a ledge for all that
         if !shut(&walled, &mut budget, cx)?.is_subset(&before) {
             return Err(refused);
@@ -617,6 +626,7 @@ fn over_ledges(
         Ok(walled)
     });
     done = walled.inspect_err(|_| cx.scratch.note_unreported(budget.used()))?;
+    whole.extend(ledges.iter().filter_map(crate::ledge::Ledge::told));
     // every step of it is on this one balance
     done.report = Report {
         work: budget.used(),
@@ -933,7 +943,8 @@ fn kept_thin(
 }
 
 /// Says of every lip of `done`, the shell of `body` by `t` open at `open`, beside which an inward wall
-/// came out thinner than asked (`crate::strip::opening`, row `PF9220`).
+/// came out thinner than asked (`crate::strip::opening`, row `PF9220`), but for the walls `whole`, each a lip and its side,
+/// that the shell has all of.
 ///
 /// # Errors
 ///
@@ -942,14 +953,16 @@ fn said_thin(
     body: &Brep,
     open: &[FaceId],
     t: f64,
+    whole: &BTreeSet<[FaceId; 2]>,
     done: &mut Done<Shelled>,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(), OffsetError> {
     if t < 0.0 {
         let opened = open.iter().copied().collect();
-        let thin =
-            crate::strip::opening::thin_lips(body, &opened, -t, &done.body, budget, cx.stop)?;
+        let thin = crate::strip::opening::thin_lips(
+            body, &opened, whole, -t, &done.body, budget, cx.stop,
+        )?;
         pay(budget, thin.len() + done.report.warnings.len(), cx.stop)?;
         // a shell made part by part has said its own
         let mut said: BTreeSet<Warning> = done.report.warnings.iter().copied().collect();
@@ -2609,6 +2622,14 @@ pub(crate) fn hollow_on(
     {
         return Ok(done);
     }
+    // A round at the rim of a hole through a solid of revolution: the cavity is read in its section,
+    // whichever of its faces the wall closes or passes (row `PF12382`).
+    if t < 0.0
+        && join == Join::Extend
+        && let Some(other) = crate::regions::round_at_a_hole(body, &opened, t, cx)?
+    {
+        return by_boolean(outer, &other, t, Report::empty(0), cx);
+    }
     // What those routes read or made for nothing is told with the shell made after them.
     let looked = look.used().saturating_sub(looked);
     tried.next(looked, cx, |cx| {
@@ -2724,13 +2745,33 @@ fn hollow_whole(
             return by_boolean(outer, &other, t, Report::empty(0), cx);
         }
     }
+    // Holes that touch are read first: theirs is the feature split, with either join (row `PF12294`).
+    let read = crate::features::touching(body, opened, t, look, cx)?;
+    // A hole across a round bar that comes out of its side with this wall: the feature split is the
+    // shell's route (row `PF14087`, `crate::features`), and bores that meet are split with it. Thin pins
+    // come off first, as after an offset's refusal (`crate::thin`).
+    // perf: a look at every face for a hollow cylinder, and at its edges for a round side.
+    if read.is_none()
+        && join == Join::Extend
+        && let Some(cross) = crate::features::CrossHoles::of(body, opened, t, look, cx)?
+    {
+        let pins = shell_without_pins(body, opened, outer, thickness, None, look, cx)?;
+        if let Some(done) = pins {
+            return Ok(done);
+        }
+        return tried.next(0, cx, |cx| {
+            let other = (cross.cavity(body, opened, thickness, look, cx))
+                .map_err(|e| wall(e, thickness, body))?;
+            by_boolean(outer, &other, t, Report::empty(0), cx)
+        });
+    }
     // Bores whose grown interiors are proved to overlap: the feature split is the shell's
     // route, and handles their common material (row `PF7690`, `crate::features`). A body with
     // a pin has a concave foot and is not read here: the pin comes off first, below.
-    // So it is for holes that touch, with either join (row `PF12294`).
-    let read = crate::features::touching(body, opened, t, look, cx)?;
     if read.is_some()
-        || (t < 0.0 && join == Join::Extend && crate::features::bores_meet(body, opened, t, cx)?)
+        || (t < 0.0
+            && join == Join::Extend
+            && crate::features::bores_meet(body, opened, t, look, cx)?)
     {
         return crate::features::shell_by_features(
             body, read, opened, outer, thickness, join, look, cx,
@@ -2769,9 +2810,10 @@ fn hollow_whole(
     };
     let source = lensed.as_ref().unwrap_or(body);
     // Faces split on one surface are one face of the cavity's source: a sliver the wall
-    // consumes goes with its split (the pin's merged offset, row PF3906, `crate::unsplit`).
+    // consumes goes with its split (the pin's merged offset, row PF3906, `crate::unsplit`), and an
+    // edge split where nothing else ends is one edge (row PF13947).
     let unsplit = if t < 0.0 && join == Join::Extend {
-        crate::unsplit::unsplit(source, opened, cx)
+        crate::unsplit::unsplit(source, opened, look, cx)?
     } else {
         None
     };

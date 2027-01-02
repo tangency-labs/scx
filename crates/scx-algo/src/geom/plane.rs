@@ -8,7 +8,9 @@
 // unit" errors are gone; parallel planes give `None`; `intersect_two_planes` reports
 // antiparallel planes on opposite sides as apart (the pin calls them coincident);
 // `point_project_to_plane` gives `None` for a zero normal and projects along an overflowing
-// one; a common point that is not finite is `None`. Results unchanged otherwise.
+// one; a common point that is not finite is `None`; the common point of planes with almost
+// dependent normals is found by elimination with pivots, so it is on them. Results unchanged
+// otherwise.
 //! Planes: their common point or line, and the distance and projection of a point.
 //!
 //! Upstream: `source/SMLib/src/SmGeomUtility.cpp`, `source/SMLib/inc/SmGeomUtility.h`.
@@ -33,6 +35,12 @@
 //!   that out.
 //! - `smgu_IntersectThreePlanes` divides on whatever the sum gives; a common point with a
 //!   coordinate not finite (input not finite, or past `f64`'s range) is `None` here.
+//! - `smgu_IntersectThreePlanes` uses Cramer's rule, whose rounding grows as the planes
+//!   become parallel: two planes 300 from the origin and `5e-7` apart in angle had a line
+//!   `7e-9` off both. Here normals with a determinant below 1/16 go to an elimination with
+//!   pivots, and the point is off each plane by some roundings of the sizes of the point and
+//!   of that plane's own point. Coordinates past about `1e307` can then have no answer where
+//!   Cramer's rule has one. From 1/16 on the rule is the pin's.
 //! - `smgu_PointProjectToPlane` divides by `|n|²`: a zero normal gives NaN and one whose
 //!   square overflows (components past `1e154`) moves the point by 0 or NaN. Here a normal
 //!   with `|n|² < SM_EFF_ZERO_SQ` or a component not finite gives `None`, and an
@@ -74,22 +82,69 @@ pub fn intersect_three_planes(a: &Plane, b: &Plane, c: &Plane) -> Option<Point3>
     if det.is_nan() || det.abs() < EFF_ZERO {
         return None;
     }
-    cramer([(a.point, v1), (b.point, v2), (c.point, v3)], det)
+    common_point([(a.point, v1), (b.point, v2), (c.point, v3)], det)
 }
 
-/// The point common to three planes `n_i . (x - o_i) = 0` by Cramer's rule,
-/// `(d1 n2 × n3 + d2 n3 × n1 + d3 n1 × n2) / det` with `d_i = n_i . o_i` and `det` the
+/// A determinant of three unit normals below this size: they are almost dependent.
+const NEARLY_DEPENDENT: f64 = 0.0625;
+
+/// The point common to three planes `n_i . (x - o_i) = 0` with unit normals and `det` the
 /// caller's `n1 . (n2 × n3)`; `None` when the point is not finite. The caller decides
 /// whether the normals are independent ([`intersect_three_planes`] by `SM_EFF_ZERO`, the
 /// datum constructions by their tolerances).
+///
+/// Cramer's rule, `(d1 n2 × n3 + d2 n3 × n1 + d3 n1 × n2) / det` with `d_i = n_i . o_i`. It
+/// divides the rounding of its products by the determinant, so almost dependent normals go
+/// to [`eliminated`]. The point is off each plane by some roundings of `|o_i| + |x|`, with
+/// the `o_i` of that plane, at any angle between the planes.
 #[must_use]
-pub(crate) fn cramer(planes: [(Point3, Vec3); 3], det: f64) -> Option<Point3> {
+pub(crate) fn common_point(planes: [(Point3, Vec3); 3], det: f64) -> Option<Point3> {
     let [(o1, v1), (o2, v2), (o3, v3)] = planes;
-    let work = (o1.to_vec().dot(v1) * v2.cross(v3))
-        + (o2.to_vec().dot(v2) * v3.cross(v1))
-        + (o3.to_vec().dot(v3) * v1.cross(v2));
+    let d1 = o1.to_vec().dot(v1);
+    let d2 = o2.to_vec().dot(v2);
+    let d3 = o3.to_vec().dot(v3);
+    if det.abs() < NEARLY_DEPENDENT {
+        return eliminated((v1, d1), (v2, d2), (v3, d3));
+    }
+    let work = (d1 * v2.cross(v3)) + (d2 * v3.cross(v1)) + (d3 * v1.cross(v2));
     let point = (work / det).to_point();
     point.is_finite().then_some(point)
+}
+
+/// The point common to the planes `v . x = d` of the rows `(v, d)` with almost dependent
+/// normals: `x` and then `y` are eliminated, each from the row where its coefficient is
+/// largest, so no factor is above 1.
+#[cold]
+fn eliminated(a: (Vec3, f64), b: (Vec3, f64), c: (Vec3, f64)) -> Option<Point3> {
+    let (a, b) = if b.0.x.abs() > a.0.x.abs() {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let (a, c) = if c.0.x.abs() > a.0.x.abs() {
+        (c, a)
+    } else {
+        (a, c)
+    };
+    let (b, c) = (without_x(a, b), without_x(a, c));
+    let (b, c) = if c.0.abs() > b.0.abs() {
+        (c, b)
+    } else {
+        (b, c)
+    };
+    let f = c.0 / b.0;
+    let z = (c.2 - f * b.2) / (c.1 - f * b.1);
+    let y = (b.2 - b.1 * z) / b.0;
+    let x = (a.1 - a.0.y * y - a.0.z * z) / a.0.x;
+    let point = Point3::new(x, y, z);
+    point.is_finite().then_some(point)
+}
+
+/// The row `b` less the multiple of the row `a` that has the same `x` coefficient: the
+/// coefficients of `y` and `z`, and the right side.
+fn without_x(a: (Vec3, f64), b: (Vec3, f64)) -> (f64, f64, f64) {
+    let f = b.0.x / a.0.x;
+    (b.0.y - f * a.0.y, b.0.z - f * a.0.z, b.1 - f * a.1)
 }
 
 /// How two planes meet ([`intersect_two_planes`]).

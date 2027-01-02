@@ -323,8 +323,10 @@ fn a_search_out_of_budget_names_nothing() {
     for (asked, blend, limits) in [
         (2.5, ErrorKind::Exhausted, &[2_250, 4_000, 16_000][..]),
         // 1,956 at least, all that it reports. It was refused on 1,513 while the check whether a blend cuts
-        // the part told nobody its work (row PF13345): the steps were the same ones
-        (2.3, ErrorKind::Refused, &[2_100, 3_000]),
+        // the part told nobody its work (row PF13345): the steps were the same ones. 2,106 since the ends of
+        // its rounds are looked at for an edge where the foot could change support (#2724). 2,175 in 0.13.0,
+        // and 2,211 since its ends are looked at for a corner of two flat walls a blend could run on into (#4291)
+        (2.3, ErrorKind::Refused, &[2_250, 3_000]),
         (2.2, ErrorKind::Refused, &[4_000, 80_000]),
     ] {
         for &limit in limits {

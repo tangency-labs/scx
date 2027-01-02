@@ -363,8 +363,13 @@ fn joined(
         ends: crate::EndStyle::Square,
         ..BlendOptions::default()
     };
-    let filled = crate::insert::blend_unplaced(&bar, &[on_bar], &square, cx)
-        .map_err(|e| fail(e.kind(), cx))?;
+    let filled =
+        crate::insert::blend_unplaced(&bar, &[on_bar], &square, cx).map_err(|e| {
+            match ask.edges.first() {
+                Some(&pick) if e.end_unread() => e.end_on_part(pick),
+                _ => fail(e.kind(), cx),
+            }
+        })?;
     let how = if w.concave {
         BooleanOp::Union
     } else {

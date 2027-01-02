@@ -6,7 +6,9 @@
 use core::f64::consts::PI;
 
 use scx_brep::FaceId;
+use scx_curve::{Circle, Curve, Line};
 use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{cone, cylinder};
@@ -16,7 +18,7 @@ use super::*;
 use crate::contact::{Contact, interferences};
 use crate::faceface::face_face;
 use crate::given::Given;
-use crate::own_crossing::OwnCrossings;
+use crate::own_crossing::{OwnCrossings, at_line};
 use crate::pairs::face_pairs;
 use crate::{Tool, split_faces};
 
@@ -194,13 +196,47 @@ fn walls_in_many_faces_are_decided_once_within_the_budget() {
     );
 }
 
+/// A rim that starts or ends on a line of the other wall has the line at that end, whichever side of the
+/// end its angle rounds to: from 12, 26 and 27 degrees the start's angle read back is a bit before it. An end
+/// half the reach from the line has it too, and one twice the reach past it has not.
+#[test]
+fn a_rim_from_a_line_has_it_at_every_angle() {
+    let radius = 2.0;
+    let circle = Circle::new(
+        Frame::WORLD,
+        Length::from_mm(radius),
+        scx_num::frame::Sense::Forward,
+    );
+    let circle = circle.unwrap();
+    let rim = Curve::Circle(circle);
+    let reach = 1e-5;
+    for deg in 1..=360 {
+        let a = f64::from(deg).to_radians();
+        let line = Line::new(rim.point(a), Vec3::Z).unwrap();
+        for off in [0.0, 0.5 * reach / radius, -0.5 * reach / radius] {
+            for (lo, hi) in [(a + off, a + 0.2), (a - 0.2, a + off)] {
+                let t = at_line(&rim, Extent1d::new(lo, hi).unwrap(), &line, reach).unwrap();
+                assert!(
+                    lo <= t && t <= hi && (t - a).abs() < 0.51 * reach / radius,
+                    "{deg} degrees, {lo} to {hi}: {t}"
+                );
+            }
+        }
+        let past = 2.0 * reach / radius;
+        for (lo, hi) in [(a + past, a + 0.2), (a - 0.2, a - past)] {
+            let over = Extent1d::new(lo, hi).unwrap();
+            assert_eq!(at_line(&rim, over, &line, reach), None, "{deg} degrees");
+        }
+    }
+}
+
 /// The one straight edge of `body` between two faces, or two sides of one, that `on` says yes to.
 fn ruling(body: &Brep, on: fn(&Surface) -> bool) -> scx_brep::EdgeId {
     let mut found = body.edges().filter(|e| {
         matches!(
             e.shape(),
             scx_brep::EdgeShape::Curve {
-                curve: scx_curve::Curve::Line(_),
+                curve: Curve::Line(_),
                 ..
             }
         ) && e

@@ -660,11 +660,11 @@ impl KeepError {
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
             Self::RoundsNotTold { why, .. } => why.kind(),
+            Self::MouthNotTold { why, .. } => why.kind(),
             Self::OtherRound { .. }
             | Self::OneOfRounds { .. }
             | Self::BoreNotCarried { .. }
             | Self::SidesNotTold { .. }
-            | Self::MouthNotTold { .. }
             | Self::Planes { .. }
             | Self::Beside { .. }
             | Self::GapUnder { .. }
@@ -997,6 +997,10 @@ impl Kept {
 /// # Errors
 ///
 /// A spent budget and a stop, from reading a contact or an edge.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the asked edges that gathers the features in their bands"
+)]
 pub(crate) fn ahead(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2897,11 +2901,11 @@ type ValueOver<'a> = dyn Fn(&Framed, [f64; 2], &Piece) -> [f64; 2] + 'a;
 
 /// `reach` grown by the edge `curve` over `interval`, used from `p` to `q`, in `band`'s
 /// measures: exact for a line, a whole circle or ellipse, and across a strip for an arc of one;
-/// otherwise found by enclosures of the curve's pieces ([`crate::edge_reach`]), never too small
+/// otherwise found by enclosures of the curve's pieces ([`crate::edge_reach`]), too small
+/// by no more than the rounding of the frame change and the projection, which is not bounded here,
 /// and too large by no more than a sixteenth of `zone` where that search is not cut short. An arc
 /// is never read as its whole curve, which may run past the band where the arc does not (a boss
-/// of two crossing cylinders, row `PF7036`). `None` for another curve and a NURBS whose weights
-/// are not all positive.
+/// of two crossing cylinders, row `PF7036`). `None` for a NURBS whose weights are not all positive.
 ///
 /// # Errors
 ///
@@ -2940,7 +2944,7 @@ fn reaches(
             );
             return Ok(Some(()));
         }
-        Curve::Circle(_) | Curve::Ellipse(_) => {}
+        Curve::Circle(_) | Curve::Ellipse(_) | Curve::Parabola(_) | Curve::Hyperbola(_) => {}
         Curve::Nurbs(n)
             if !n
                 .weights()
@@ -8291,6 +8295,10 @@ pub(crate) fn blend_kept(
 }
 
 /// [`blend_kept`] of an operation that began at `since`, its steps' errors as they are.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one sequence of body edits: delete, blend, then cut and put back"
+)]
 fn kept_in_steps(
     since: u64,
     body: &Brep,
@@ -8823,6 +8831,11 @@ fn kept_in_steps(
                     |b| b.done.report.work,
                 ) {
                     Ok(alone) => alone,
+                    // an end whose place was not told is no word on the boss: it stays the pick's own
+                    Err(why) if why.end_unread() => {
+                        let picks = own.first().map_or(&[][..], |a| &a.edges);
+                        return Err(why.end_on_part_of(picks));
+                    }
                     Err(why) => {
                         let why = crate::insert::asks_as_given(why, &places);
                         return Err(among.not_told(why));
@@ -10722,6 +10735,26 @@ impl scx_brep::Located for KeepError {
 mod tests {
     use super::*;
 
+    /// A mouth that is not told keeps the kind of the plane Boolean's cause: only pieces that do not
+    /// close are a defect.
+    #[test]
+    fn a_mouth_not_told_has_the_kind_of_its_cause() {
+        let [support, other] = [1, 2].map(FaceId::from_raw);
+        for (why, kind) in [
+            (RegionBooleanError::Undecided, ErrorKind::Unsupported),
+            (RegionBooleanError::GeneralCurve, ErrorKind::Unsupported),
+            (RegionBooleanError::Pinched, ErrorKind::Unsupported),
+            (RegionBooleanError::Defect, ErrorKind::Defect),
+        ] {
+            let cause = KeepError::MouthNotTold {
+                support,
+                other,
+                why,
+            };
+            assert_eq!(cause.kind(), kind, "{why:?}");
+        }
+    }
+
     /// #2064: an edge of the mouth runs on the cylinder, between the two heights.
     /// Its whole arc has to clear both end rulings, even when both vertices do.
     #[test]
@@ -10767,6 +10800,56 @@ mod tests {
             assert!(!inside(-half - 0.01, -half + 0.01));
             assert!(!inside(half - 0.01, half + 0.01));
             assert!(!inside(half - 0.01, TAU - half + 0.01));
+        }
+    }
+
+    /// #4289: a plane cuts a cone on its side in a hyperbola or a parabola, and the loop of one is read as any other:
+    /// its span across the strip is that of its points.
+    #[test]
+    fn a_hyperbola_and_a_parabola_are_read_across_a_strip() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cx = plain.cx(&doc);
+        let zone = doc.resolution().zone().mm();
+        let mm = Length::from_mm;
+        let at = Frame::new(
+            Point3::new(5.0, -3.0, 0.0),
+            Vec3::Z,
+            Vec3::new(1.0, 0.3, 0.0),
+        )
+        .unwrap();
+        let hyperbola = scx_curve::Hyperbola::new(at, mm(0.4), mm(0.2), Sense::Forward).unwrap();
+        let parabola = scx_curve::Parabola::new(at, mm(0.4), Sense::Forward).unwrap();
+        for curve in [Curve::Hyperbola(hyperbola), Curve::Parabola(parabola)] {
+            let [lo, hi] = [-0.9, 1.4];
+            let across = |t: f64| curve.point(t).y;
+            let (least, most) = (0..=4000)
+                .map(|k| across(lo + (hi - lo) * f64::from(k) / 4000.0))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), y| {
+                    (a.min(y), b.max(y))
+                });
+            // a strip between the wall at y 0 and a contact line at `foot`, which the curve is whole in or not
+            let inside = |foot: f64| {
+                let (a, b) = (Point3::ORIGIN, Point3::new(60.0, 0.0, 0.0));
+                let foot = Point3::new(0.0, foot, 0.0);
+                let band = Band::strip(a, b, Vec3::X, foot, Across::Whole);
+                let mut reach = Reach::of(&band);
+                reaches(
+                    &band,
+                    (&curve, Extent1d::new(lo, hi).unwrap()),
+                    (curve.point(lo), curve.point(hi)),
+                    zone,
+                    &mut reach,
+                    &mut cx.budget(),
+                    cx.stop,
+                )
+                .unwrap()
+                .expect("read");
+                band.holds(&reach, zone)
+            };
+            assert!(most < 0.0, "{most}");
+            assert!(inside(least - 0.01), "{curve:?}");
+            assert!(!inside(least + 0.01), "{curve:?}");
         }
     }
 

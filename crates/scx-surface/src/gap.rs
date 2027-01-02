@@ -4384,6 +4384,12 @@ fn analytic_gap(
         },
         why: Short::Stopped,
     };
+    // A circle's image round the surface is a circle, and how far it is, a closed form.
+    if let Some(b) = round::gap(surface, pcurve, curve, (lo, hi), budget, stop)
+        && aim.met(b)
+    {
+        return Ok(b);
+    }
     let spans = chart::spans_in(curve, (lo, hi), || stop.check()).map_err(stopped)?;
     // The splines are compared and gathered once for the pass and the search after it.
     let own = chart::OnOwnChart::of(surface, pcurve, curve, (lo, hi), || stop.check())
@@ -6508,6 +6514,8 @@ mod compose;
 mod cubic;
 mod moved;
 mod nurbs;
+mod round;
+pub use round::image_of_feet_gap;
 mod sampled;
 mod seam;
 mod sheet;

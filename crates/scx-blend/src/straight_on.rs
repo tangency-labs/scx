@@ -1749,7 +1749,6 @@ fn reaches(
 /// The bounds are the face's certified box and its normals' cone: a face they don't settle is
 /// refused.
 // perf: two boxes and one normal cone for each face of the piece
-#[allow(clippy::too_many_lines)] // one reading of each face
 fn beyond(
     body: &Brep,
     piece: &Brep,

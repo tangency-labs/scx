@@ -236,8 +236,8 @@ pub(super) struct Margins<'a> {
     pub(super) partners: Vec<Extent3d>,
     /// The band of a contact curve of higher order ([`contact`]), in mm: the pin's resolution,
     /// [`CONTACT_RES`] of the pair's size; 0 where the pair has no box (no contact curve is
-    /// then taken).
-    pub(super) res: f64,
+    /// then taken). Worked out when first asked: it boxes both faces whole.
+    pub(super) res: &'a dyn Fn() -> f64,
 }
 
 impl Margins<'_> {
@@ -1262,7 +1262,6 @@ fn rim_order(rows: &[Vec<f64>], e: f64, cw: f64, ex: f64) -> Option<usize> {
 }
 
 /// The valley test of `q` with its floor across `t` (`across_t`) or across `s`.
-#[allow(clippy::too_many_lines)]
 fn test(
     uv: &Extent2d,
     q: &Sq,
@@ -1881,7 +1880,6 @@ fn ipow(x: Ivl, n: usize) -> Ivl {
 /// The contact curve of order 3 or 4 of `q` across `t` (`across_t`) or across `s` (module
 /// docs, "Contact curves"; the pin's `trace2d::contact_curve`): a floor, or a shoulder where
 /// the curve is `q`'s lower edge and a square lies below; `None` where none is proved.
-#[allow(clippy::too_many_lines)]
 fn contact(
     uv: &Extent2d,
     q: &Sq,
@@ -1893,7 +1891,11 @@ fn contact(
 ) -> Result<Option<Test>, SsiError> {
     let (g, wk) = oriented(q, across_t);
     let (du, dv) = g.f.degrees();
-    if dv < 3 || m.res.is_nan() || m.res <= 0.0 {
+    if dv < 3 {
+        return Ok(None);
+    }
+    let res = (m.res)();
+    if res.is_nan() || res <= 0.0 {
         return Ok(None);
     }
     let gd = g.deriv_v();
@@ -1912,7 +1914,7 @@ fn contact(
     // The band in the square's units across it: the resolution over the square's largest
     // length across (`|S_d|` bounded over the piece).
     let jd = if across_t { m.j[1] } else { m.j[0] };
-    let r = (Ivl::from(m.res) / (Ivl::from(jd) * Ivl::from(lc))).lo;
+    let r = (Ivl::from(res) / (Ivl::from(jd) * Ivl::from(lc))).lo;
     if r.is_nan() || r <= 0.0 || r.is_infinite() {
         return Ok(None);
     }
@@ -3165,7 +3167,7 @@ mod tests {
                 rim: uv,
                 j: [1.0; 2],
                 partners: Vec::new(),
-                res: 0.0,
+                res: &|| 0.0,
             };
             let mut work = Meter { budget, stop };
             m.on_rim(false, ([0.0, 1.0], [0.0, 0.0]), [0.0; 3], &mut work)

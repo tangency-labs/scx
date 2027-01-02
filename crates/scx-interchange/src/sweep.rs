@@ -428,6 +428,32 @@ mod tests {
     }
 
     #[test]
+    fn a_small_hole_in_map_coordinates_is_kept() {
+        let (east, north) = (450_000_000., 5_500_000_000.);
+        let square = |from: f64, to: f64| {
+            [[from, from], [to, from], [to, to], [from, to]].map(|[x, y]| [east + x, north + y])
+        };
+        let hole = square(95., 105.).to_vec();
+        let placement = Placement {
+            origin: Point3::new(-east, -north, 0.),
+            ..Placement::default()
+        };
+        let plate = ProfileExtrusion {
+            profile: &square(0., 200.),
+            holes: std::slice::from_ref(&hole),
+            analytic_rings: &[],
+            depth_mm: 8.,
+            direction: Vec3::Z,
+            placement: &placement,
+        };
+        let clockwise: Vec<_> = hole.iter().rev().copied().collect();
+        assert_eq!(
+            prism(&plate, 1000., 36).unwrap().regions[0].holes,
+            [Ring::Polygon(clockwise)]
+        );
+    }
+
+    #[test]
     fn opposed_openings_on_the_same_slab_keep_their_placed_regions() {
         let placement = Placement::default();
         let ring = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];

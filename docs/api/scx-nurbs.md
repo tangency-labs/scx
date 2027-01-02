@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: NURBS as plain data over `scx-num`.
 
-**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 421 (421 with a doc comment)
+**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 422 (422 with a doc comment)
 
 ### Entry-point functions
 
@@ -81,6 +81,7 @@
 | `scx_nurbs::lines::parallel_steps` | `fn parallel_steps(p: [f64; 3], q: [f64; 3], r: [f64; 3]) -> bool` | [lines.rs](../../crates/scx-nurbs/src/lines.rs) | Whether the steps `q - p` and `r - q` are parallel: their unit vectors' squared sine below `PARALLEL_TOL`, false for a step with no unit vector (the pin's `cpts_are_colinear` in four dimensions, on the weighted coordinates without the weight). |
 | `scx_nurbs::mapped_parameter` | `fn mapped_parameter(t: f64, from: [f64; 2], onto: [f64; 2]) -> f64` | [compatible.rs](../../crates/scx-nurbs/src/compatible.rs) | `curve` with its knots `a + (k - c) / (d - c) (b - a)` for its domain `[c, d]`, the end knots exactly `a` and `b`; the curve itself when its domain is `[a, b]` already. |
 | `scx_nurbs::numerator_off` | `fn numerator_off(h: f64, w: f64, q: f64) -> Option<Ivl>` | [eval_over.rs](../../crates/scx-nurbs/src/eval_over.rs) | `h - w q` enclosed, or `None` where it is exactly zero. |
+| `scx_nurbs::one_knot_for_one_place` | `fn one_knot_for_one_place<const D: usize, E>(family: &mut [&mut NurbsCurve<D>], near: f64, pay: &mut impl FnMut(usize) -> core::result::Result<(), E>) -> core::result::Result<(), E>` | [compatible.rs](../../crates/scx-nurbs/src/compatible.rs) | Gives the inner knots of different curves that are one place one value. |
 | `scx_nurbs::piece_bounds::enclosed_piece` | `fn enclosed_piece(knots: &KnotVector, points: &[[Ivl; 4]], lo: f64, hi: f64) -> Option<Vec<[Ivl; 4]>>` | [piece_bounds.rs](../../crates/scx-nurbs/src/piece_bounds.rs) | The Bernstein coefficients over `[lo, hi]`, a piece of one knot span of `knots`, of the homogeneous curve whose control points `(w P, w)` are enclosed by `points`: the blossoms `B(lo^(p-k), hi^k)`, each enclosed, so they hold those of every curve whose control points `points` hold. |
 | `scx_nurbs::radial::radial_sq_range` | `fn radial_sq_range(net: &[[Ivl; 4]], degrees: (usize, usize), o: [Ivl; 3], x: Vec3, y: Vec3) -> Option<Ivl>` | [radial.rs](../../crates/scx-nurbs/src/radial.rs) | An interval holding `((S - o) . |
 | `scx_nurbs::short_runs::collapse_run` | `fn collapse_run<const D: usize>(c: &NurbsCurve<D>, [a, b]: [f64; 2]) -> Option<CollapsedRun<D>>` | [short_runs.rs](../../crates/scx-nurbs/src/short_runs.rs) | The clamped polynomial curve `c` with the run `[a, b]` of its knots collapsed into one C0 joint at `a` (module docs). |
@@ -564,6 +565,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_nurbs::less_point` | `less_point` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | [lib.rs](../../crates/scx-nurbs/src/lib.rs) |
 | `scx_nurbs::mapped_parameter` | `mapped_parameter` | [compatible.rs](../../crates/scx-nurbs/src/compatible.rs) | [lib.rs](../../crates/scx-nurbs/src/lib.rs) |
 | `scx_nurbs::numerator_off` | `numerator_off` | [eval_over.rs](../../crates/scx-nurbs/src/eval_over.rs) | [lib.rs](../../crates/scx-nurbs/src/lib.rs) |
+| `scx_nurbs::one_knot_for_one_place` | `one_knot_for_one_place` | [compatible.rs](../../crates/scx-nurbs/src/compatible.rs) | [lib.rs](../../crates/scx-nurbs/src/lib.rs) |
 | `scx_nurbs::weights_near_one` | `weights_near_one` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | [lib.rs](../../crates/scx-nurbs/src/lib.rs) |
 
 <!-- api:end -->

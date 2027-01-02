@@ -406,6 +406,7 @@ fn chamfer_angle(base: Solid, pre: Vec<St>, rim: Pick, d: f64, deg: f64, on: Pt)
     one(base, pre, vec![ask(rim, Meas::Angle { d, deg, on })])
 }
 
+#[expect(clippy::too_many_lines, reason = "a table of cases, one arm each")]
 pub fn lookup(id: &str) -> Option<Lookup> {
     use Op::{Difference as Cut, Intersection as Common, Union as Join};
     let (grp, name) = id.split_once('/')?;
