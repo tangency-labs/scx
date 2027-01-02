@@ -740,7 +740,8 @@ impl Seg2 {
     /// # Errors
     ///
     /// [`ProfileError::Tolerance`] for an `eps` not finite and above 0;
-    /// [`ProfileError::Malformed`]; [`ProfileError::NotTight`].
+    /// [`ProfileError::Malformed`], also for a curve so far out that halving it leaves the range
+    /// of a double; [`ProfileError::NotTight`].
     pub fn max_along(&self, d: UnitVec2, eps: f64) -> Result<f64, ProfileError> {
         self.max_along_by(d.as_vec(), eps)
     }
@@ -799,17 +800,26 @@ impl Seg2 {
 
 /// The greatest `d . p` over a homogeneous Bézier span with positive weights, within `eps`:
 /// the span lies in its control points' hull, so their greatest projection bounds it above
-/// and its ends' bound it below; halve until the two meet (the pin's `span_max_along`).
+/// and its ends' bound it below; halve until the two meet (the pin's `span_max_along`). A
+/// control point that halving takes past the range of a double is malformed, not passed over.
 fn span_max_along(span: &[H2], dx: f64, dy: f64, eps: f64) -> Result<f64, ProfileError> {
+    // (a coordinate past the range times a 0 of the direction is NaN, which `max` passes over)
     let along = |q: &H2| {
         let p = point_of(*q);
-        dx * p.x + dy * p.y
+        if finite2(p) {
+            Ok(dx * p.x + dy * p.y)
+        } else {
+            Err(ProfileError::Malformed)
+        }
     };
     let ends = |s: &[H2]| match (s.first(), s.last()) {
-        (Some(a), Some(b)) => Ok(along(a).max(along(b))),
+        (Some(a), Some(b)) => Ok(along(a)?.max(along(b)?)),
         _ => Err(ProfileError::Malformed),
     };
-    let hull = |s: &[H2]| s.iter().map(along).fold(f64::NEG_INFINITY, f64::max);
+    let hull = |s: &[H2]| {
+        s.iter()
+            .try_fold(f64::NEG_INFINITY, |m, q| Ok(m.max(along(q)?)))
+    };
     if span.len() < 2
         || !span
             .iter()
@@ -826,7 +836,7 @@ fn span_max_along(span: &[H2], dx: f64, dy: f64, eps: f64) -> Result<f64, Profil
             return Err(ProfileError::NotTight);
         }
         best = best.max(ends(&s)?);
-        if hull(&s) <= best + eps {
+        if hull(&s)? <= best + eps {
             continue;
         }
         let (left, right) = halves(&s);
