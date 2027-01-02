@@ -63,10 +63,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::patch::Jet;
 use scx_surface::{Surface, extend_by_margin};
 
 use crate::error::BodyqError;
@@ -97,7 +99,8 @@ const EXACT: f64 = 1e-3;
 const ACROSS: [f64; 7] = [0.11, 0.26, 0.43, 0.5, 0.62, 0.79, 0.93];
 /// The sine of the angle from which on two straight edges run across each other.
 const ACROSS_EACH_OTHER: f64 = 0.05;
-/// Where two faces meet at an angle whose sine is at most this, a bend of one of them matters for where they meet.
+/// Where two faces meet at an angle whose sine is at most this, a bend of one of them matters for where they meet,
+/// however little they lie apart.
 const SHALLOW: f64 = 0.05;
 /// How far from a tangent edge it is read how fast the faces turn away from each other, in resolutions.
 const AWAY: f64 = 10.0;
@@ -203,6 +206,8 @@ struct Place {
     /// The same for the end of a round. Where the two run smoothly into each other, how far one lies off the other says next
     /// to nothing of where that is, and their normals do ([`Work::contact`]).
     drawn: f64,
+    /// Whether the two may run smoothly into each other where they meet, and whether they may not ([`Work::place`]).
+    smooth: [bool; 2],
 }
 
 /// An edge between the strip and a face beside it.
@@ -295,7 +300,8 @@ struct Cut {
     range: [f64; 2],
     /// [`Setback::corner`] of it.
     corner: [f64; 2],
-    smooth: bool,
+    /// Whether it may be a round, and whether it may be none.
+    smooth: [bool; 2],
     /// Whether every place on its edges was read.
     whole: bool,
     /// Whether its setback is known to be constant.
@@ -307,7 +313,7 @@ impl Cut {
         back: 0.0,
         range: [0.0; 2],
         corner: [0.0; 2],
-        smooth: false,
+        smooth: [false, true],
         whole: true,
         sure: true,
     };
@@ -317,30 +323,39 @@ impl Cut {
     /// cut edge.
     fn full(self, bare: f64) -> f64 {
         let full = bare + self.back;
-        if self.back <= self.most() * full {
+        if self.back <= self.most()[1] * full {
             full
         } else {
             bare
         }
     }
 
-    fn most(self) -> f64 {
-        (if self.smooth { WIDE } else { NARROW }) * (1.0 + SAME)
+    /// The part of the full width up to which it counts: the least and the greatest that can be, as it may be a strip or
+    /// a round.
+    fn most(self) -> [f64; 2] {
+        let [round, strip] = self.smooth;
+        [
+            if strip { NARROW } else { WIDE },
+            if round { WIDE } else { NARROW },
+        ]
+        .map(|x| x * (1.0 + SAME))
     }
 
     /// The least and the greatest that [`Cut::full`] can be, where the edge between the two may lie `lies` from where it
     /// is written. Wherever it lies, the strip gains what the face loses, and the distance between the virtual edges
     /// stays. So where the strip counts, the width is as sure as the virtual edge, and where it doesn't, only as sure as
     /// the edge. It may count and may not where the limit lies between the least and the greatest its setback can be,
-    /// and where that may not be constant. A round is one by how it runs into its faces.
+    /// and where that may not be constant. A round's is, and a round is one by how it runs into its faces. Where that
+    /// can't be told, both limits are asked.
     fn can_be(self, bare: f64, lies: f64) -> [f64; 2] {
         let without = [bare - lies, bare + lies];
         if self.back <= 0.0 {
             return without;
         }
         let with = self.corner.map(|back| bare + back);
-        let counts = self.range[0] <= self.most() * with[1];
-        let not = self.range[1] > self.most() * with[0] || !(self.smooth || self.sure);
+        let [least, most] = self.most();
+        let counts = self.range[0] <= most * with[1];
+        let not = self.range[1] > least * with[0] || (self.smooth[1] && !self.sure);
         match (counts, not) {
             (true, false) => with,
             (false, _) => without,
@@ -522,16 +537,22 @@ fn flat(s: &Side<'_>) -> bool {
 /// Whether the edges of the two with the strip run across each other, by more than [`ACROSS_EACH_OTHER`]. Two faces
 /// meet in an edge that both of a strip's run along, so these are no pair: over a run of `l` one of the setbacks
 /// changes by `0.025 l` at least, which is more than 1 in 1000 of it unless it is 25 times the run. The many edges
-/// of a large outline are told apart so.
-fn crossing(a: &Side<'_>, b: &Side<'_>) -> bool {
+/// of a large outline are told apart so. A run so short that the edges' own errors, each some `zone`, could turn them
+/// by as much is read like any other.
+fn crossing(a: &Side<'_>, b: &Side<'_>, zone: f64) -> bool {
     let way = |s: &Side<'_>| {
         let run = &s.rails.first()?.run;
         let ([(_, p), (_, q)], Curve::Line(_)) = (run.points.as_slice(), run.curve) else {
             return None;
         };
-        Some((*q - *p).length_and_unit()?.1.as_vec())
+        let (length, unit) = (*q - *p).length_and_unit()?;
+        Some((length, unit.as_vec()))
     };
-    matches!((way(a), way(b)), (Some(a), Some(b)) if a.cross(b).length() > ACROSS_EACH_OTHER)
+    let (Some((l, a)), Some((m, b))) = (way(a), way(b)) else {
+        return false;
+    };
+    let sin = a.cross(b).length();
+    sin > ACROSS_EACH_OTHER && sin * l.min(m) > 100.0 * zone
 }
 
 impl<'a> Work<'a, '_> {
@@ -542,7 +563,7 @@ impl<'a> Work<'a, '_> {
         for (i, a) in sides.iter().enumerate() {
             self.pay(sides.len() - i)?;
             for (j, b) in sides.iter().enumerate().skip(i + 1) {
-                if crossing(a, b) {
+                if crossing(a, b, self.zone()) {
                     continue;
                 }
                 if let Some(fit) = self.corner(a, b)?
@@ -730,7 +751,8 @@ impl<'a> Work<'a, '_> {
             let Some((q, _)) = self.foot(&side.read.surface, None, p)? else {
                 return Ok(false);
             };
-            if q.distance(p) > self.approx {
+            // the edge may lie off its own face by as much again; what follows decides
+            if q.distance(p) > 2.0 * self.approx {
                 return Ok(false);
             }
         }
@@ -938,31 +960,144 @@ impl<'a> Work<'a, '_> {
                 whole = false;
                 continue;
             };
-            let sin = n.as_vec().cross(m.as_vec()).length();
-            let lies = p.distance(jet.point) + q.distance(jet.point);
-            let off = if sin <= SHALLOW { 2.0 } else { 1.0 } * lies / sin;
-            let drawn = if sin <= SMOOTH {
-                if carried.is_none() {
-                    carried = Some(self.carried_by(face, 2.0 * AWAY * self.zone())?);
-                }
-                let own = carried.as_ref().unwrap_or(&own);
-                lies + self.contact(own, &other, jet.point, into.as_vec())?
-            } else {
-                off
-            };
-            places.push(Place {
-                at: jet.point,
-                into: into.as_vec(),
+            if carried.is_none() && n.as_vec().cross(m.as_vec()).length() <= SHALLOW {
+                carried = Some(self.carried_by(face, 2.0 * AWAY * self.zone())?);
+            }
+            places.push(self.place(
+                [(&own, p, uv), (&other, q, st)],
+                carried.as_ref().unwrap_or(&own),
+                (jet.point, into.as_vec()),
                 weight,
-                off,
-                drawn,
-            });
+            )?);
         }
         Ok(Some(Rail {
             rim,
             places: places.into(),
             whole,
         }))
+    }
+
+    /// The place `at` on the edge between a face and the strip or round beside it, whose feet on the two are `feet`, and
+    /// what it says of where the two meet. `carried` is the face's surface past the edge.
+    ///
+    /// Over the face the other one stands at a height whose slope is the sine of the angle between the two, and the slope
+    /// changes by at most the sum `k` of their greatest curvatures on a unit of way. So its square changes by at most
+    /// `2 k h` while the height changes by `h`, as that of a speed does. The feet lie `h` apart, and where the two meet the
+    /// height is 0: the square of the sine there is within `2 k h` of the one read. Twice that is allowed for the angles that
+    /// are not small. If it can lie on both sides of [`SMOOTH`], the two may run smoothly into each other, or not.
+    fn place(
+        &mut self,
+        feet: [(&Surface, Point3, Point2); 2],
+        carried: &Surface,
+        (at, into): (Point3, Vec3),
+        weight: f64,
+    ) -> Result<Place, BodyqError> {
+        let [(own, p, uv), (other, q, st)] = feet;
+        let sin = match (own.normal(uv, ABOVE), other.normal(st, ABOVE)) {
+            (Some(n), Some(m)) => n.as_vec().cross(m.as_vec()).length(),
+            _ => 0.0,
+        };
+        let lies = p.distance(at) + q.distance(at);
+        let height = p.distance(q);
+        let level = sin <= SMOOTH;
+        // the way to where they meet, and how fast they turn away from each other there
+        let (way, rate) = if level {
+            self.contact(carried, other, at, into)?
+        } else {
+            (2.0 * height / sin, 0.0)
+        };
+        let swing = if height <= 64.0 * f64::EPSILON * (1.0 + at.to_vec().length()) {
+            0.0
+        } else {
+            let reach = way + lies + if level { AWAY * self.zone() } else { 0.0 };
+            let bend = self.bend(own, (p, uv), reach)? + self.bend(other, (q, st), reach)?;
+            // two planes: no height matters
+            if bend > 0.0 { 4.0 * bend * height } else { 0.0 }
+        };
+        let square = sin * sin;
+        let smooth = [
+            square - swing <= SMOOTH * SMOOTH,
+            square + swing > SMOOTH * SMOOTH,
+        ];
+        // `h = sin x - k x^2 / 2` at the most
+        let least = if sin <= SHALLOW {
+            0.0
+        } else {
+            (1.0 - swing / square).max(0.0).sqrt()
+        };
+        let off = 2.0 / (1.0 + least) * lies / sin;
+        let drawn = match (level, smooth) {
+            (true, [_, false]) => lies + way,
+            // they may cross beyond where their normals agree
+            (true, _) => lies + way + (2.0 * height / rate).sqrt(),
+            (false, [true, _]) => {
+                let (way, _) = self.contact(carried, other, at, into)?;
+                off.max(lies + way)
+            }
+            (false, _) => off,
+        };
+        Ok(Place {
+            at,
+            into,
+            weight,
+            off,
+            drawn,
+            smooth,
+        })
+    }
+
+    /// The greatest curvature of `s` within `reach` of its point `p` at `uv`, or more; infinite where none is known. A net's is
+    /// bounded by the hulls of its partials there, as far as it goes.
+    fn bend(
+        &mut self,
+        s: &Surface,
+        (p, uv): (Point3, Point2),
+        reach: f64,
+    ) -> Result<f64, BodyqError> {
+        let bend = match s {
+            Surface::Plane(_) => 0.0,
+            Surface::Cylinder(c) => 1.0 / c.radius().mm(),
+            Surface::Sphere(c) => 1.0 / c.radius().mm(),
+            Surface::Cone(c) => {
+                let (from, z) = (p - c.frame().origin(), *c.frame().z());
+                let rho = (from - z * from.dot(z)).length() - reach;
+                if rho > 0.0 { 1.0 / rho } else { f64::INFINITY }
+            }
+            Surface::Torus(t) => {
+                let (major, minor) = (t.major().mm(), t.minor().mm());
+                if minor < major {
+                    (1.0 / minor).max(1.0 / (major - minor))
+                } else {
+                    f64::INFINITY
+                }
+            }
+            Surface::Nurbs(net) => {
+                let jet = s.jet::<1>(uv, ABOVE);
+                let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+                    return Ok(f64::INFINITY);
+                };
+                let [du, dv] = [su, sv].map(|d| 2.0 * reach / d.length());
+                let all = net.domain();
+                let over = Extent2d::from_bounds(
+                    (uv.x - du).max(all.x_min()),
+                    (uv.y - dv).max(all.y_min()),
+                    (uv.x + du).min(all.x_max()),
+                    (uv.y + dv).min(all.y_max()),
+                );
+                let Some(over) = over else {
+                    return Ok(f64::INFINITY);
+                };
+                let Some(parts) = s.jet_parts(over, BLOCK) else {
+                    return Ok(f64::INFINITY);
+                };
+                self.pay(BLOCK * parts)?;
+                s.jets_over(over).map_or(f64::INFINITY, |jets| {
+                    jets.iter().map(steepest).fold(0.0, f64::max)
+                })
+            }
+            _ => f64::INFINITY,
+        };
+        Ok(if bend.is_nan() { f64::INFINITY } else { bend })
     }
 
     fn zone(&self) -> f64 {
@@ -982,39 +1117,45 @@ impl<'a> Work<'a, '_> {
 
     /// How far along `own` the place `p` may lie from where the round `other` ends on it: there their normals agree. `into`
     /// leads from `p` away from the round. What their normals differ by at `p` is held against how fast that
-    /// grows along the round. It grows with the way where the curvatures differ, and with a power of it where they
-    /// agree too. Infinite where it doesn't grow, as then nothing says where the round ends.
+    /// grows along the round. It grows with the way where the curvatures differ. Then it is read again a tenth farther than
+    /// that says: if it has turned round there, the end lies between, and if not it is unknown. Where the curvatures agree
+    /// too it grows with a power of the way, and twice what that says is taken. Infinite where it doesn't grow, as then
+    /// nothing says where the round ends. Then the growth itself, on a unit of way.
     fn contact(
         &mut self,
         own: &Surface,
         other: &Surface,
         p: Point3,
         into: Vec3,
-    ) -> Result<f64, BodyqError> {
+    ) -> Result<(f64, f64), BodyqError> {
+        const UNKNOWN: (f64, f64) = (f64::INFINITY, 0.0);
         let away = AWAY * self.zone();
         let mut apart = [Vec3::ZERO; 3];
         for (apart, part) in apart.iter_mut().zip([0.0, 0.5, 1.0]) {
-            let x = p - into * (part * away);
-            let (Some((_, uv)), Some((_, st))) =
-                (self.foot(own, None, x)?, self.foot(other, None, x)?)
-            else {
-                return Ok(f64::INFINITY);
+            let Some(d) = self.apart(own, other, p - into * (part * away))? else {
+                return Ok(UNKNOWN);
             };
-            let (Some(n), Some(m)) = (own.normal(uv, ABOVE), other.normal(st, ABOVE)) else {
-                return Ok(f64::INFINITY);
-            };
-            let (n, m) = (n.as_vec(), m.as_vec());
-            *apart = if n.dot(m) < 0.0 { n + m } else { n - m };
+            *apart = d;
         }
         let [at, near, far] = apart;
         let (here, half, whole) = (at.length(), (near - at).length(), (far - at).length());
         // rounding
         if whole <= 1e-12 {
-            return Ok(f64::INFINITY);
+            return Ok(UNKNOWN);
         }
+        let rate = whole / away;
         if whole <= 2.5 * half {
             // the slope at `p` itself, from the two
-            return Ok(away * here / (4.0 * half - whole));
+            let slope = (near - at) * 4.0 - (far - at);
+            let way = 1.1 * away * here / slope.length();
+            if way <= EXACT * self.approx {
+                return Ok((way, rate));
+            }
+            let back = if at.dot(slope) > 0.0 { way } else { -way };
+            let turned = self
+                .apart(own, other, p + into * back)?
+                .is_some_and(|d| d.dot(at) <= 1e-6 * here * here);
+            return Ok(if turned { (way, rate) } else { UNKNOWN });
         }
         // the edge's own shift adds a part that grows with the way: at most twice as far
         let q = here / whole;
@@ -1023,7 +1164,25 @@ impl<'a> Work<'a, '_> {
         } else {
             q.sqrt().sqrt()
         };
-        Ok(2.0 * away * q.max(root))
+        Ok((2.0 * away * q.max(root), rate))
+    }
+
+    /// What the normals of the two differ by at the feet of `x`, whichever sides they look to.
+    fn apart(
+        &mut self,
+        own: &Surface,
+        other: &Surface,
+        x: Point3,
+    ) -> Result<Option<Vec3>, BodyqError> {
+        let (Some((_, uv)), Some((_, st))) = (self.foot(own, None, x)?, self.foot(other, None, x)?)
+        else {
+            return Ok(None);
+        };
+        let (Some(n), Some(m)) = (own.normal(uv, ABOVE), other.normal(st, ABOVE)) else {
+            return Ok(None);
+        };
+        let (n, m) = (n.as_vec(), m.as_vec());
+        Ok(Some(if n.dot(m) < 0.0 { n + m } else { n - m }))
     }
 
     /// Places along `run`: its two ends with no weight, and one in each of `inner` pieces of about the
@@ -1334,7 +1493,7 @@ impl<'a> Work<'a, '_> {
             back: setback,
             range: ends,
             corner,
-            smooth: false,
+            smooth: [false, true],
             whole: true,
             sure: true,
         };
@@ -1502,6 +1661,8 @@ impl<'a> Work<'a, '_> {
         let (mut whole, mut sure, mut most) = (true, true, 0.0_f64);
         let mut range = [f64::INFINITY, 0.0];
         let mut corner = range;
+        // the greatest of the least and the least of the greatest that the setbacks can be
+        let (mut reached, mut least) = (0.0_f64, f64::INFINITY);
         for (i, beyond) in beside.iter().enumerate() {
             let Some(own) = beside.get(own).filter(|_| i != own) else {
                 continue;
@@ -1515,16 +1676,24 @@ impl<'a> Work<'a, '_> {
             most = most.max(d);
             let [[low, high], _] = fit.ranges;
             range = [range[0].min(low), range[1].max(high)];
+            (reached, least) = (reached.max(low), least.min(high));
             let [[low, high], _] = fit.corners;
             corner = [corner[0].min(low), corner[1].max(high)];
             found = Some(found.map_or(d, |x| x.min(d)));
         }
-        // two that differ are no one setback, unless one of them may be none
-        let one = found.filter(|x| !sure || most - x <= SAME * most);
+        // two that differ are no one setback, unless one of them may be none, or they are the same for all that is known
+        let one =
+            found.filter(|x| !sure || most - x <= SAME * most || reached - least <= SAME * most);
+        sure &= found.is_none_or(|x| most - x <= SAME * most);
         let (Some(back), Some(own)) = (one, beside.get(own)) else {
             return Ok(Cut { whole, ..Cut::NONE });
         };
-        let smooth = self.smooth(own, behind)?;
+        // a round along the whole run, a strip along the whole, or it can't be told
+        self.pay(own.places.len())?;
+        let mut smooth = [false; 2];
+        for p in own.places.iter().filter(|p| p.weight > 0.0) {
+            smooth = [smooth[0] | p.smooth[0], smooth[1] | p.smooth[1]];
+        }
         Ok(Cut {
             back,
             range,
@@ -1533,38 +1702,6 @@ impl<'a> Work<'a, '_> {
             whole,
             sure,
         })
-    }
-
-    /// Whether `face` runs smoothly into `side`, which it meets along that side's rails: read at one place. Where
-    /// the edge lies off and the angle is small, it is read as far from there as the two may meet, too.
-    fn smooth(&mut self, side: &Side<'_>, face: FaceId) -> Result<bool, BodyqError> {
-        let (Some(at), Some(face)) = (
-            side.places.iter().find(|p| p.weight > 0.0),
-            self.body.face(face).map(|f| drawn(f.surface())),
-        ) else {
-            return Ok(false);
-        };
-        for way in [0.0, at.drawn, -at.drawn] {
-            let x = at.at + at.into * way;
-            let (Some((_, a)), Some((_, b))) = (
-                self.foot(&side.read.surface, None, x)?,
-                self.foot(&face, None, x)?,
-            ) else {
-                return Ok(false);
-            };
-            let (Some(a), Some(b)) = (side.read.surface.normal(a, ABOVE), face.normal(b, ABOVE))
-            else {
-                return Ok(false);
-            };
-            let sin = a.as_vec().cross(b.as_vec()).length();
-            if sin <= SMOOTH {
-                return Ok(true);
-            }
-            if sin > SHALLOW {
-                break;
-            }
-        }
-        Ok(false)
     }
 
     /// Whether the strip and `near`, a face beside it, are two strips side by side (module docs, 5): cut off the
@@ -1588,7 +1725,7 @@ impl<'a> Work<'a, '_> {
                 continue;
             }
             self.pay(1)?;
-            if !crossing(far, behind)
+            if !crossing(far, behind, self.zone())
                 && let Some(fit) = self.corner(far, behind)?
             {
                 let spans = self.spans(far, behind, &fit, strip)?;
@@ -1598,7 +1735,7 @@ impl<'a> Work<'a, '_> {
             }
             if own.0 == Room::Narrow
                 && let Some(it) = at.and_then(|i| beside.get(i))
-                && !crossing(it, behind)
+                && !crossing(it, behind, self.zone())
                 && let Some(fit) = self.corner(it, behind)?
                 && self.straight(face, it, behind, &fit)?
             {
@@ -1682,6 +1819,26 @@ fn drawn(s: &Surface) -> Surface {
     match s {
         Surface::Procedural(p) => Surface::Nurbs(Arc::clone(p.shared_net())),
         _ => s.clone(),
+    }
+}
+
+/// The greatest curvature that a surface with the partials `jet` can have, by the sizes they can take.
+fn steepest(jet: &Jet) -> f64 {
+    let across = jet.su.cross(jet.sv);
+    let (u, v) = (
+        jet.su.dot(jet.su).lo.max(0.0).sqrt(),
+        jet.sv.dot(jet.sv).lo.max(0.0).sqrt(),
+    );
+    let area = across.dot(across).lo.max(0.0).sqrt();
+    let bend = |d: Vec3<Ivl>| d.dot(across).mag() / area;
+    let twist = bend(jet.suv) / (u * v);
+    let rows = (bend(jet.suu) / (u * u) + twist).max(bend(jet.svv) / (v * v) + twist);
+    // the two partials may stand aslant: the length of `a su + b sv` is at least that part of the two lengths
+    let cos = jet.su.dot(jet.sv).mag() / (u * v);
+    if area > 0.0 && cos < 1.0 {
+        rows / (1.0 - cos)
+    } else {
+        f64::INFINITY
     }
 }
 
