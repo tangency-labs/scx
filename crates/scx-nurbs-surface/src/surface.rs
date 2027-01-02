@@ -1115,54 +1115,34 @@ impl<const D: usize> NurbsSurface<D> {
     /// parameters. `None` where the weights differ; a polynomial surface is itself, at 0.
     ///
     /// The common weight cancels algebraically, but the surface is made of the stored products
-    /// `w P`, which are rounded ([`NurbsSurface::weighted_points`]): its point is the average, by
-    /// the basis, of `(w P) / w`, so it lies within the largest distance of one of those from its
-    /// `P` (row PF7071: at a weight of `2^-1060` the products keep a few bits).
+    /// `w P`, which are rounded ([`NurbsSurface::weighted_points`],
+    /// [`one_weight_gap`](scx_nurbs::one_weight_gap); row PF7071: at a weight of `2^-1060` the
+    /// products keep a few bits).
     #[must_use]
     pub fn as_polynomial(&self) -> Option<(Cow<'_, Self>, f64)> {
         let Some(Rational { weights, weighted }) = &self.rational else {
             return Some((Cow::Borrowed(self), 0.0));
         };
-        let w = weights.points();
-        let &first = w.first()?;
-        let at = |x: f64| Ivl::new(x, x);
-        let by = at(first);
-        let apart = |(q, p): (&[f64; D], &[f64; D])| {
-            let sum = q
-                .iter()
-                .zip(p)
-                .fold(at(0.0), |s, (&q, &p)| s + (at(q) / by - at(p)).square());
-            let d = sum.sqrt().hi;
-            if d.is_nan() { f64::INFINITY } else { d }
-        };
-        w.iter().all(|&x| x == first).then(|| {
-            // an exact product is no distance apart (a weight of 1, or a power of two)
-            let exact = |q: &[f64; D], p: &[f64; D]| {
-                (q.iter().zip(p)).all(|(&q, &p)| scx_num::eft::exact_product(first, p, q))
-            };
-            let gap = (weighted.points().iter().zip(self.points.points()))
-                .filter(|(q, p)| !exact(q, p))
-                .map(apart)
-                .fold(0.0, f64::max);
-            let net = Cow::Owned(Self {
-                u: self.u.clone(),
-                v: self.v.clone(),
-                points: self.points.clone(),
-                rational: None,
-                period: self.period,
-                patch_tree: OnceLock::new(),
-                hulls: OnceLock::new(),
-                middles: OnceLock::new(),
-                pole_sides: Default::default(),
-                // (equal rows of points and weights are equal rows of points)
-                cut_shut: self.cut_shut,
-                canal: None,
-                ruled_from: None,
-                piece_of: None,
-                sides: self.sides.map(SideOrigin::older),
-            });
-            (net, gap)
-        })
+        let gap =
+            scx_nurbs::one_weight_gap(self.points.points(), weighted.points(), weights.points())?;
+        let net = Cow::Owned(Self {
+            u: self.u.clone(),
+            v: self.v.clone(),
+            points: self.points.clone(),
+            rational: None,
+            period: self.period,
+            patch_tree: OnceLock::new(),
+            hulls: OnceLock::new(),
+            middles: OnceLock::new(),
+            pole_sides: Default::default(),
+            // (equal rows of points and weights are equal rows of points)
+            cut_shut: self.cut_shut,
+            canal: None,
+            ruled_from: None,
+            piece_of: None,
+            sides: self.sides.map(SideOrigin::older),
+        });
+        Some((net, gap))
     }
 
     /// The same surface with the control points `points` (a net of the same shape), on the
