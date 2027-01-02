@@ -730,16 +730,21 @@ fn near(y: &[f64]) -> bool {
     4.0 * ((y.len() + 1) as f64 * f64::EPSILON) * size <= LIMIT
 }
 
+/// The products that [`shown`] pays for each unknown of a slot: the row built, and [`kept`], whose
+/// exact sums took the time of some 6 to 12 products an unknown where they were timed.
+const SHOWN: usize = 12;
+
 /// Whether each row of `rows` is met at `y` but for `tol` and [`LIMIT`], where
 /// [`QpRows::violated`] names none. At a `y` that is not [`near`], each row is built for it, those
-/// that `violated` skips too. The stop is asked before each slot.
-fn shown(rows: &impl QpRows, y: &[f64], tol: f64, meter: &Meter<'_>) -> Result<bool> {
+/// that `violated` skips too. Each slot is paid for before it is asked for its row, at [`SHOWN`]
+/// products an unknown, with a row or without.
+fn shown(rows: &impl QpRows, y: &[f64], tol: f64, meter: &mut Meter<'_>) -> Result<bool> {
     if near(y) {
         return Ok(true);
     }
     let mut row = Vec::new();
     for slot in 0..rows.slot_count() {
-        meter.poll()?;
+        meter.part(products(SHOWN, y.len()))?;
         let Some(b) = rows.row(slot, &mut row) else {
             continue;
         };

@@ -687,6 +687,53 @@ fn a_programme_short_of_its_cost_is_exhausted() {
     assert_eq!(out.kind(), ErrorKind::Exhausted);
 }
 
+/// Slots that no scan names, whose solution is far out: one in two has a row, and each is met.
+struct Far(usize);
+
+impl QpRows for Far {
+    fn slot_count(&self) -> usize {
+        self.0
+    }
+
+    fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        scratch.clear();
+        scratch.resize(12, 1.0);
+        slot.is_multiple_of(2).then_some(-1.0)
+    }
+
+    fn violated(&self, _: &[f64], _: f64, _: &[bool]) -> super::Result<Vec<(f64, usize)>> {
+        Ok(Vec::new())
+    }
+}
+
+/// The last look at a far `y` pays for each slot before it is read, a slot without a row too: near by,
+/// the same programme costs only its scan. Short of its cost it is `Exhausted`, not solved.
+#[test]
+fn the_last_look_at_a_far_y_is_paid_by_the_slot() {
+    let unit: Vec<f64> = (0..144).map(|i| f64::from(i % 13 == 0)).collect();
+    let gm = square(12, &unit);
+    let run = |slots: usize, g: f64, limit: u64| {
+        let mut budget = Budget::new(limit);
+        let out = dual_qp_until(&gm, &[g; 12], &Far(slots), 1e-13, &mut budget, &Stop::new());
+        (out.map(|s| s.outcome), budget.charged())
+    };
+    let look = |slots: usize| {
+        let ((near, scan), (far, all)) = (run(slots, 0.0, u64::MAX), run(slots, -1e12, u64::MAX));
+        assert!(matches!(near, Ok(QpOutcome::Solved(_))));
+        assert_eq!(far, Ok(QpOutcome::Solved(vec![1e12; 12])));
+        all - scan
+    };
+    let n = 1 << 14;
+    assert_eq!(look(n), (super::SHOWN * 12) as u64);
+    assert_eq!(look(4 * n), 4 * look(n));
+    let (out, cost) = run(n, -1e12, u64::MAX);
+    for limit in 0..cost {
+        let short = Err(super::QpError::Exhausted(Exhausted { limit }));
+        assert_eq!(run(n, -1e12, limit).0, short);
+    }
+    assert_eq!(run(n, -1e12, cost), (out, cost));
+}
+
 /// A count of products at its end is charged as one, and wraps to nothing smaller.
 #[test]
 fn a_count_of_products_ends_at_its_end() {
