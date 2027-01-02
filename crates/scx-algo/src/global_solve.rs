@@ -826,7 +826,16 @@ where
             let (t0, s0) = (h.param(0), n.param(0));
             // a point goes before a range with the same start (closed curves)
             let scale = (1.0 + t0.abs()) * EFF_ZERO;
-            t0 > s0 || ((t0 - s0).abs() < scale && held.kind() == SolutionKind::Range)
+            if (t0 - s0).abs() < scale {
+                // (not upstream) whichever of the two is held: the pin puts a range that is added
+                // second before a point that starts a hair after it
+                match (held.kind(), new.kind()) {
+                    (SolutionKind::Range, _) => return true,
+                    (_, SolutionKind::Range) => return false,
+                    _ => {}
+                }
+            }
+            t0 > s0
         }
         SortKey::ByValueWithParameter => {
             if is_zero(held_v - new_v) {

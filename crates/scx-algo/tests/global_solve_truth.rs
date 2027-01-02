@@ -206,6 +206,31 @@ fn a_tight_point_near_a_falling_range_s_start_splits_it() {
     }
 }
 
+/// By the first parameter, a point that starts within the tie's band of a range's start goes before
+/// it, whichever of the two is added first. Their values differ, so they stay two solutions.
+#[test]
+fn a_point_ties_with_a_range_s_start_in_both_orders_of_adding() {
+    let u = Contact::Unclassified;
+    for from in [-2.0, -0.5, 0.5, 2.0] {
+        let long = range(1e-6, from, 3e-6, from + 0.01, u);
+        for off in [1.3e-12, -1.3e-12] {
+            let at = point(0.5, from + off, u);
+            for pair in [[long, at], [at, long]] {
+                let mut acc = Accumulator::new(SolveOptions::new(Operation::Intersect, 0.0));
+                for s in &pair {
+                    acc.add_sorted(s, SortKey::ByFirstParameter, Join::Touching);
+                }
+                assert_eq!(
+                    acc.solutions(),
+                    [at, long],
+                    "{from} {off} {:?}",
+                    pair[0].kind()
+                );
+            }
+        }
+    }
+}
+
 /// Two tight points in one range make three parts in every order of adding, also where both
 /// points stand before the range: the part that the first point becomes holds the second.
 #[test]
