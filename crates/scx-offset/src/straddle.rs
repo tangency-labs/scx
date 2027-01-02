@@ -1236,7 +1236,6 @@ impl Sides<'_> {
 
     /// Whether `piece` is no wider across the axis than `two`, straight from one of its places to another.
     fn neck(
-        &self,
         round: &Round,
         piece: &[&Window<'_>],
         two: f64,
@@ -1363,7 +1362,7 @@ impl Sides<'_> {
         }
         let n = plane.1;
         let alone = piece.len() < 2;
-        if single && !alone && self.neck(round, piece, two, budget, stop)? {
+        if single && !alone && Self::neck(round, piece, two, budget, stop)? {
             return Ok(true);
         }
         if single
