@@ -36,6 +36,8 @@ pub struct Global {
     pub resolution: f64,
     /// The native system ID (field 5): the system that wrote the file.
     pub native_system: String,
+    /// The program that made the entities and its version (field 6).
+    pub preprocessor: String,
     /// The author (field 21); empty when the field is null.
     pub author: String,
     /// The author's organization (field 22); empty when the field is null.
@@ -479,6 +481,7 @@ pub fn read(text: &str, max_bytes: usize) -> Result<File, IgesError> {
         unit_name: field(15).to_owned(),
         resolution: num(field(19)).filter(|x| *x > 0.0).unwrap_or(1e-6),
         native_system: field(5).trim().to_owned(),
+        preprocessor: field(6).trim().to_owned(),
         author: field(21).trim().to_owned(),
         organization: field(22).trim().to_owned(),
     };
