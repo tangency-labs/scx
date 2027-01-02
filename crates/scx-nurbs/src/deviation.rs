@@ -288,18 +288,32 @@ fn rows_of_span<const D: usize>(c: &NurbsCurve<D>, k: usize) -> Option<Vec<Row<D
     normal.then(|| points.iter().copied().zip(weights).collect())
 }
 
-/// `x a + y b`, of the weight too.
-fn mixed<const D: usize>(x: f64, (a, wa): Row<D>, y: f64, (b, wb): Row<D>) -> Row<D> {
+/// `(a - b) / length`, the factor of a combination, for `a` not below `b`: 0 only where the two are
+/// equal. `None` where it is no normal number: a factor that went to 0, or lost digits, before it met a
+/// large weight would be a wrong share of the point, and nothing after it would tell.
+fn share(a: f64, b: f64, length: f64) -> Option<f64> {
+    if a == b {
+        return Some(0.0);
+    }
+    let part = (a - b) / length;
+    (length.is_finite() && part.is_normal() && part > 0.0).then_some(part)
+}
+
+/// `x a + y b`, of the weight too, for factors that are 0 or normal. `None` where the weight is no
+/// normal number or a coordinate is not finite. What a product loses below the normal numbers is then
+/// at most half the least number there is, a rounding of the sum's weight.
+fn mixed<const D: usize>(x: f64, (a, wa): Row<D>, y: f64, (b, wb): Row<D>) -> Option<Row<D>> {
     let mut out = a;
     for (p, q) in out.iter_mut().zip(b) {
         *p = x * *p + y * q;
     }
-    (out, x * wa + y * wb)
+    let weight = x * wa + y * wb;
+    (weight.is_normal() && out.iter().all(|p| p.is_finite())).then_some((out, weight))
 }
 
 /// The Bezier points over `[s, e]` of the curve piece whose span's `rows` these are, `first` the
 /// index of their first. Both factors of a combination come from their own knot difference, so each is
-/// right to a few roundings of itself, however small.
+/// right to a few roundings of itself, as long as it is a normal number ([`share`]; `None` otherwise).
 fn piece_by_weight<const D: usize>(
     knots: &[f64],
     rows: &[Row<D>],
@@ -315,8 +329,8 @@ fn piece_by_weight<const D: usize>(
             for t in 0..=p - r {
                 let j = first + r + t;
                 let (lo, hi) = (*knots.get(j)?, *knots.get(j + p + 1 - r)?);
-                let (low, high) = ((hi - x) / (hi - lo), (x - lo) / (hi - lo));
-                let made = mixed(low, *buf.get(t)?, high, *buf.get(t + 1)?);
+                let (low, high) = (share(hi, x, hi - lo)?, share(x, lo, hi - lo)?);
+                let made = mixed(low, *buf.get(t)?, high, *buf.get(t + 1)?)?;
                 *buf.get_mut(t)? = made;
             }
         }
@@ -326,7 +340,7 @@ fn piece_by_weight<const D: usize>(
 }
 
 /// The Bezier points of a piece times the linear function that is `from` at its start and `to` at
-/// its end: one degree more.
+/// its end, both normal: one degree more. `None` where a factor or a weight is no normal number.
 fn times_linear<const D: usize>(piece: &[Row<D>], from: f64, to: f64) -> Option<Vec<Row<D>>> {
     let m = piece.len();
     let (first, last) = (*piece.first()?, *piece.last()?);
@@ -336,12 +350,16 @@ fn times_linear<const D: usize>(piece: &[Row<D>], from: f64, to: f64) -> Option<
                 from * ((m - i) as f64 / m as f64),
                 to * (i as f64 / m as f64),
             );
+            // 0 only for the factor an end does not have
+            if !((i == m || x.is_normal()) && (i == 0 || y.is_normal())) {
+                return None;
+            }
             let low = piece.get(i).copied().unwrap_or(last);
             let high = match i.checked_sub(1) {
                 Some(i) => *piece.get(i)?,
                 None => first,
             };
-            Some(mixed(x, low, y, high))
+            mixed(x, low, y, high)
         })
         .collect()
 }
@@ -349,7 +367,8 @@ fn times_linear<const D: usize>(piece: &[Row<D>], from: f64, to: f64) -> Option<
 /// A bound `d` with `|a(t) - b(t)| <= d` at every parameter `t` of `a`'s domain, every rounding
 /// included, for two curves whose weights may lie far apart, and where `a`'s may be `b`'s times a
 /// positive function that is linear on each common span. `None` where no bound is found: `b` does not
-/// cover `a`'s domain, or a number leaves the floating range. Curves that differ in their weights by
+/// cover `a`'s domain, or a factor or weight on the way is no normal number (knots `1e308` apart and a
+/// cut a rounding from one of them, say). Curves that differ in their weights by
 /// more than such a function get a true bound, but a wide one.
 ///
 /// [`distance`] divides by the least weights of both, and takes its roundings of the largest
@@ -359,10 +378,12 @@ fn times_linear<const D: usize>(piece: &[Row<D>], from: f64, to: f64) -> Option<
 /// `a`'s `A` and `Wa`. Then `a - b = (A - E + b (We - Wa)) / Wa`, and as the Bezier functions are
 /// positive, that is at most the largest `(|A_i - E_i| + |b| |We_i - Wa_i|) / Wa_i`.
 ///
-/// Every number is a sum of products of positive factors with the stored points, so it is right to
-/// `gamma` of the same sum of the weights times `size`, the largest distance of a control point of the
-/// span from the origin. One unit added to `size` covers what goes below the normal numbers: the
-/// weights are normal.
+/// Every number is a sum of products of positive factors with the stored points. Each factor is a
+/// normal number, or 0 where two knots are equal, and so is right to a few roundings of itself
+/// ([`share`]); each weight on the way is normal. So a number is right to `gamma` of the same sum of
+/// the weights times `size`, the largest distance of a control point of the span from the origin. One
+/// unit added to `size` covers what a coordinate loses below the normal numbers, which is no more than
+/// a rounding of the weight beside it.
 ///
 /// `pay` is asked for the numbers read before they are: for both curves, and again for each span.
 ///
@@ -437,9 +458,10 @@ fn span_by_weight<const D: usize>(
         for (g, y) in gap.iter_mut().zip(y) {
             *g -= y;
         }
-        let gap = norm_up(&gap)? + size * (wx - wy).abs() + lost * (wx + wy);
-        let bound = gap / wx;
-        if !(*wx > 0.0 && bound.is_finite()) {
+        // each over the weight first: a weight near the least normal number would take the digits of
+        // the products with it
+        let bound = norm_up(&gap)? / wx + size * ((wx - wy).abs() / wx) + lost * (1.0 + wy / wx);
+        if !bound.is_finite() {
             return None;
         }
         most = most.max(bound);

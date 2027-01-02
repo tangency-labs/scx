@@ -1281,6 +1281,16 @@ mod tests {
 
     /// The wall [`ruled`] makes between two rims on `[0, 1]`.
     fn wall_of(low: &NurbsCurve<3>, high: &NurbsCurve<3>, travel: Sense) -> Option<Surface> {
+        wall_over(low, high, travel, 1.0)
+    }
+
+    /// [`wall_of`] on `[0, end]`.
+    fn wall_over(
+        low: &NurbsCurve<3>,
+        high: &NurbsCurve<3>,
+        travel: Sense,
+        end: f64,
+    ) -> Option<Surface> {
         let curve = |c: &NurbsCurve<3>| Curve::Nurbs(Arc::new(c.clone()));
         let (low, high) = (curve(low), curve(high));
         let id = EdgeId::from_raw;
@@ -1290,7 +1300,7 @@ mod tests {
             start: id(2),
             end: id(3),
         };
-        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let over = Extent1d::new(0.0, end).unwrap();
         let (rims, clear) = ([Ruled::Rim(&low), Ruled::Rim(&high)], Stop::new());
         let mut budget = Budget::unlimited();
         let made = ruled(rims, over, travel, &edges, 1e-6, &mut budget, &clear);
@@ -1447,6 +1457,29 @@ mod tests {
                         assert!(off < 1e-10, "{case} {travel:?}: {off:e}");
                     }
                 }
+            }
+        }
+    }
+
+    /// Rims whose cut needs a factor below the normal numbers beside a large weight: the cut ends 0.69
+    /// and 0.5 off the rim (`a_factor_below_the_normal_numbers_has_no_bound` in scx-nurbs), and there is
+    /// no wall.
+    #[test]
+    fn a_cut_that_needs_a_lost_factor_has_no_wall() {
+        let far = (
+            vec![0.0, 0.0, 1.0, 1e308, 1e308],
+            vec![1e-300, 1e-300, 1e24],
+        );
+        let one = (vec![0.0, 0.0, 1e100, 1e100], vec![1e-100, 1e250]);
+        for ((knots, weights), end) in [(far, 1.0 + f64::EPSILON), (one, 1e-250)] {
+            let row = |z: f64| {
+                let knots = KnotVector::new(1, knots.clone()).unwrap();
+                let points = (0..weights.len()).map(|i| [i as f64, 0.0, z]).collect();
+                NurbsCurve::new(knots, points, Some(weights.clone())).unwrap()
+            };
+            for travel in [Sense::Forward, Sense::Reversed] {
+                let wall = wall_over(&row(0.0), &row(1.8), travel, end);
+                assert!(wall.is_none(), "{end:e} {travel:?}");
             }
         }
     }

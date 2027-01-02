@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::{Approach, KnotVector};
+use scx_num::rational::Rational;
 
 type Curve = NurbsCurve<3>;
 
@@ -942,4 +943,107 @@ fn a_distance_by_weight_is_paid_first() {
     let (_, long) = price(80, usize::MAX).unwrap();
     assert!(price(20, short).is_ok() && price(20, short - 1).is_err() && price(20, 0).is_err());
     assert!(long > 3 * short && long < 6 * short, "{short} {long}");
+}
+
+/// The `x` of a curve of degree 1 at `t`, from its stored knots, weights and weighted points, exactly:
+/// `((v - t) H_i + (t - u) H_j) / ((v - t) w_i + (t - u) w_j)` on the span `[u, v]` of `t`.
+fn exact_x(c: &Curve, t: &Rational) -> Rational {
+    let of = |x: f64| Rational::from_f64(x).unwrap();
+    let knots = c.knots();
+    let below = |k: f64| of(k).try_cmp(t).unwrap() != core::cmp::Ordering::Greater;
+    // the last span that starts at or before `t`, of those with a length
+    let k = (1..c.points().len())
+        .rev()
+        .find(|&k| knots[k] < knots[k + 1] && below(knots[k]))
+        .unwrap();
+    let low = of(knots[k + 1]).try_sub(t).unwrap();
+    let high = t.try_sub(&of(knots[k])).unwrap();
+    let (w, h) = (c.weights().unwrap(), c.weighted_points().unwrap());
+    let sum = |a: f64, b: f64| {
+        let (a, b) = (low.try_mul(&of(a)).unwrap(), high.try_mul(&of(b)).unwrap());
+        a.try_add(&b).unwrap()
+    };
+    let over = sum(w[k - 1], w[k]);
+    sum(h[k - 1][0], h[k][0]).try_div(&over).unwrap()
+}
+
+/// How far two curves of degree 1 are apart in `x` at `t`, exactly.
+fn exact_gap(a: &Curve, b: &Curve, t: &Rational) -> Rational {
+    exact_x(a, t).try_sub(&exact_x(b, t)).unwrap().abs()
+}
+
+/// A curve of degree 1 along `x`.
+fn along_x(knots: &[f64], x: &[f64], weights: &[f64]) -> Curve {
+    let knots = KnotVector::new(1, knots.to_vec()).unwrap();
+    let points = x.iter().map(|&x| [x, 0.0, 0.0]).collect();
+    NurbsCurve::new(knots, points, Some(weights.to_vec())).unwrap()
+}
+
+/// Two lines whose cut needs a factor below the normal numbers, which a large weight then multiplies:
+/// the cut ends 0.69 and 0.5 off the line by the explicit formula in exact numbers, and no bound is
+/// stated. It was 9.6e-14 and 6.4e-14.
+#[test]
+fn a_factor_below_the_normal_numbers_has_no_bound() {
+    let far = along_x(
+        &[0.0, 0.0, 1.0, 1e308, 1e308],
+        &[0.0, 1.0, 2.0],
+        &[1e-300, 1e-300, 1e24],
+    );
+    let one = along_x(&[0.0, 0.0, 1e100, 1e100], &[0.0, 1.0], &[1e-100, 1e250]);
+    for (c, end, off) in [(far, 1.0 + f64::EPSILON, 0.6895), (one, 1e-250, 0.5)] {
+        let over = scx_num::extent1d::Extent1d::new(0.0, end).unwrap();
+        let cut = c.trimmed_direct(over).unwrap();
+        let gap = exact_gap(&cut, &c, &Rational::from_f64(end).unwrap()).to_f64_approx();
+        assert!((gap - off).abs() < 1e-3, "{end:e}: {gap}");
+        assert_eq!(by_weight(&cut, &c), None, "{end:e}");
+    }
+}
+
+/// Lines with knots up to 1e308 apart and weights from 1e-300 to 1e250, cut by either rule near a knot
+/// and far from one: where a bound is stated, the two are no farther apart in exact numbers, at the
+/// ends and the middle of the last span of the cut.
+#[test]
+fn a_bound_by_weight_holds_in_exact_numbers() {
+    let (mut stated, mut none, mut wide) = (0, 0, 0);
+    let weights = [1e-300, 1e-100, 1.0, 1e15, 1e100, 1e250];
+    for top in [2.0, 1e3, 1e100, 1e308] {
+        let ends = [
+            1.0 + f64::EPSILON,
+            1.0 + 1e-9,
+            1.5,
+            0.5 * top + 0.5,
+            top * (1.0 - f64::EPSILON),
+        ];
+        for (i, end) in (0..216).flat_map(|i| ends.map(|e| (i, e))) {
+            let w = [weights[i / 36], weights[i / 6 % 6], weights[i % 6]];
+            let c = along_x(&[0.0, 0.0, 1.0, top, top], &[0.0, 1.0, 2.0], &w);
+            let over = scx_num::extent1d::Extent1d::new(0.0, end).unwrap();
+            for cut in [c.trimmed_direct(over), c.trimmed(over)] {
+                let made = cut.ok().and_then(|a| by_weight(&a, &c).map(|d| (a, d)));
+                let Some((cut, bound)) = made else {
+                    none += 1;
+                    continue;
+                };
+                stated += 1;
+                wide += usize::from(bound > 1e-10);
+                let most = Rational::from_f64(bound).unwrap();
+                let (from, to) = (Rational::one(), Rational::from_f64(end).unwrap());
+                let half = Rational::from_f64(0.5).unwrap();
+                let middle = from.try_add(&to).unwrap().try_mul(&half).unwrap();
+                for t in [from, middle, to] {
+                    let gap = exact_gap(&cut, &c, &t);
+                    assert!(
+                        gap.try_cmp(&most).unwrap() != core::cmp::Ordering::Greater,
+                        "{top:e} {end:e} {w:?}: {} over {bound:e}",
+                        gap.to_f64_approx()
+                    );
+                }
+            }
+        }
+    }
+    println!("{stated} bounds, {wide} above 1e-10, {none} none");
+    assert!(
+        stated > 1000 && wide > 0 && none > 0,
+        "{stated} {wide} {none}"
+    );
 }
