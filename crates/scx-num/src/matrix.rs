@@ -66,6 +66,8 @@
 //!   its explicit size check.
 //! - [`Matrix::solve_with_lu`] checks the index array and right-hand side lengths
 //!   (upstream reads past them) and requires every index to be a row of the matrix.
+//! - `EigenSystemJacobiSolver` stops at an absolute limit, so the vectors of a small matrix can
+//!   be wrong upstream. [`Matrix::eigen_system_jacobi`] enlarges a small matrix first.
 //! - `Compute3x3EigenVectors` is `const` upstream but casts `this` to non-const and
 //!   runs the Jacobi solver on it, so [`Matrix::compute_3x3_eigen_vectors`] takes
 //!   `&mut self`. Upstream ignores the solver's status: when the matrix is not
@@ -90,6 +92,24 @@ pub const MAX_MATRIX_SIZE: usize = 1000;
 
 /// Sweeps of the Jacobi eigen solver before it gives up.
 const JACOBI_MAX_SWEEPS: usize = 50;
+
+/// The Jacobi eigen solver enlarges a matrix whose entries are all smaller than this.
+///
+/// The trace of a 3x3 scatter matrix is at most three times its largest entry, so one with a
+/// trace of 1 or more is solved as it is.
+const JACOBI_SMALL: f64 = 0.25;
+
+/// The power of two that enlarges a matrix for the Jacobi sweeps. `largest` is the size of its
+/// largest entry, below [`JACOBI_SMALL`].
+///
+/// The sweeps have absolute limits: they stop when the sum above the diagonal is below
+/// `SM_EFF_ZERO`, and they drop entries near 1e-14. The enlarged matrix has its largest entry in
+/// [2^14, 2^15), where these limits are smaller than a rounding of that entry. The factor is
+/// 2^1023 at most, so the entry stays smaller where it was below 2^-1009.
+fn jacobi_factor(largest: f64) -> f64 {
+    // 2^(14 - e) for an entry in [2^e, 2^(e + 1))
+    f64::from_bits((2060 - (largest.to_bits() >> 52)).min(2046) << 52)
+}
 
 fn out_of_range(operation: &'static str) -> NumError {
     NumError::InvalidInput {
@@ -565,12 +585,23 @@ impl Matrix {
     /// cyclic Jacobi rotations (`EigenSystemJacobiSolver`, Numerical Recipes
     /// `jacobi`).
     ///
-    /// The matrix is used as work space: on success its upper triangle is restored
-    /// from the lower triangle; when the solver fails to converge it is left rotated.
+    /// The accuracy is relative to the largest entry, for one from 1e-300 to 1e306: the solver
+    /// enlarges a matrix whose entries are all smaller than 1/4 in size by a power of two
+    /// (upstream stops at an absolute limit, so the vectors of a small matrix can be wrong
+    /// there). A matrix with a largest entry from 1/4 to 2^14 is swept as it is, to the absolute
+    /// limit `SM_EFF_ZERO`: the vectors of two eigenvalues about that near can be wrong.
+    ///
+    /// The sweeps use the diagonal and the entries above it. The symmetry test is absolute:
+    /// entries below `SM_EFF_ZERO` / 2 always pass it.
+    ///
+    /// On success the upper triangle of the matrix is a copy of its lower triangle. When the
+    /// solver fails to converge, a matrix that was enlarged is unchanged, and the upper triangle
+    /// of another one holds no useful numbers.
     /// Errors: [`NumFailure::NotSymmetric`] when the matrix is not symmetric
     /// ([`Matrix::is_symmetric`]); [`NumError::InvalidInput`] when an entry is not finite
     /// (the pin sweeps it); [`NumFailure::JacobiDidNotConverge`] when the off-diagonal sum
-    /// is not below `SM_EFF_ZERO` after 50 sweeps.
+    /// of the swept matrix is not below `SM_EFF_ZERO` after 50 sweeps (the error has the sum for
+    /// the matrix as it was given).
     pub fn eigen_system_jacobi(&mut self) -> Result<EigenSystem> {
         const OP: &str = "geom::matrix::Matrix::eigen_system_jacobi";
         let st = self
@@ -607,6 +638,62 @@ impl Matrix {
                 reason: Invalid::NotFinite,
             });
         }
+        let largest = self.largest_entry();
+        let st = if largest < JACOBI_SMALL {
+            self.jacobi_enlarged(jacobi_factor(largest))?
+        } else {
+            self.jacobi_sweeps()?
+        };
+        if st.converged {
+            self.restore_upper()?;
+        }
+        Ok(Some(st))
+    }
+
+    /// The size of the largest entry, 0 without entries.
+    fn largest_entry(&self) -> f64 {
+        let mut largest = 0.0;
+        for x in &self.data {
+            let size = x.abs();
+            if largest < size {
+                largest = size;
+            }
+        }
+        largest
+    }
+
+    /// The sweeps on the matrix times `factor`, a power of two: the same vectors, and the values
+    /// divided by `factor`.
+    fn jacobi_enlarged(&self, factor: f64) -> Result<JacobiState> {
+        let mut large = self.clone();
+        for x in &mut large.data {
+            *x *= factor;
+        }
+        let mut st = large.jacobi_sweeps()?;
+        for d in &mut st.values {
+            *d /= factor;
+        }
+        st.off_diagonal /= factor;
+        Ok(st)
+    }
+
+    /// Sets each entry above the diagonal to the one below it: the sweeps change only the former.
+    fn restore_upper(&mut self) -> Result<()> {
+        const OP: &str = "geom::matrix::Matrix::eigen_system_jacobi";
+        let n = self.rows;
+        for ip in 0..n.saturating_sub(1) {
+            for iq in ip + 1..n {
+                let lower = self.get(iq, ip, OP)?;
+                self.put(ip, iq, lower, OP)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The sweeps of the Jacobi solver. They read the matrix on and above the diagonal, and change
+    /// only the entries above it. The state is sorted when it converged.
+    fn jacobi_sweeps(&mut self) -> Result<JacobiState> {
+        const OP: &str = "geom::matrix::Matrix::eigen_system_jacobi";
         let n = self.rows;
         let mut d = vec![0.0; n];
         let mut v = Self::new(n, n);
@@ -638,19 +725,13 @@ impl Matrix {
             // normal exit relying on quadratic convergence
             if sm < EFF_ZERO {
                 sort_eigen_system(&mut d, &mut v);
-                for ip in 0..n.saturating_sub(1) {
-                    for iq in ip + 1..n {
-                        let lower = self.get(iq, ip, OP)?;
-                        self.put(ip, iq, lower, OP)?;
-                    }
-                }
-                return Ok(Some(JacobiState {
+                return Ok(JacobiState {
                     values: d,
                     vectors: v,
                     rotations,
                     converged: true,
                     off_diagonal,
-                }));
+                });
             }
 
             let tresh = if i < 3 {
@@ -721,13 +802,13 @@ impl Matrix {
             }
         }
 
-        Ok(Some(JacobiState {
+        Ok(JacobiState {
             values: d,
             vectors: v,
             rotations,
             converged: false,
             off_diagonal,
-        }))
+        })
     }
 
     /// The `ROTATE(a,i,j,k,l)` macro of `EigenSystemJacobiSolver`.
@@ -1196,6 +1277,7 @@ fn sort_eigen_system(d: &mut [f64], v: &mut Matrix) {
 mod tests {
     use super::*;
     use crate::error::ErrorKind;
+    use scx_fmath::powi;
 
     fn m(rows: usize, cols: usize, v: &[f64]) -> Matrix {
         Matrix::from_row_major(rows, cols, v.to_vec()).unwrap()
@@ -1435,6 +1517,74 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A matrix that the solver got in the tests of `scx-make`. Its entries are below 6e-6, so
+    /// the solver stopped 0.026 rad from the smallest direction.
+    #[test]
+    fn jacobi_small_covariance() {
+        #[rustfmt::skip]
+        let mut a = m(3, 3, &[
+            4.062809442195366e-10, 4.7978313830466556e-8, -3.246995140204438e-12,
+            4.7978313830466556e-8, 5.909835356445164e-6, -4.3774093272023797e-10,
+            -3.246995140204438e-12, -4.3774093272023797e-10, 2.8721780592690553e-11,
+        ]);
+        let (_, [least, _, _]) = a.compute_3x3_eigen_vectors().unwrap();
+        // from 70 digits
+        let exact = Vec3::new(
+            0.999_636_288_308_612_2,
+            -0.008_117_359_357_928_875,
+            -0.025_717_689_896_949_406,
+        );
+        let sine = least.cross(exact).length();
+        assert!(sine < 1e-9, "{sine}");
+    }
+
+    /// A power of two changes the size of the eigenvalues only.
+    #[test]
+    fn jacobi_follows_the_size_of_the_matrix() {
+        let three = [3.0, 1.0, -2.0, 1.0, 5.0, 0.25, -2.0, 0.25, 4.0];
+        #[rustfmt::skip]
+        let four = [
+            1.0, 2.0, 0.0, -1.0,
+            2.0, 1.0, 3.0, 0.5,
+            0.0, 3.0, -7.0, 1e-5,
+            -1.0, 0.5, 1e-5, 2.0,
+        ];
+        for (n, a) in [(3, &three[..]), (4, &four[..])] {
+            let of_size = |s: f64| {
+                let orig = m(n, n, &a.iter().map(|x| x * s).collect::<Vec<_>>());
+                let mut used = orig.clone();
+                let e = used.eigen_system_jacobi().unwrap();
+                assert_eq!(used, orig, "{s}");
+                e
+            };
+            let first = of_size(powi(0.5, 6));
+            let largest = a.iter().fold(0.0, |big: f64, x| big.max(x.abs()));
+            for i in 0..n {
+                for j in 0..n {
+                    let v = |k: usize| first.vectors.at(k, j).unwrap();
+                    let av: f64 = (0..n).map(|k| a[i * n + k] * v(k)).sum();
+                    let miss = av - v(i) * first.values[j] * 64.0;
+                    assert!(miss.abs() < 1e-14 * largest, "{n} {i} {j}: {miss}");
+                }
+            }
+            for k in [20, 30, 40, 100, 500, 1000] {
+                let e = of_size(powi(0.5, k));
+                assert_eq!(e.vectors, first.vectors, "{n} 2^-{k}");
+                for (x, y) in e.values.iter().zip(&first.values) {
+                    assert_eq!(*x, y * powi(0.5, k - 6), "{n} 2^-{k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn jacobi_of_zeros() {
+        let e = m(3, 3, &[0.0; 9]).eigen_system_jacobi().unwrap();
+        assert_eq!(e.values, [0.0; 3]);
+        let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        assert_eq!(e.vectors, m(3, 3, &identity));
     }
 
     #[test]
