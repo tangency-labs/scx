@@ -42,9 +42,8 @@
 //! **A round face over the edge.** A pin's one side meets both `T` and `W`. Where it reaches no more than
 //! twice the wall past `W`, its moved side does not come to the moved `W`. If the piece of `W` that the pin
 //! covers is wider than twice the wall both ways, a hollow would still run through it from the pin into the
-//! body, and the moved faces say nothing of how it would end beside the pin. An upright round pin's is made
-//! (**The way through**); any other such shell is declined. The
-//! reach is read at both ends of the covered piece, along the pin's axis and the wall further, so a pin that
+//! body, and the moved faces say nothing of how it would end beside the pin. Along a round pin it is made
+//! (**The way through**); any other such shell is declined. The reach is read at both ends of the covered piece, along the pin's axis and the wall further, so a pin that
 //! leans and would meet the moved `W` only far away does not count as meeting it, and neither does one
 //! that meets it for a part of the way. Of the planes a round side meets, the one that lies most
 //! across its axis is not asked, if the boss passes through it whole: the way through that one is the
@@ -52,8 +51,9 @@
 //!
 //! **The way through.** Beside the pin the way is rounded about the two lines where the pin's side leaves `W`,
 //! so that the full wall stands there and nothing more ([`way`]). It is made for a cylinder with both
-//! ends square to its axis, `W` along the axis and `T` across it, over one wall or over the corner of two. Where the pin's seam
-//! lies on one of the two lines it is declined.
+//! ends square to its axis and `W` along the axis, over one wall or over the corner of two; `T` may lie at
+//! any other angle that the pin goes through whole beside the way. Where the pin's seam lies on one of the
+//! two lines it is declined: the shell asks again with such a seam turned away ([`crate::seams`]).
 //!
 //! **Several bosses** are taken off one after another until what is left can be moved in, then put back in
 //! turn. One whose parts cannot be made is passed over for the next; once one is off, no other order is tried.

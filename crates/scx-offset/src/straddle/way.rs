@@ -6,8 +6,8 @@
 //! side leaves the wall's plane. The moved side and the moved wall do not meet, so what bounds the way at
 //! each corner line is every point the wall's thickness away from it: a cylinder about the line,
 //! tangent to the moved wall and to the moved side. Between the two cylinders the way is open. Along the axis
-//! it ends at the moved faces across it, which do meet the moved side and the moved wall, as everywhere
-//! under [`Join::Extend`](crate::Join::Extend).
+//! it ends at the moved faces across it, square or at a slant, which do meet the moved side and the moved
+//! wall, as everywhere under [`Join::Extend`](crate::Join::Extend).
 //!
 //! **Why the wall is kept.** Let `K` be the region between the two lines: on the block's side of the
 //! wall's plane the strip one wall deep over what the pin covers, on the pin's side the triangle from the
@@ -70,7 +70,9 @@ pub(super) fn upright(
 
 /// Whether the seam of a round side of `boss` lies within the resolution of a corner line of its foot. Taking such
 /// a boss off grows its side with a second seam along the edge that is there, which the Boolean may not
-/// order: the last digits decide. So a way is not made there, and the shell stays refused by name.
+/// order: the last digits decide. So a way is not made there. The shell then asks again with the seam turned
+/// away from the corner ([`crate::seams::clear_features`]), and stays refused by name where that
+/// cannot turn it.
 pub(super) fn seam_on_corner(
     body: &Brep,
     boss: &Boss,
