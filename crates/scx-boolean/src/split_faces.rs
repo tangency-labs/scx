@@ -964,7 +964,13 @@ fn merged(points: &mut Vec<Point>, p: &Point, coin: f64) -> usize {
 /// `c + p cos s + q sin s = 0`, `s = atan2(q, p) +- acos(-c / hypot(p, q))`).
 /// `None` for a kind with no closed form. For a curve that lies in the plane they say nothing:
 /// [`closed`] asks that first. A NURBS section is taken by [`spline_roots`].
-fn plane_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Option<Vec<f64>> {
+pub(crate) fn plane_roots(
+    curve: &Curve,
+    t: Extent1d,
+    o: Point3,
+    n: Vec3,
+    coin: f64,
+) -> Option<Vec<f64>> {
     if let Curve::Nurbs(_) = curve {
         return spline_roots(curve, t, o, n, coin);
     }
@@ -1757,7 +1763,7 @@ const STAY_HALVINGS: usize = 64;
 /// Whether all of `curve` over `over` is shown to lie within `coin` of the plane through `o`
 /// with unit normal `n`: by its closed form, or by its hull, halved where that is wider than the
 /// curve. `false` where it leaves, and where [`STAY_HALVINGS`] don't settle it.
-fn stays(
+pub(crate) fn stays(
     curve: &Curve,
     over: Extent1d,
     (o, n): (Point3, Vec3),

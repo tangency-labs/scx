@@ -613,8 +613,14 @@ fn held_point(curve: &Curve, t: f64) -> Option<Point3> {
 /// turned cup's bulge shelled 2 inward, its torus a net as it parts past its tube's other
 /// end): the crossing slid 2.9e-4 mm off the circle, and the cone's loop did not close.
 ///
+/// An edge between two pieces of one curved face has no such angle, and places no end that an edge
+/// between two faces that stay comes to as well (issue #3608: the line of a closed gap between two
+/// bosses, under a dome in two pieces): the dome moved along its normals takes the piece's end off that
+/// line, and the line's own crossing with the dome is the corner.
+///
 /// **Cost.** Per end of a carried edge, one point of its moved curve and one foot on each
-/// face's new surface at that vertex; only carried edges are read.
+/// face's new surface at that vertex; only carried edges are read, and where one runs between two pieces
+/// of one face, the edges at its ends.
 pub(crate) fn carried_end_images(
     body: &Brep,
     carried: CarriedEdges<'_>,
@@ -639,10 +645,25 @@ pub(crate) fn carried_end_images(
             continue;
         };
         let gap = record.map_or(0.0, |r| r.acc.length().mm());
+        let pieces = in_one_curved(edge);
         let [va, vb] = edge.ends();
         for (v, t) in [(va, interval.min()), (vb, interval.max())] {
             if images.contains_key(&v) {
                 continue;
+            }
+            if pieces && let Some(vx) = body.vertex(v) {
+                let mut held = false;
+                for e in vx.edges() {
+                    // spent or stopped: what comes next says so
+                    if stop.check().is_err() || budget.charge(1).is_err() {
+                        return;
+                    }
+                    held |= stays(e, new);
+                }
+                if held {
+                    split.push(v);
+                    continue;
+                }
             }
             // an end the image does not hold goes to no image: the ordinary meet places it
             let Some(p) = held_point(curve, t) else {
@@ -700,6 +721,22 @@ pub(crate) fn place_ends(
             images.insert(v, p);
         }
     }
+}
+
+/// Whether `edge` runs between two pieces of one curved face in closed form.
+fn in_one_curved(edge: scx_brep::Edge<'_>) -> bool {
+    let faces: Vec<_> = edge.uses().map(scx_brep::Use::face).collect();
+    let [a, b] = faces.as_slice() else {
+        return false;
+    };
+    let s = a.surface();
+    let curved = s.is_analytic() && !matches!(s, Surface::Plane(_));
+    a.id() != b.id() && curved && s == b.surface()
+}
+
+/// Whether every face of `edge` stays where it is, none of them in `new`.
+fn stays(edge: scx_brep::Edge<'_>, new: &BTreeMap<FaceId, &Surface>) -> bool {
+    edge.fins().all(|f| !new.contains_key(&f.face))
 }
 
 /// One face of an edge for [`carried_near_tangent`]: its old surface, its use's pcurve, its

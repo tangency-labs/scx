@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The tops of bosses in a row written as one face, as a cut across the gaps between them leaves its
-//! face: parted at each gap, every reading paid for first.
+//! face: parted at each gap, every reading paid for first. So are their tops under one crown.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -42,12 +42,20 @@ fn row_beside(n: u32, others: &[[f64; 2]]) -> Brep {
         );
         body = one.unwrap().body;
     }
-    let mut draft = body.edit();
-    let flat = |f| matches!(body.face(f).unwrap().surface(), Surface::Plane(_));
     let ends: Vec<EdgeId> = (body.edges())
-        .filter(|e| e.fins().all(|f| flat(f.face)) && e.start().point().z > 4.0)
+        .filter(|e| e.start().point().z > 4.0)
+        .filter(|e| {
+            (e.fins()).all(|f| matches!(body.face(f.face).unwrap().surface(), Surface::Plane(_)))
+        })
         .map(scx_brep::Edge::id)
         .collect();
+    as_one(&body, ends)
+}
+
+/// `body` with the two faces of each of `ends`, which lie on one surface, one face.
+fn as_one(body: &Brep, ends: Vec<EdgeId>) -> Brep {
+    let doc = Document::default();
+    let mut draft = body.edit();
     for e in ends {
         // the two on one surface, as pieces of the face of a tool are
         let fins: Vec<FaceId> = draft.edge(e).unwrap().fins().map(|f| f.face).collect();
@@ -59,12 +67,34 @@ fn row_beside(n: u32, others: &[[f64; 2]]) -> Brep {
     draft.finish(&doc).unwrap().0
 }
 
+/// [`row`] under a crown of radius 100 along it, 4 high over its middle, written as one face.
+fn crowned(n: u32) -> Brep {
+    let doc = Document::default();
+    let at = Frame::new(Point3::new(-10.0, 0.0, -96.0), Vec3::X, -Vec3::Z).unwrap();
+    let [r, h] = [100.0, 6.0 * f64::from(n) + 20.0].map(Length::from_mm);
+    let crown = made::cylinder(&at, r, h, &doc).unwrap().body;
+    let mut plain = PlainCx::new();
+    let body = boolean(&row(n), &crown, BooleanOp::Intersect, &mut plain.cx(&doc));
+    let body = body.unwrap().body;
+    let round = |f: FaceId| match body.face(f).unwrap().surface() {
+        Surface::Cylinder(k) => k.radius().mm() > 50.0,
+        _ => false,
+    };
+    let ends: Vec<EdgeId> = (body.edges())
+        .filter(|e| e.fins().all(|f| round(f.face)))
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(ends.len(), n as usize - 1);
+    as_one(&body, ends)
+}
+
 /// What [`part`] makes of `body` with a grant of `units`, and what it took.
 fn parted(body: &Brep, units: u64, stop: &Stop) -> (Result<(usize, Brep), BooleanError>, u64) {
     let mut budget = Budget::new(units);
     let mut draft = body.edit();
     let none = Shares::new();
-    let made = part(&mut draft, &none, Length::from_mm(1e-5), &mut budget, stop);
+    let with = (Document::default(), Proofs::Prove, true);
+    let made = part(&mut draft, &none, with, &mut budget, stop);
     let done = made.map(|m| {
         let new = m.iter().map(|p| p.faces.len() - 1).sum();
         (new, draft.finish(&Document::default()).unwrap().0)
@@ -74,8 +104,7 @@ fn parted(body: &Brep, units: u64, stop: &Stop) -> (Result<(usize, Brep), Boolea
 
 #[test]
 fn a_face_through_closed_gaps_is_one_on_each_side_of_them() {
-    for n in [2, 3] {
-        let body = row(n);
+    for (n, body) in [(2, row(2)), (3, row(3)), (2, crowned(2)), (3, crowned(3))] {
         let before = body.faces().len();
         let (done, _) = parted(&body, u64::MAX, &Stop::new());
         let (made, after) = done.unwrap();
@@ -90,38 +119,42 @@ fn a_face_through_closed_gaps_is_one_on_each_side_of_them() {
 
 #[test]
 fn nothing_is_read_without_a_grant_or_past_a_stop() {
-    let body = row(2);
-    let stop = Stop::new();
-    let (none, used) = parted(&body, 0, &stop);
-    assert!(
-        matches!(none, Err(BooleanError::Exhausted { .. })),
-        "{used}"
-    );
-    stop.set();
-    let (halted, used) = parted(&body, u64::MAX, &stop);
-    assert!(matches!(halted, Err(BooleanError::Cancelled)));
-    assert_eq!(used, 0);
+    for body in [row(2), crowned(2)] {
+        let stop = Stop::new();
+        let (none, used) = parted(&body, 0, &stop);
+        assert!(
+            matches!(none, Err(BooleanError::Exhausted { .. })),
+            "{used}"
+        );
+        stop.set();
+        let (halted, used) = parted(&body, u64::MAX, &stop);
+        assert!(matches!(halted, Err(BooleanError::Cancelled)));
+        assert_eq!(used, 0);
+    }
 }
 
 #[test]
 fn a_short_grant_is_no_answer() {
-    let body = row(2);
-    let (_, all) = parted(&body, u64::MAX, &Stop::new());
-    for units in 0..all {
-        let (short, _) = parted(&body, units, &Stop::new());
-        assert!(
-            matches!(short, Err(BooleanError::Exhausted { .. })),
-            "{units} of {all}"
-        );
+    for body in [row(2), crowned(2)] {
+        let (_, all) = parted(&body, u64::MAX, &Stop::new());
+        for units in 0..all {
+            let (short, _) = parted(&body, units, &Stop::new());
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { .. })),
+                "{units} of {all}"
+            );
+        }
+        assert!(parted(&body, all, &Stop::new()).0.is_ok());
     }
-    assert!(parted(&body, all, &Stop::new()).0.is_ok());
 }
 
 #[test]
 fn more_bosses_take_as_much_more_work() {
-    let work = |n: u32| parted(&row(n), u64::MAX, &Stop::new()).1;
-    let (few, many) = (work(2), work(20));
-    assert!(many >= 7 * few, "{few} and {many}");
+    for made in [row, crowned] {
+        let work = |n: u32| parted(&made(n), u64::MAX, &Stop::new()).1;
+        let (few, many) = (work(2), work(20));
+        assert!(many >= 7 * few, "{few} and {many}");
+    }
 }
 
 /// Each share is looked at with each part once, each block of looks paid for before it: `s` shares and `p`
@@ -268,8 +301,8 @@ fn many_parts_of_one_face_are_named_at_once() {
         let shares: Shares = [(top, (0..n).map(share).collect())].into();
         let mut draft = body.edit();
         let mut free = Budget::new(u64::MAX);
-        let zone = Length::from_mm(1e-5);
-        let p = part(&mut draft, &shares, zone, &mut free, &Stop::new()).unwrap();
+        let with = (Document::default(), Proofs::Prove, true);
+        let p = part(&mut draft, &shares, with, &mut free, &Stop::new()).unwrap();
         assert_eq!((p.len(), p[0].faces.len()), (1, n as usize));
         let one = Kept {
             side: whole.0,
@@ -580,5 +613,19 @@ fn an_edge_that_shares_an_end_is_clear_only_where_it_leaves_there() {
                 );
             }
         }
+    }
+}
+
+/// At an end where the way goes on or turns, as at a seam, no way along is out of it: an edge leaves it to a
+/// side, and where it comes across from the other side that is within the zone of the end, either way along.
+#[test]
+fn an_edge_leaves_an_end_within_a_way_to_a_side() {
+    let end = End { at: 0.5, out: 0.0 };
+    let leaves = |p: [f64; 2], d: [f64; 2]| end.leaves(1e-5, p.map(Ivl::from), d.map(Ivl::from));
+    for along in [1.0, -1.0] {
+        assert!(leaves([0.5, 0.0], [along, 1.0]));
+        assert!(leaves([0.5, -5e-6], [along, 1.0]));
+        assert!(!leaves([0.5, -5e-6], [along, 0.001]));
+        assert!(!leaves([0.5, 0.0], [along, 0.0]));
     }
 }

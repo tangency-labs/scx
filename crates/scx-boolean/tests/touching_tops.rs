@@ -25,17 +25,17 @@ use scx_planar::{Region, Segment, Sense};
 use scx_surface::Surface;
 use scx_testkit::bodies::made::{self, Span};
 
-const OR: BooleanOp = BooleanOp::Union;
-const SUB: BooleanOp = BooleanOp::Subtract;
-const AND: BooleanOp = BooleanOp::Intersect;
+pub(crate) const OR: BooleanOp = BooleanOp::Union;
+pub(crate) const SUB: BooleanOp = BooleanOp::Subtract;
+pub(crate) const AND: BooleanOp = BooleanOp::Intersect;
 
 /// The radius of the bosses and rods.
-const R: f64 = 3.0;
+pub(crate) const R: f64 = 3.0;
 /// The area of one boss's top.
 const TOP: f64 = PI * R * R;
 
 /// Where the part stands: as drawn, and turned about a slanted axis away from the origin.
-fn places() -> [Frame; 2] {
+pub(crate) fn places() -> [Frame; 2] {
     let slanted = (Vec3::new(2.0, -1.0, 2.0), Vec3::new(1.0, 2.0, 0.0));
     [
         Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
@@ -50,16 +50,16 @@ fn polygon(at: &[[f64; 2]]) -> Vec<Segment> {
         .collect()
 }
 
-fn rect([x0, y0]: [f64; 2], [x1, y1]: [f64; 2]) -> Vec<Segment> {
+pub(crate) fn rect([x0, y0]: [f64; 2], [x1, y1]: [f64; 2]) -> Vec<Segment> {
     polygon(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
 }
 
-fn disc([x, y]: [f64; 2], r: f64) -> Vec<Segment> {
+pub(crate) fn disc([x, y]: [f64; 2], r: f64) -> Vec<Segment> {
     vec![Segment::circle(Point2::new(x, y), r, Sense::Forward)]
 }
 
 /// `outline` in the plane of `f`, extruded from the height `z[0]` to `z[1]`.
-fn prism(f: &Frame, outline: Vec<Segment>, z: [f64; 2]) -> Brep {
+pub(crate) fn prism(f: &Frame, outline: Vec<Segment>, z: [f64; 2]) -> Brep {
     let doc = Document::default();
     let region = Region::new(outline, vec![], doc.resolution()).unwrap();
     let span = Span::new(Length::from_mm(z[0]), Length::from_mm(z[1]));
@@ -71,7 +71,7 @@ fn plate(f: &Frame, deep: f64) -> Brep {
     prism(f, rect([-10.0, -10.0], [10.0, 10.0]), [-deep, 0.0])
 }
 
-fn op(a: &Brep, b: &Brep, how: BooleanOp) -> Brep {
+pub(crate) fn op(a: &Brep, b: &Brep, how: BooleanOp) -> Brep {
     boolean(a, b, how, &mut PlainCx::new().cx(&Document::default()))
         .unwrap_or_else(|e| panic!("{how:?}: {e:?}"))
         .body
@@ -85,7 +85,7 @@ fn all(list: &[&Brep]) -> Brep {
         .body
 }
 
-fn volume(b: &Brep) -> f64 {
+pub(crate) fn volume(b: &Brep) -> f64 {
     let (accuracy, budget) = (RelAccuracy::new(1e-12).unwrap(), &mut Budget::unlimited());
     scx_mass::volume(b, accuracy, &mut Scratch::new(), budget, &Stop::new())
         .unwrap()
@@ -93,7 +93,7 @@ fn volume(b: &Brep) -> f64 {
 }
 
 /// The areas of the faces of `b` that `on` picks, ascending.
-fn areas(b: &Brep, on: impl Fn(&Face<'_>) -> bool) -> Vec<f64> {
+pub(crate) fn areas(b: &Brep, on: impl Fn(&Face<'_>) -> bool) -> Vec<f64> {
     let (accuracy, budget) = (RelAccuracy::new(1e-12).unwrap(), &mut Budget::unlimited());
     let mut list: Vec<f64> = (b.faces().filter(|f| on(f)))
         .map(|f| scx_mass::face_area(f, accuracy, &mut Scratch::new(), budget, &Stop::new()))
@@ -126,7 +126,7 @@ fn same(got: &[f64], want: &[f64], what: &str) {
 }
 
 /// `b` is a solid of the volume `want` with nothing for the full check to find.
-fn sound(b: &Brep, want: f64, what: &str) {
+pub(crate) fn sound(b: &Brep, want: f64, what: &str) {
     let v = volume(b);
     assert!((v - want).abs() <= 1e-9 * want, "{what}: {v}, not {want}");
     let r = scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full).unwrap();

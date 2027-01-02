@@ -380,7 +380,7 @@ pub enum ReplaceRefusal {
         /// The seam's end.
         vertex: VertexId,
     },
-    /// Two faces in one plane on either side of a gap that a union closed, the tops of two bosses that
+    /// Two faces on one surface on either side of a gap that a union closed, the tops of two bosses that
     /// touch, would part: they share the short edge at the gap's end, and one alone would leave a step
     /// there, which a replacement does not build yet. Moved together they go.
     GapEndsPart {
@@ -4857,11 +4857,15 @@ impl Work<'_, '_> {
             curves.insert(s.edge, NewCurve::Given(s.curve()?));
         }
         // perf: a look at the surfaces of each touched edge's faces, and a section where both are one
-        // plane beside a common wall.
+        // surface beside a common wall.
         let mut crevice_ends: Vec<(EdgeId, crevice_end::CreviceEnd)> = Vec::new();
         for &e in &touched {
-            if !curves.contains_key(&e) && !collapsed.contains(&e) {
+            // an offset gives the edge between two pieces of one face moved along its normals
+            let given =
+                self.given.contains_key(&e) && matches!(curves.get(&e), Some(NewCurve::Given(_)));
+            if (given || !curves.contains_key(&e)) && !collapsed.contains(&e) {
                 match self.crevice_end(e)? {
+                    Some(end) if given && !(end.curved && end.together) => {}
                     Some(end) if end.together => crevice_ends.push((e, end)),
                     Some(end) => {
                         let [a, b] = end.faces;
@@ -4886,9 +4890,14 @@ impl Work<'_, '_> {
             None
         };
         let boxed = |c: &Option<[Point3; 8]>| c.ok_or(LocalError::from(LocalDefect::NoBox));
-        // An edge at a closed crevice's end is the wall's section with the plane of its two faces.
+        // An edge at a closed crevice's end is the wall's section with the plane of its two faces, or on
+        // one curved face the crevice's own.
         for (e, end) in crevice_ends {
-            let c = self.edge_section(e, end.faces[0], end.wall, &boxed(&corners)?)?;
+            let c = if end.curved {
+                self.crevice_section(e, &end, &boxed(&corners)?)?
+            } else {
+                self.edge_section(e, end.faces[0], end.wall, &boxed(&corners)?)?
+            };
             curves.insert(e, c);
         }
         // The traced sections, by pair of faces.
@@ -6853,7 +6862,7 @@ impl Work<'_, '_> {
         self.doubted.clear();
         let mut faces: BTreeSet<FaceId> = BTreeSet::new();
         // a seam laid again on its ball places nothing
-        // nor does the edge at a closed crevice's end, whose two faces are one plane
+        // nor does the edge at a closed crevice's end, whose two faces are one surface
         let mut round: Vec<scx_brep::Edge<'_>> = Vec::new();
         let mut twins: Vec<FaceId> = Vec::new();
         for e in vx

@@ -67,6 +67,7 @@ mod crumb_corner;
 mod cube_corner_beside_pole;
 mod cubes_on_a_plate;
 mod curve_beside_its_corner;
+mod curved_cut_over_touch;
 mod cusp_fold;
 mod cut_on_a_joint;
 mod cylinder_ball_meshes;
