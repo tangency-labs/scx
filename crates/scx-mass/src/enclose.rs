@@ -3509,7 +3509,7 @@ fn summed<E>(
 }
 
 /// The intersection of two enclosures of the same value (the second when they miss, which
-/// only rounding past both could cause).
+/// two correct ones cannot: each is rounded outward).
 fn intersect(a: Ivl, b: Ivl) -> Ivl {
     a.meet(b).unwrap_or(b)
 }
