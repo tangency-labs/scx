@@ -844,7 +844,7 @@ struct ResultTruth {
 /// no tolerance. Worked out again, the block with the pocket full and the boss over it; what the
 /// lean of a wall adds or takes is under 2e-8 of the whole.
 ///
-/// A turned wall with a groove beside its flat end, moved in by 0.2 and 0.5 (row `PF5834`, Brett
+/// A turned wall with a groove beside its flat end, moved in by 0.2 and 0.5 (row `PF5834`,
 /// D84): the wall no longer reaches the end, and goes on as its own curve, where the cases' figures
 /// run it straight on along its tangent (docs/12
 /// `offset-face-continued-ruled-past-unmoved-neighbour`). By cones between 800000 points of the
