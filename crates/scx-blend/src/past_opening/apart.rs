@@ -10,7 +10,8 @@
 //! between the picks is a slot's ([`super::slot`]) or nothing.
 //!
 //! Chosen from the geometry, before an end on a slot's far wall is taken for one over a ledge. Not filled
-//! are openings on spline walls that are not proved to keep their edges on a cylinder
+//! are openings whose round wall goes on into the other pick's, a slot's round end and its side ([`runs_on`]),
+//! those on spline walls that are not proved to keep their edges on a cylinder
 //! ([`crate::flat::ends_on_openings`]) and those that come out at a slot with an outside corner
 //! ([`mouth_folds`]), a bevelled one: there the ordinary blend answers.
 //!
@@ -22,7 +23,7 @@
 //! along it ([`Lens::of`]). Beside other faces the picks are taken as one blend, and where the openings are
 //! not filled the blend is refused.
 
-use super::lens::{Lens, bend_of};
+use super::lens::{Lens, Pick, bend_of};
 use super::lone_piece::Forms;
 use super::{FIND, Meter, Quadric, end_onward, faces_at, faces_of, one_size};
 use crate::insert::{Blended, InsertError};
@@ -104,7 +105,10 @@ pub(crate) fn between(
             {
                 continue;
             }
-            let middle = |t: &Tip| super::edge_middle(body, t.edge).map(|p| p.distance(t.at));
+            let middle = |t: &Tip| {
+                let half = super::edge_middle(body, t.edge)?.distance(t.at);
+                Some(Pick { edge: t.edge, half })
+            };
             let lens = a
                 .out
                 .zip(middle(a).zip(middle(b)))
@@ -123,7 +127,8 @@ pub(crate) fn between(
                     continue;
                 }
                 fills = Some(
-                    !(mouth_folds(body, a, reach, forms, m, cx)?
+                    !(runs_on(body, a, b, reach, m, cx)?
+                        || mouth_folds(body, a, reach, forms, m, cx)?
                         || (b.round.is_some() && mouth_folds(body, b, reach, forms, m, cx)?)),
                 );
             }
@@ -165,6 +170,7 @@ impl Pairs {
     pub(crate) fn held(
         &self,
         filled: bool,
+        body: &Brep,
         mut made: Blended,
         since: u64,
         cx: &mut Cx<'_>,
@@ -176,7 +182,9 @@ impl Pairs {
         for pair in &self.0 {
             // perf: PF14060: a prism and one Boolean on the result for each pair
             let left = match &pair.lens {
-                Some(lens) => lens.left_in(&made.done.body, &mut m, cx)?.unwrap_or(true),
+                Some(lens) => lens
+                    .left_in(body, &made.done.body, &mut m, cx)?
+                    .unwrap_or(true),
                 None => !filled && pair.fills.is_some(),
             };
             if left {
@@ -299,6 +307,40 @@ fn tips(
         out.clear();
     }
     Ok(out)
+}
+
+/// Whether the wall at `a` goes on into one at `b` without an edge that turns: the two picks then end on one
+/// opening, a slot's round end and its side, and each blend ends where that does.
+fn runs_on(
+    body: &Brep,
+    a: &Tip,
+    b: &Tip,
+    reach: f64,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mut seen: BTreeSet<FaceId> = a.faces.into_iter().chain(b.faces).collect();
+    let mut open = a.walls.clone();
+    seen.extend(&a.walls);
+    while let Some(f) = open.pop() {
+        for u in body.face(f).into_iter().flat_map(scx_brep::Face::loops) {
+            for u in u.uses() {
+                m.pay(1, cx)?;
+                let e = u.edge().id();
+                for g in faces_of(body, e) {
+                    if seen.contains(&g) || bend_of(body, e, reach, m, cx)?.is_some() {
+                        continue;
+                    }
+                    if b.walls.contains(&g) {
+                        return Ok(true);
+                    }
+                    seen.insert(g);
+                    open.push(g);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the faces that the round opening at `a` comes out through, besides the edge's two, meet each other

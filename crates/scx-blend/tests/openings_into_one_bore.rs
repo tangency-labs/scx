@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError};
+use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
@@ -14,7 +14,7 @@ use scx_surface::blend::{Rho, Section};
 
 use crate::sc::b5::{chamfer_ask, g2_ask, round_ask};
 use crate::sc::{
-    block, cut, cylinder, edge_at, extrude_in, frame, mm, polygon, sound, vol, with_cx,
+    block, cut, cylinder, edge_at, extrude_in, frame, mm, polygon, sound, union, vol, with_cx,
 };
 
 type Ask = fn(Vec<EdgeId>, f64) -> BlendAsk;
@@ -23,9 +23,22 @@ const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 const ASKS: [(&str, Ask); 2] = [("chamfer", chamfer_ask), ("round", round_ask)];
 
 fn blended(b: &Brep, ask: BlendAsk, settings: &Settings) -> Result<Brep, InsertError> {
+    blended_past(b, ask, settings, EdgeOverflow::default())
+}
+
+fn blended_past(
+    b: &Brep,
+    ask: BlendAsk,
+    settings: &Settings,
+    edge_overflow: EdgeOverflow,
+) -> Result<Brep, InsertError> {
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
-    scx_blend::blend_with(b, &[ask], &BlendOptions::default(), &mut cx).map(|m| m.done.body)
+    let opts = BlendOptions {
+        edge_overflow,
+        ..BlendOptions::default()
+    };
+    scx_blend::blend_with(b, &[ask], &opts, &mut cx).map(|m| m.done.body)
 }
 
 fn plain() -> Brep {
@@ -186,6 +199,86 @@ fn slots_under_a_leaning_front() {
                 2.5,
                 foot < 0.0 && ask.0 == "round",
             );
+        }
+    }
+}
+
+/// Two grooves end 2.245 behind the edge where they come out into the bore, so a round or chamfer a little
+/// wider than the bore leaves a sliver between them: at 2.38 it is 0.0038 deep, at 2.395 0.0047, and less than
+/// 0.15 wide. However thin, it is refused; beside one groove nothing stands, and the blend is built.
+#[test]
+fn a_sliver_between_two_grooves_is_refused() {
+    let two = [groove(29.0), groove(31.0), bore(2.3)];
+    for size in [2.31, 2.35, 2.38, 2.395, 2.41] {
+        for ask in ASKS {
+            held("two grooves", &two, ask, size, false);
+        }
+    }
+    for ask in ASKS {
+        held("one groove", &[groove(30.0), bore(2.3)], ask, 2.38, true);
+    }
+    let part = two.iter().fold(plain(), |b, t| cut(&b, t));
+    let nets = scx_bodyq::nurbs_twin(&part, &[]).unwrap().body;
+    for proofs in MODES {
+        for (kind, ask) in ASKS {
+            let edges = [10.0, 50.0]
+                .map(|x| edge_at(&nets, [x, 0.0, 20.0]))
+                .to_vec();
+            let got = blended(
+                &nets,
+                ask(edges, 2.38),
+                &Settings::new().with_proofs(proofs),
+            );
+            assert!(
+                matches!(got, Err(InsertError::PastPartedEdge { .. })),
+                "{kind} {proofs:?} on nets: {got:?}"
+            );
+        }
+    }
+}
+
+/// A blend wider than one of the edge's faces leaves more all along the edge than one of its size does. That
+/// is no sign of what stands between two grooves: with the bore alone it is built, with the grooves refused,
+/// also where the face is only 0.01 too narrow.
+#[test]
+fn a_blend_wider_than_a_face_is_told_from_a_sliver() {
+    let ridge = |w: f64| {
+        let back = block([0.0, w, 19.0], [60.0, 30.0 - w, 11.0]);
+        union(&plain(), &back)
+    };
+    let thin = block([0.0, 0.0, 17.0], [60.0, 30.0, 3.0]);
+    for (name, plain) in [("3", ridge(3.0)), ("3.29", ridge(3.29)), ("thin", thin)] {
+        let whole = edge_at(&plain, [30.0, 0.0, 20.0]);
+        for (tools, builds) in [
+            (vec![bore(2.3)], true),
+            (vec![groove(29.0), groove(31.0), bore(2.3)], false),
+        ] {
+            let opened = |b: &Brep| tools.iter().fold(b.clone(), |b, t| cut(&b, t));
+            let part = opened(&plain);
+            for law in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+                for (kind, ask) in ASKS {
+                    let first = blended_past(&plain, ask(vec![whole], 3.3), &Settings::new(), law);
+                    let want = vol(&opened(&first.unwrap()));
+                    for (proofs, picks) in [
+                        (Proofs::Prove, [10.0, 50.0]),
+                        (Proofs::Prove, [50.0, 10.0]),
+                        (Proofs::Sample, [10.0, 50.0]),
+                    ] {
+                        let case = format!("{name}, {law:?}, {kind} {proofs:?} {picks:?}");
+                        let edges = picks.map(|x| edge_at(&part, [x, 0.0, 20.0])).to_vec();
+                        let settings = Settings::new().with_proofs(proofs);
+                        match blended_past(&part, ask(edges, 3.3), &settings, law) {
+                            Ok(made) => {
+                                sound(&case, &made);
+                                let off = vol(&made) - want;
+                                assert!(builds && off.abs() < 1e-6, "{case}: {off}");
+                            }
+                            Err(InsertError::PastPartedEdge { .. }) => assert!(!builds, "{case}"),
+                            Err(e) => panic!("{case}: {e:?}"),
+                        }
+                    }
+                }
+            }
         }
     }
 }

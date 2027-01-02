@@ -7,6 +7,12 @@
 //! between them has an edge that nobody could pick, and the two blends may end on either side of it. What the
 //! blend of the whole edge takes between two flat faces is a prism, a triangle at a chamfer and the corner
 //! outside the arc at a round; nothing of it may be left between the picks ([`left_on_one_wall`]).
+//!
+//! The result is read twice ([`Lens::stands`]): by a Boolean with the prism drawn in by a thousandth, and for
+//! what is thinner, beside the blend's feet or all along it, by the edges of the result, up to the resolution.
+//! A blend wider than one of the edge's faces leaves more than its prism says; it is held against the section
+//! it then has ([`Lens::left_in`]). Not read: a concave edge, a face that is neither flat nor a cylinder along
+//! the edge. A conic or a smooth section is read by the Boolean alone, by its tangents.
 
 use super::{FIND, Meter, Parted, Quadric, character, edge_middle, one_size, stops};
 use crate::insert::InsertError;
@@ -14,14 +20,15 @@ use crate::plan::Character;
 use crate::{Bend, BlendAsk, BlendOptions, Size};
 use scx_boolean::BooleanOp;
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId};
+use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_surface::blend::Section;
 
-/// How far inside the blend's section the result is read, by the radius or the chamfer's distance: the blend
+/// How far inside the blend's section the result is read by a Boolean, by the radius or the chamfer's distance: the blend
 /// itself lies on the section's side, and its edges on an opening's wall are not exact, so nearer to it a
 /// Boolean does not tell.
 const CLEAR: f64 = 1e-3;
@@ -31,6 +38,9 @@ const ABOUT: f64 = 0.1;
 
 /// How much of half a pick is looked at in its middle ([`Lens::left_in`]).
 const SLAB: f64 = 0.05;
+
+/// How near to a foot of the blend an edge of the result runs along it, by the resolution ([`Lens::foot_runs`]).
+const NEAR_FOOT: f64 = 0.25;
 
 /// How near a point is brought to its depth in both faces, in mm: far under what an outline is drawn in by.
 const EVEN: f64 = 1e-10;
@@ -44,8 +54,16 @@ pub(super) struct Lens {
     /// The two faces across the section, in the order of the feet.
     sides: [Side; 2],
     long: f64,
-    /// How far the middles of the two picks lie beyond its ends.
-    picks: [f64; 2],
+    picks: [Pick; 2],
+    /// The face, by its place in `feet`, that the blend is cut off on at its far edge, and how far that is.
+    cut: Option<(usize, f64)>,
+}
+
+/// A pick beside a [`Lens`], and how far its middle lies beyond the end there.
+#[derive(Clone, Copy)]
+pub(super) struct Pick {
+    pub(super) edge: EdgeId,
+    pub(super) half: f64,
 }
 
 /// What bounds a [`Lens`] between the feet.
@@ -53,8 +71,8 @@ pub(super) struct Lens {
 enum Shape {
     /// The chord.
     Chord,
-    /// The arc of this radius.
-    Arc(f64),
+    /// The arc of the radius `r` about `o`.
+    Arc { r: f64, o: Point2 },
     /// Tangents of the conic of the factor `rho` that touches both faces at the feet, drawn in towards the
     /// edge by the part `short`: for a section of that form, or near it.
     Tangents { rho: f64, short: f64 },
@@ -169,7 +187,7 @@ impl Lens {
     pub(super) fn of(
         (out, forms): ([Vec3; 2], [Quadric; 2]),
         (at, onward, to): (Point3, Vec3, Point3),
-        picks: [f64; 2],
+        picks: [Pick; 2],
         (size, section, reach): (&Size, Section, f64),
     ) -> Option<Self> {
         let [(d0, b0), (d1, b1)] = Parted::rails_of(out, (size, reach), -1.0)?;
@@ -209,7 +227,16 @@ impl Lens {
         let k = scx_num::fmath::sin(half);
         let shape = match section {
             Section::Chord => Shape::Chord,
-            Section::Circle => Shape::Arc(b0 * scx_num::fmath::tan(half)),
+            Section::Circle => {
+                let r = b0 * scx_num::fmath::tan(half);
+                let bis = Vec2::from(
+                    (feet[0] + (feet[1] - Point2::ORIGIN) - Point2::ORIGIN).normalized()?,
+                );
+                Shape::Arc {
+                    r,
+                    o: Point2::ORIGIN + bis * (r / k),
+                }
+            }
             Section::Conic(rho) => Shape::Tangents {
                 rho: rho.get(),
                 short: CLEAR,
@@ -227,6 +254,7 @@ impl Lens {
             sides,
             long: (to - at).dot(onward),
             picks,
+            cut: None,
         })
     }
 
@@ -267,86 +295,486 @@ impl Lens {
                     .collect(),
             );
         }
-        if let Shape::Arc(r) = self.shape {
+        // into the part, square to each face
+        let (na, nb) = (unit(bis - da * bis.dot(da))?, unit(bis - db * bis.dot(db))?);
+        let first = c + bis * (in_by / sin);
+        // the outline's point at the height `h` over the face of `d`, by how far along it
+        let ends = |t: f64, d: Vec2, n: Vec2| {
+            let least = (first - c).dot(d);
+            (t > least).then(|| [c + d * t + n * in_by, c + d * t + n * (in_by + tip)])
+        };
+        let mut lines = vec![first];
+        let bow = if let Shape::Arc { r, o } = self.shape {
             if self.sides.iter().any(|s| s.round.is_some()) {
                 return self.round_outline(r, in_by, tip);
             }
-            let o = c + bis * (r / sin);
             // the tip between the arc and each face is cut off where it is `tip` wide: nothing that can be
             // seen lies in it, and an outline that ends at no angle is no region
-            let far = ((2.0 * in_by + tip) * (2.0 * r - tip)).sqrt();
-            if far.is_nan() || far >= (a - c).length() {
-                return None;
-            }
-            let away = |d: Vec2| unit(bis - d * bis.dot(d));
-            let at = |p: Point2, d: Vec2| {
-                let (q, n) = (p - d * far, away(d)?);
-                Some([q + n * in_by, q + n * (in_by + tip)])
+            let rho = r + in_by;
+            let at = |d: Vec2, n: Vec2| {
+                let low = (o - c).dot(n) - in_by - tip;
+                ends((o - c).dot(d) - (rho * rho - low * low).sqrt(), d, n)
             };
-            let ([a0, a1], [b0, b1]) = (at(a, da)?, at(b, db)?);
-            let c = c + bis * (in_by / sin);
-            return Some(vec![
-                Segment::line(c, a0),
-                Segment::line(a0, a1),
-                Segment::arc(o, a1, b1, Sense::Reversed),
-                Segment::line(b1, b0),
-                Segment::line(b0, c),
-            ]);
-        }
-        // about the centre of the circle within the triangle
-        let (la, lb, lc) = ((b - c).length(), (a - c).length(), (b - a).length());
-        let round = la + lb + lc;
-        let within = (a - c).cross(b - c).abs() / round;
-        let k = 1.0 - in_by / within;
-        if k.is_nan() || k <= 0.0 {
-            return None;
-        }
-        let m = c + ((a - c) * la + (b - c) * lb) * (1.0 / round);
-        let [c, a, b] = [c, a, b].map(|p| m + (p - m) * k);
-        Some(vec![
-            Segment::line(c, a),
-            Segment::line(a, b),
-            Segment::line(b, c),
-        ])
+            let ([a0, a1], [b0, b1]) = (at(da, na)?, at(db, nb)?);
+            lines.extend([a0, a1, b1, b0]);
+            Some((o, rho))
+        } else {
+            // from the chord towards the edge
+            let m = unit(b - a)?;
+            let m = Vec2::new(-m.y, m.x);
+            let m = if (c - a).dot(m) < 0.0 { -m } else { m };
+            let at = |foot: Point2, d: Vec2, n: Vec2| {
+                let back = (in_by - in_by * n.dot(m)) / d.dot(m);
+                ends((foot - c).dot(d) + back, d, n).map(|p| p[0])
+            };
+            lines.extend([at(a, da, na)?, at(b, db, nb)?]);
+            None
+        };
+        self.cut_off(lines, bow, in_by, [(da, na), (db, nb)])
     }
 
-    /// Whether the blend `out` leaves anything of the prism, [`CLEAR`] or [`ABOUT`] inside its
-    /// section and deeper than the part's tolerance, as [`Self::meets`]. What is thinner than that,
-    /// and the tips beside the feet of a section that is no chord, are not seen. Where something is there in
-    /// the middle of either pick as well, the blend is not of this section (a round wider than the edge's
-    /// face, which ends on that face's far edge), and nothing is said to be left.
+    /// The outline through `pts` from the corner at the edge on, the piece in the middle an arc where `bow`
+    /// gives its centre and radius, cut off at the far edge of a face that the blend ends on ([`Self::cut`]).
+    fn cut_off(
+        &self,
+        mut pts: Vec<Point2>,
+        bow: Option<(Point2, f64)>,
+        in_by: f64,
+        faces: [(Vec2, Vec2); 2],
+    ) -> Option<Vec<Segment>> {
+        let c = Point2::ORIGIN;
+        // the two ends of the piece that is no face's
+        let (i, j) = if bow.is_some() { (2, 3) } else { (1, 2) };
+        let (p, q) = (*pts.get(i)?, *pts.get(j)?);
+        let mut ends = [p, q];
+        if let Some((k, far)) = self.cut {
+            let (d, n) = *faces.get(k)?;
+            let far = far - in_by;
+            let along = |p: Point2| (p - c).dot(d);
+            let [within, over] = if k == 0 { [q, p] } else { [p, q] }.map(along);
+            if far <= within.max(along(*pts.first()?)) {
+                return None;
+            }
+            if far < over {
+                let high = if let Some((o, rho)) = bow {
+                    let off = far - along(o);
+                    (o - c).dot(n) - (rho * rho - off * off).sqrt()
+                } else {
+                    let way = q - p;
+                    (p + way * ((far - along(p)) / way.dot(d)) - c).dot(n)
+                };
+                if high.is_nan() || high <= in_by {
+                    return None;
+                }
+                let [low, top] = [in_by, high].map(|h| c + d * far + n * h);
+                *ends.get_mut(k)? = top;
+                // the cut's two points stand for that end and what lies beyond it on that face
+                if k == 0 {
+                    pts.splice(1..j, [low, top]);
+                } else {
+                    pts.splice(j.., [top, low]);
+                }
+            }
+        }
+        let next = pts.iter().cycle().skip(1);
+        let piece = |(p, q): (&Point2, &Point2)| match bow {
+            Some((o, _)) if [*p, *q] == ends => Segment::arc(o, *p, *q, Sense::Reversed),
+            _ => Segment::line(*p, *q),
+        };
+        Some(pts.iter().zip(next).map(piece).collect())
+    }
+
+    /// The blend's section where the face `k` ends `far` from the edge, before the blend's foot there: cut
+    /// off at that face's far edge, or `kept` with its foot on that edge. `None` where it is not read.
+    fn narrower(&self, (k, far): (usize, f64), kept: bool) -> Option<Self> {
+        if self.sides.iter().any(|s| s.round.is_some()) {
+            return None;
+        }
+        let mut out = Self {
+            cut: Some((k, far)),
+            ..*self
+        };
+        let c = Point2::ORIGIN;
+        let j = 1 - k;
+        let d = Vec2::from((*self.feet.get(k)? - c).normalized()?);
+        let on = c + d * far;
+        match self.shape {
+            Shape::Tangents { .. } => return None,
+            _ if !kept => return Some(out),
+            Shape::Chord => {}
+            Shape::Arc { r, .. } => {
+                // the ball on that edge that touches the other face
+                let n = -self.sides.get(j)?.out;
+                let d = Vec2::from((*self.feet.get(j)? - c).normalized()?);
+                let off = r - (on - c).dot(n);
+                let t = (on - c).dot(d) + (r * r - off * off).sqrt();
+                if t.is_nan() || t <= 0.0 {
+                    return None;
+                }
+                *out.feet.get_mut(j)? = c + d * t;
+                out.shape = Shape::Arc {
+                    r,
+                    o: c + d * t + n * r,
+                };
+            }
+        }
+        *out.feet.get_mut(k)? = on;
+        out.cut = None;
+        Some(out)
+    }
+
+    /// The one face that ends before the blend's foot on it, over the middle of both picks at the same
+    /// distance from the edge and along it, and that distance. `None` where there is none, or it is not read.
+    fn far_edge(
+        &self,
+        body: &Brep,
+        m: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<(usize, f64)>, InsertError> {
+        let [a, b] = self.picks;
+        let mut read = [[f64::INFINITY; 2]; 2];
+        for ((pick, at), read) in [(a, -a.half), (b, self.long + b.half)]
+            .into_iter()
+            .zip(&mut read)
+        {
+            let slab = SLAB * pick.half;
+            for f in super::faces_of(body, pick.edge) {
+                let uses = body.face(f).into_iter().flat_map(scx_brep::Face::loops);
+                for u in uses.flat_map(scx_brep::Loop::uses) {
+                    m.pay(1, cx)?;
+                    let e = u.edge();
+                    if e.id() == pick.edge {
+                        continue;
+                    }
+                    let Some(hull) = hull_of(e, m, cx)? else {
+                        continue;
+                    };
+                    let hull: Vec<_> = hull.into_iter().map(|p| self.place(p)).collect();
+                    let range = |over: &dyn Fn(&(Point2, f64)) -> f64| {
+                        hull.iter()
+                            .map(over)
+                            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| {
+                                (l.min(x), h.max(x))
+                            })
+                    };
+                    let (low, high) = range(&|p| p.1);
+                    // off the slab looked at in the middle of the pick
+                    if high < at - slab || low > at + slab {
+                        continue;
+                    }
+                    for (k, far) in read.iter_mut().enumerate() {
+                        let (Some(foot), Some(side)) = (self.feet.get(k), self.sides.get(k)) else {
+                            continue;
+                        };
+                        let long = (*foot - Point2::ORIGIN).length();
+                        let d = (*foot - Point2::ORIGIN) * (1.0 / long);
+                        let near = FIND * long;
+                        let o = Point2::ORIGIN;
+                        let (under, over) = range(&|p| (p.0 - o).dot(side.out));
+                        if under.abs().max(over.abs()) > near {
+                            continue;
+                        }
+                        let (l, h) = range(&|p| (p.0 - o).dot(d));
+                        if h - l > near || low > at - slab || high < at + slab {
+                            // slant, bent or ending there: no one section
+                            if l < long - near {
+                                return Ok(None);
+                            }
+                        } else if l > near {
+                            *far = far.min(l);
+                        }
+                    }
+                }
+            }
+        }
+        let [a, b] = read;
+        let mut short = None;
+        for (k, (x, y)) in a.into_iter().zip(b).enumerate() {
+            let Some(foot) = self.feet.get(k) else {
+                continue;
+            };
+            let long = (*foot - Point2::ORIGIN).length();
+            let near = FIND * long;
+            if x.min(y) >= long - near {
+                continue;
+            }
+            if short.is_some() || (x - y).abs() > near {
+                return Ok(None);
+            }
+            short = Some((k, x));
+        }
+        Ok(short)
+    }
+
+    /// Whether the blend `out` of `body` leaves anything of the prism, as
+    /// [`Self::stands`].
+    ///
+    /// A blend wider than one of the edge's faces is of another section and leaves more, all along the edge.
+    /// Where that is so in the middle of both picks, the prism is that section's ([`Self::narrower`]), by the
+    /// width of the face there. The blend's foot on the other face has to run where that section has it and the
+    /// two middles have to be clear of it: what is left between the picks then lies in what the blend leaves on
+    /// them. Where no such section is read, the first answer stands.
     pub(super) fn left_in(
         &self,
+        body: &Brep,
         out: &Brep,
         m: &mut Meter,
         cx: &mut Cx<'_>,
     ) -> Result<Option<bool>, InsertError> {
         let least = cx.doc.resolution().approx().mm();
         let in_by = match self.shape {
-            Shape::Arc(r) => least.max(CLEAR * r),
+            Shape::Arc { r, .. } => least.max(CLEAR * r),
             Shape::Chord => {
                 let [a, b] = self.feet.map(|p| (p - Point2::ORIGIN).length());
                 least.max(CLEAR * a.min(b))
             }
             Shape::Tangents { .. } => least,
         };
-        // perf: PF14011: one Boolean, and for a blend that is then refused two more
-        let left = self.meets(out, in_by, [0.0, self.long], m, cx)?;
-        if left != Some(true) {
+        // perf: PF14011: one Boolean and the edges of the result; for a blend that is then refused, or wider
+        // than a face of the edge, up to eight more
+        let left = self.stands(out, in_by, [0.0, self.long], m, cx)?;
+        if left == Some(false) {
             return Ok(left);
         }
-        let [a, b] = self.picks;
-        for span in [
-            [-a * (1.0 + SLAB), -a],
-            [b, b * (1.0 + SLAB)].map(|z| self.long + z),
-        ] {
-            match self.meets(out, in_by, span, m, cx)? {
-                Some(false) => {}
-                Some(true) => return Ok(Some(false)),
-                None => return Ok(None),
+        if self.on_picks(out, in_by, m, cx)? != Some([true, true]) {
+            return Ok(left);
+        }
+        let Some(far) = self.far_edge(body, m, cx)? else {
+            return Ok(left);
+        };
+        for kept in [false, true] {
+            let Some(lens) = self.narrower(far, kept) else {
+                continue;
+            };
+            // what of the two the picks have is told by the blend's foot on the other face
+            if !lens.foot_runs(out, 1 - far.0, m, cx)? {
+                continue;
+            }
+            if lens.on_picks(out, in_by, m, cx)? == Some([false, false])
+                && lens.stands(out, in_by, [0.0, self.long], m, cx)? == Some(false)
+            {
+                return Ok(Some(false));
             }
         }
-        Ok(Some(true))
+        Ok(left)
+    }
+
+    /// Whether an edge of `out` runs along the blend's foot on the face `k` over the middle of both picks, nearer
+    /// to it than the sections that are told by it may be to each other ([`NEAR_FOOT`]).
+    fn foot_runs(
+        &self,
+        out: &Brep,
+        k: usize,
+        m: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let near = NEAR_FOOT * cx.doc.resolution().zone().mm();
+        let Some(&foot) = self.feet.get(k) else {
+            return Ok(false);
+        };
+        let [a, b] = self.picks.map(|p| p.half);
+        let mut runs = [false; 2];
+        for e in out.edges() {
+            m.pay(1, cx)?;
+            let Some(hull) = hull_of(e, m, cx)? else {
+                continue;
+            };
+            let at = hull.iter().map(|p| self.place(*p));
+            let (mut low, mut high, mut on) = (f64::INFINITY, f64::NEG_INFINITY, true);
+            for (p, z) in at {
+                (low, high) = (low.min(z), high.max(z));
+                on &= p.distance(foot) <= near;
+            }
+            if on {
+                for (run, mid) in runs.iter_mut().zip([-a, self.long + b]) {
+                    *run |= low < mid && mid < high;
+                }
+            }
+        }
+        Ok(runs == [true; 2])
+    }
+
+    /// `p` across the edge, and along it.
+    fn place(&self, p: Point3) -> (Point2, f64) {
+        let v = p - self.frame.origin();
+        let [x, y, z] = [self.frame.x(), self.frame.y(), self.frame.z()].map(|d| v.dot(d.into()));
+        (Point2::new(x, y), z)
+    }
+
+    /// Whether `out` has anything in the prism's section in the middle of each pick, as [`Self::meets`].
+    fn on_picks(
+        &self,
+        out: &Brep,
+        in_by: f64,
+        m: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<[bool; 2]>, InsertError> {
+        let [a, b] = self.picks.map(|p| p.half);
+        let first = self.stands(out, in_by, [-a * (1.0 + SLAB), -a], m, cx)?;
+        let Some(first) = first else {
+            return Ok(None);
+        };
+        let span = [b, b * (1.0 + SLAB)].map(|z| self.long + z);
+        Ok(self.stands(out, in_by, span, m, cx)?.map(|x| [first, x]))
+    }
+
+    /// Whether anything of `out` stands in the prism over `span` of the edge: read `in_by` inside its sides
+    /// by a Boolean, and nearer to them, where that one does not tell, by the edges of `out` ([`Self::edges_in`]).
+    fn stands(
+        &self,
+        out: &Brep,
+        in_by: f64,
+        span: [f64; 2],
+        m: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<bool>, InsertError> {
+        match self.meets(out, in_by, span, m, cx)? {
+            Some(false) => self.edges_in(out, span, m, cx),
+            met => Ok(met),
+        }
+    }
+
+    /// Whether an edge of `out` has a point in the section over `span`, the edge's two faces included and the
+    /// resolution clear of the chord or the arc. What is left beside a foot of the blend, or along it, has an
+    /// edge on that face or on the wall it ends on. Each curve is enclosed piece by piece, so `Some(false)` is
+    /// of every point of every edge; `None` where a piece of no length to speak of is still on the limit. Not
+    /// read for a section that is only known by its tangents: `Some(false)`.
+    // perf: PF14011: every edge of the result once, and each that passes near the blend between the picks in
+    // pieces as short as the root of the resolution times the size
+    fn edges_in(
+        &self,
+        out: &Brep,
+        span: [f64; 2],
+        m: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<bool>, InsertError> {
+        let clear = cx.doc.resolution().zone().mm();
+        let limits = match self.limits(span, clear) {
+            Some(l) => l,
+            None if matches!(self.shape, Shape::Tangents { .. }) => return Ok(Some(false)),
+            None => return Ok(None),
+        };
+        let mut told = Some(false);
+        for e in out.edges() {
+            m.pay(1, cx)?;
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let mut open = vec![[interval.min(), interval.max()]];
+            while let Some([a, b]) = open.pop() {
+                let spans = curve.spans_over(a, b) as u64;
+                m.pay(scx_curve::enclosure_units(curve).saturating_mul(spans), cx)?;
+                let half = 0.5 * (b - a);
+                let mid = a + half;
+                let seen = |p: Point3<Ivl>| self.seen(p);
+                let jet = curve.enclose_derivs_over::<1>(Ivl::new(a, b));
+                let (over, way) = (seen(jet.point), self.turned(jet.d[0]));
+                let at = seen(curve.point_over(Ivl::from(mid)));
+                let step = Ivl::new(-half, half);
+                let (mut out_of, mut inside) = (false, true);
+                for l in &limits {
+                    let here = l.value(at);
+                    // by the mean value: what the limit is in the middle, and how fast it changes
+                    let whole = here + l.rate(over, way) * step;
+                    let high = l.value(over).hi.min(if whole.hi.is_nan() {
+                        f64::INFINITY
+                    } else {
+                        whole.hi
+                    });
+                    if high < 0.0 {
+                        out_of = true;
+                        break;
+                    }
+                    inside &= here.lo >= 0.0;
+                }
+                if out_of {
+                    continue;
+                }
+                if inside {
+                    return Ok(Some(true));
+                }
+                let wide = over.map(|x| x.hi - x.lo);
+                if !(a < mid && mid < b) || wide.iter().all(|w| *w <= FIND * clear) {
+                    told = None;
+                    continue;
+                }
+                open.extend([[a, mid], [mid, b]]);
+            }
+        }
+        Ok(told)
+    }
+
+    /// `p` in the prism's frame.
+    fn seen(&self, p: Point3<Ivl>) -> [Ivl; 3] {
+        let o = self.frame.origin();
+        self.turned(Vec3::new(
+            p.x - Ivl::from(o.x),
+            p.y - Ivl::from(o.y),
+            p.z - Ivl::from(o.z),
+        ))
+    }
+
+    /// `v` along the axes of the prism's frame.
+    fn turned(&self, v: Vec3<Ivl>) -> [Ivl; 3] {
+        let [x, y, z] = [self.frame.x(), self.frame.y(), self.frame.z()].map(Vec3::from);
+        [x, y, z].map(|d| v.x * Ivl::from(d.x) + v.y * Ivl::from(d.y) + v.z * Ivl::from(d.z))
+    }
+
+    /// What bounds the section over `span`, for [`Self::edges_in`].
+    fn limits(&self, span: [f64; 2], clear: f64) -> Option<Vec<Limit>> {
+        let c = Point2::ORIGIN;
+        let [a, b] = self.feet;
+        let flat = |n: Vec2, from: Point2, by: f64| Limit::Flat {
+            n: [n.x, n.y, 0.0],
+            from: n.dot(from - c) + by,
+        };
+        let mut out = vec![
+            Limit::Flat {
+                n: [0.0, 0.0, 1.0],
+                from: span[0],
+            },
+            Limit::Flat {
+                n: [0.0, 0.0, -1.0],
+                from: -span[1],
+            },
+        ];
+        for s in self.sides {
+            out.push(match s.round {
+                None => flat(-s.out, c, -clear),
+                Some((at, r)) => Limit::Round {
+                    at,
+                    r,
+                    outside: (at - c).dot(s.out) >= 0.0,
+                    by: -clear,
+                },
+            });
+        }
+        match self.shape {
+            Shape::Tangents { .. } => return None,
+            Shape::Chord => {
+                let m = Vec2::from((b - a).normalized()?);
+                let m = Vec2::new(-m.y, m.x);
+                out.push(flat(if (c - a).dot(m) < 0.0 { -m } else { m }, a, clear));
+            }
+            Shape::Arc { r, o } => {
+                out.push(Limit::Round {
+                    at: o,
+                    r,
+                    outside: true,
+                    by: clear,
+                });
+                // between the radii to the two feet
+                for (foot, turn) in [(a, 1.0), (b, -1.0)] {
+                    let d = Vec2::from((foot - o).normalized()?) * turn;
+                    out.push(flat(Vec2::new(d.y, -d.x), o, 0.0));
+                }
+            }
+        }
+        if let Some((k, far)) = self.cut {
+            let d = Vec2::from((*self.feet.get(k)? - c).normalized()?);
+            out.push(flat(-d, c + d * far, clear));
+        }
+        Some(out)
     }
 
     /// Whether `body` has anything in the prism, as [`Self::meets`]; of a section that is only known about, in
@@ -390,6 +818,65 @@ impl Lens {
     }
 }
 
+/// Points whose hull holds the edge `e`; `None` where it has no curve or no hull.
+fn hull_of(
+    e: scx_brep::Edge<'_>,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Vec<Point3>>, InsertError> {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Ok(None);
+    };
+    let (a, b) = (interval.min(), interval.max());
+    let spans = curve.spans_over(a, b) as u64;
+    m.pay(scx_curve::enclosure_units(curve).saturating_mul(spans), cx)?;
+    Ok(curve.hull_points(a, b).map(|h| h.0))
+}
+
+/// A side of a region across the edge, its value zero on it and above inside ([`Lens::limits`]).
+enum Limit {
+    /// `n . p - from`.
+    Flat { n: [f64; 3], from: f64 },
+    /// How far outside of the circle, or inside of it, less `by`.
+    Round {
+        at: Point2,
+        r: f64,
+        outside: bool,
+        by: f64,
+    },
+}
+
+impl Limit {
+    fn value(&self, [x, y, z]: [Ivl; 3]) -> Ivl {
+        match *self {
+            Self::Flat { n: [a, b, c], from } => {
+                x * Ivl::from(a) + y * Ivl::from(b) + z * Ivl::from(c) - Ivl::from(from)
+            }
+            Self::Round { at, r, outside, by } => {
+                let (x, y) = (x - Ivl::from(at.x), y - Ivl::from(at.y));
+                let off = (x.square() + y.square()).sqrt() - Ivl::from(r);
+                (if outside { off } else { Ivl::from(0.0) - off }) - Ivl::from(by)
+            }
+        }
+    }
+
+    /// How fast the value changes at the places `p` on the way `v`.
+    fn rate(&self, p: [Ivl; 3], v: [Ivl; 3]) -> Ivl {
+        match *self {
+            Self::Flat { n, .. } => Self::Flat { n, from: 0.0 }.value(v),
+            Self::Round { at, outside, .. } => {
+                let (x, y) = (p[0] - Ivl::from(at.x), p[1] - Ivl::from(at.y));
+                let far = (x.square() + y.square()).sqrt();
+                if far.lo <= 0.0 {
+                    return Ivl::whole();
+                }
+                let rate = (x * v[0] + y * v[1]) / far;
+                if outside { rate } else { Ivl::from(0.0) - rate }
+            }
+        }
+    }
+}
+
 /// Whether the blend `out` of picks parted by an opening ([`super::parted_picks`]) leaves something of
 /// what the whole edge's blend takes between two of them, in the middle of its section ([`Lens::left_in`]).
 /// Where the Boolean doesn't tell, it is taken as left. Read at a convex edge between two flat faces; any
@@ -429,12 +916,16 @@ pub(crate) fn left_on_one_wall(
             else {
                 continue;
             };
-            let picks = [pa.distance(a.at), pb.distance(b.at)];
+            let half = |e: EdgeId, half: f64| Pick { edge: e, half };
+            let picks = [
+                half(a.edge, pa.distance(a.at)),
+                half(b.edge, pb.distance(b.at)),
+            ];
             let Some(lens) = Lens::of(([n0, n1], [q0, q1]), to, picks, (&size, section, reach))
             else {
                 continue;
             };
-            if lens.left_in(out, m, cx)?.unwrap_or(true) {
+            if lens.left_in(body, out, m, cx)?.unwrap_or(true) {
                 return Ok(true);
             }
         }

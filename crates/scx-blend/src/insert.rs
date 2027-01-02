@@ -10414,7 +10414,7 @@ fn blend_beside_openings(
         let spent = cx.scratch.charged().saturating_sub(charged);
         match over_opening(body, asks, opts, at, spent, true, cx)? {
             crate::past_opening::Over::Planned(Some(made)) => {
-                return apart.held(true, *made, charged, cx);
+                return apart.held(true, body, *made, charged, cx);
             }
             crate::past_opening::Over::Planned(None) => {
                 return Err(InsertError::PastPartedEdge {
@@ -10445,7 +10445,7 @@ fn blend_beside_openings(
         let made = crate::past_opening::lone_piece::ledge::held(body, made, &open, before, cx)?;
         let made = crate::past_opening::lone_piece::level::held(made, body, &unread, before, cx)?;
         // picks on walls of their own whose openings were not filled
-        apart.held(false, made, before, cx)
+        apart.held(false, body, made, before, cx)
     };
     if !(ends.is_empty() && slots.is_empty()) {
         let spent = cx.scratch.charged().saturating_sub(charged);
