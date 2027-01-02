@@ -257,6 +257,7 @@ mod flat_run;
 mod flat_side_pocket;
 mod folds_past_edge_end;
 mod follow_spline_post;
+mod foot_any_piece;
 mod foot_as_wide_as_the_flat;
 mod foot_beside_overhang;
 mod foot_beside_slot;

@@ -9975,10 +9975,11 @@ fn blend_crowded(
 ) -> Result<Blended, InsertError> {
     // a closed face's own seam that ends at an asked edge's end where the end would be refused
     // with it in place: turned clear first, decided from the body (row `PF915`)
-    if let Some(vertex) = crate::seam_pieces::seam_end_to_turn(body, asks, cx)?
-        && let Some(off) = crate::seam_pieces::off_crowded_ends(body, asks, opts, vertex, cx)
-    {
-        return blend_off(off, opts, 0, earlier, cx);
+    if let Some(vertex) = crate::seam_pieces::seam_end_to_turn(body, asks, cx)? {
+        let run = crate::seam_pieces::run_on_first(body, asks, &mut cx.budget(), cx)?;
+        if let Some(off) = crate::seam_pieces::off_crowded_ends(body, &run, opts, vertex, cx) {
+            return blend_off(off, opts, 0, earlier, cx);
+        }
     }
     blend_placed(body, asks, opts, earlier, cx)
 }

@@ -428,6 +428,11 @@ pub(crate) fn off_crowded_ends(
 /// A seam vertex at the far end of an end face's side edge from the end, within the reach of
 /// the asked edge itself, is near too ([`side_end_in_band`], row `PF1601`).
 ///
+/// The chain is the asks run on across seams' vertices ([`crate::insert::runs_on_across_seams`]), and
+/// where a seam is turned they stay so: one piece asked and all of them asked are one blend. Read
+/// at the asked piece's own end, a seam inside the chain was turned, and the run-on ended at the bare
+/// vertex it left (row `PF14546`: half a pipe's foot).
+///
 /// Each such seam is turned into the widest gap its face's features leave
 /// ([`Region::Features`]): a seam ending on a notch's wall moves off it onto the rim's arc
 /// there, splitting the arc, so the chain's ends keep only the notch's edges and the seam
@@ -442,6 +447,13 @@ pub(crate) fn off_near_ends(
     opts: &BlendOptions,
     cx: &Cx<'_>,
 ) -> Result<Option<Off>, InsertError> {
+    // the ends of what is blended, whichever pieces of it were asked: a seam the blend runs on
+    // across is inside it and near no end
+    // perf: PF14546: one walk more from both ends of each asked edge, a tangent test at each vertex
+    // where only a seam ends
+    let mut budget = cx.budget();
+    let run = run_on_first(body, asks, &mut budget, cx)?;
+    let asks = run.as_slice();
     let zone = body.resolution().zone().mm();
     let ends: Vec<VertexId> = asks
         .iter()
@@ -450,7 +462,6 @@ pub(crate) fn off_near_ends(
         .flat_map(Edge::ends)
         .collect();
     let asked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.clone()).collect();
-    let mut budget = cx.budget();
     let mut seams: Vec<FaceId> = Vec::new();
     for a in asks {
         let reach = zone + a.size.scale().mm();
@@ -529,6 +540,30 @@ pub(crate) fn off_near_ends(
         return Ok(None);
     }
     Ok(mapped(draft, &joins, &asks, cx))
+}
+
+/// `asks` run on across the seams of `body` ([`crate::insert::runs_on_across_seams`]), for a turn of one
+/// of them: the turn can leave a bare vertex where the seam ended, and there the run-on stops (row
+/// `PF14546`). On the turned body the pieces beyond it would be left out without a word.
+///
+/// # Errors
+///
+/// A spent budget or a stop, and those of the run-on.
+pub(crate) fn run_on_first(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<BlendAsk>, InsertError> {
+    for a in asks {
+        pay(a.edges.len(), budget, cx.stop)?;
+    }
+    let run = crate::insert::runs_on_across_seams(body, asks)?;
+    let asks = run.unwrap_or_else(|| asks.to_vec());
+    for a in &asks {
+        pay(a.edges.len(), budget, cx.stop)?;
+    }
+    Ok(asks)
 }
 
 /// Whether the seam of `f` that ends at `w` stays where it is though `w` is near the asked edges' end
@@ -699,9 +734,9 @@ pub(crate) fn off_short_pieces(
     if faces.is_empty() {
         return Ok(None);
     }
+    let mut asks = run_on_first(body, asks, budget, cx)?;
     let mut draft = body.edit();
     let mut joins: Vec<EdgeJoin> = Vec::new();
-    let mut asks = asks.to_vec();
     let mut turned = false;
     for f in faces {
         let Ok(room @ SeamRoom::Turn { .. }) =
