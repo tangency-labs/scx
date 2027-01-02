@@ -344,7 +344,8 @@ pub(crate) fn is_crevice(
 /// that point (linejoin-review-1: a gap a hair under the resolution, half-widths up to
 /// 1.5e-5 at every radius, `Defect(LooseSection)`). Such a crevice is left as the depth rule
 /// answers it, the four-fin edge of two solids, as before PF2957. A wall's mouth ends on the
-/// wall's own edges, away from any rim (a hole tilted through a wall's end), and is not read.
+/// wall's own edges, away from any rim (a hole tilted through a wall's end), or on a rim where
+/// its bore is the waist of a round or chamfer: [`strip_stays`] reads it.
 fn too_narrow(mouth: &Closed<Intersection>, reach: f64, zone: f64) -> bool {
     let Closed::Solved(Intersection::Pieces { curves, .. }) = mouth else {
         return false;
@@ -360,6 +361,58 @@ fn too_narrow(mouth: &Closed<Intersection>, reach: f64, zone: f64) -> bool {
     let v = b.origin() - a.origin();
     let across = v - u * (v.dot(u) / u.dot(u));
     across.length() <= 2.0 * (reach + zone)
+}
+
+/// Whether a wall between a cylinder and a plane is thinner than the resolution only over a strip
+/// whose half-width is nowhere more than the coincidence and the zone: the most [`too_narrow`]
+/// allows, so the mouth's lines cannot be told from the contact.
+///
+/// The mouth's lines are placed where the wall is thickest, so a wall that leans by `m` along
+/// them has a wider strip at its other end: of half-width `sqrt(h^2 + 2 r m)`, `h` the lines'
+/// and `r` the radius. Over a strip this narrow the wall is short of the resolution by no more
+/// than the half-width squared over `2 r`, `4e-11` mm on a bore of radius 5. `false` for any
+/// other pair ([`pinched_at`] reads no wall between two cylinders) and where the mouth holds a
+/// curve that is no line.
+///
+/// Its work is two products per curve of the mouth.
+fn strip_stays(
+    surfaces: [&Surface; 2],
+    mouth: &Closed<Intersection>,
+    reach: f64,
+    zone: f64,
+) -> bool {
+    let Closed::Solved(Intersection::Pieces { curves, .. }) = mouth else {
+        return false;
+    };
+    let ([Surface::Cylinder(k), Surface::Plane(p)] | [Surface::Plane(p), Surface::Cylinder(k)]) =
+        surfaces
+    else {
+        return false;
+    };
+    let (o, z) = (k.frame().origin(), k.frame().z().as_vec());
+    let way = p.frame().z().as_vec();
+    let Some(aside) = z.cross(way).normalized() else {
+        return false;
+    };
+    let aside = aside.as_vec();
+    let (mut half, mut lo, mut hi) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
+    for c in curves {
+        if !matches!(c.curve, scx_curve::Curve::Line(_)) {
+            return false;
+        }
+        for t in [c.span.min(), c.span.max()] {
+            let v = c.curve.point(t) - o;
+            half = half.max(v.dot(aside).abs());
+            let h = v.dot(z);
+            (lo, hi) = (lo.min(h), hi.max(h));
+        }
+    }
+    if hi <= lo {
+        return false;
+    }
+    // How much thinner the wall is at one end than at the other.
+    let lean = z.dot(way).abs() * (hi - lo);
+    half * half + 2.0 * k.radius().mm() * lean <= (reach + zone) * (reach + zone)
 }
 
 /// The direction away from a cylinder's or cone's axis, a sphere's centre or a torus's core
@@ -716,6 +769,21 @@ pub(crate) fn open(
         [reach, reach],
         ops.a.resolution(),
     ) {
+        // A wall thinner than the resolution only over a strip this narrow stays (docs/09, D190).
+        // Opened, the mouth's two lines end in the one place where the wall's rim touches the
+        // plane, and bound no loop (#4374: a flat the resolution past a bore, far from the
+        // origin, the gap a rounding short).
+        Some(mouth)
+            if kind == Pinched::Wall
+                && strip_stays(
+                    [fa.surface(), fb.surface()],
+                    &mouth,
+                    reach.length().mm(),
+                    ops.a.resolution().zone().mm(),
+                ) =>
+        {
+            Ok((Closed::Solved(Intersection::Empty), Answer::Given))
+        }
         Some(mouth)
             if !(kind == Pinched::Crevice
                 && too_narrow(&mouth, reach.length().mm(), ops.a.resolution().zone().mm()))

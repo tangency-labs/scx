@@ -1470,3 +1470,38 @@ fn two_blind_holes_whose_floors_end_the_zone_apart_need_no_search() {
         }
     }
 }
+
+/// A block's side `3e-11` mm under the resolution from a bore at one end and nearer at the other, by up to
+/// half the resolution: the wall is thinner than the resolution over a strip up to hundreds of times
+/// as wide as the resolution at its near end. It isn't kept as a wall that is short by a rounding over a strip
+/// no wider than the resolution's reach is (#4374): refused, or opened and named.
+#[test]
+fn a_leaning_wall_thin_over_a_wide_strip_is_not_kept() {
+    let doc = Document::default();
+    // How far the side leans a millimetre.
+    for g in [5e-7, -5e-7, 1e-7, -1e-8] {
+        for bore_seam in [0.0, 90.0, 180.0] {
+            let tag = format!("lean {g:e} seam {bore_seam}");
+            // The side stands at `far` at the height where it is farthest from the bore.
+            let far = 5.0 + ZONE - 3e-11;
+            let low = if g > 0.0 { far - 10.0 * g } else { far };
+            let side = Frame::new(
+                Point3::new(low, 10.0, 0.0),
+                Vec3::new(g, 0.0, 1.0),
+                Vec3::new(-1.0, 0.0, g),
+            )
+            .unwrap();
+            let body = block(&side, [20.0, 20.0, 10.0].map(Length::from_mm), &doc)
+                .unwrap()
+                .body;
+            let drill = cyl_turned([0.0, 0.0, -2.0], 5.0, 14.0, bore_seam);
+            if let Ok(done) = done_or_empty(&body, &drill, BooleanOp::Subtract) {
+                assert!(
+                    done.body.removed().iter().any(|r| r.how == Removal::Opened),
+                    "{tag}: kept, {} faces",
+                    done.body.faces().count()
+                );
+            }
+        }
+    }
+}

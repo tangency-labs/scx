@@ -425,12 +425,23 @@ fn chosen(
     chosen_from([high, origin], shapes, cand, halt)
 }
 
-/// What [`next`] chooses after a line from `high` to `origin` among the cuts `shapes` that leave it in
+/// [`chosen_as`] cuts.
+fn chosen_from(
+    ends: [Point3; 2],
+    shapes: &[(Curve, Extent1d, Point3)],
+    cand: &[usize],
+    halt: Option<u32>,
+) -> (Result<Option<usize>, BooleanError>, u32) {
+    chosen_as(ends, shapes, &vec![Role::Cut; shapes.len()], cand, halt)
+}
+
+/// What [`next`] chooses after a line from `high` to `origin` among the curves `shapes`, in `roles`, that leave it in
 /// the plane `z = 0`, `1` the first of them, listed as `cand`, with every reading the kernel's own. The
 /// stop is set at the `halt`-th chord asked for.
-fn chosen_from(
+fn chosen_as(
     [high, origin]: [Point3; 2],
     shapes: &[(Curve, Extent1d, Point3)],
+    roles: &[Role],
     cand: &[usize],
     halt: Option<u32>,
 ) -> (Result<Option<usize>, BooleanError>, u32) {
@@ -441,8 +452,9 @@ fn chosen_from(
     let down = Curve::Line(Line::through(high, origin).unwrap());
     let e = edge(&mut b, down, Extent1d::new(0.0, 1.0).unwrap(), [top, at]);
     let mut halves = vec![b.half(e, Sense::Forward, Role::Cut).unwrap()];
-    for (curve, t, far) in shapes {
-        halves.push(leaving(&mut b, at, (curve.clone(), *t), *far, false));
+    for ((curve, t, far), &role) in shapes.iter().zip(roles) {
+        let half = leaving(&mut b, at, (curve.clone(), *t), *far, false);
+        halves.push(Half { role, ..half });
     }
     let zone = doc.resolution().zone().mm();
     let plane = Surface::Plane(Plane::new(Frame::WORLD));
@@ -538,7 +550,8 @@ fn a_cut_that_comes_back_round_the_end_of_another_keeps_the_side_it_left_on() {
 
 /// Arriving along a line from `(1, 0)`, a straight cut leaves 1e-4 rad below it and a cubic leaves along it, 5e-6
 /// below, and bends down. The line lies between the two all the way, so it comes first, in either order, though
-/// the cubic alone ties with the way back (the review of PF13680).
+/// the cubic alone ties with the way back (the review of PF13680). The same with the cubic the face's rim, which has
+/// the line on its left: not when mirrored.
 #[test]
 fn a_cut_between_the_way_back_and_one_that_ties_with_it_comes_first() {
     for side in [1.0, -1.0] {
@@ -558,6 +571,10 @@ fn a_cut_between_the_way_back_and_one_that_ties_with_it_comes_first() {
             let way = [1.0, 0.0].map(|x| Point3::new(x, 0.0, 0.0));
             let (got, _) = chosen_from(way, &shapes, &cand, None);
             assert_eq!(got.unwrap(), Some(want), "{side} {cand:?}");
+            if side > 0.0 {
+                let (got, _) = chosen_as(way, &shapes, &[Role::Cut, Role::Rim], &cand, None);
+                assert_eq!(got.unwrap(), Some(want), "a rim, {cand:?}");
+            }
         }
     }
 }

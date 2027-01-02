@@ -252,6 +252,7 @@ mod far_tangent_mitre;
 mod feet_that_overlap;
 mod fin_top_round;
 mod fit_exact_bound;
+mod flat_beside_rounded_bore;
 mod flat_nut_groove_rounds;
 mod flat_run;
 mod flat_side_pocket;

@@ -6260,9 +6260,38 @@ struct Close<'a> {
     stands: &'a TellSide<'a>,
 }
 
-/// The best candidate so far in [`next`]: its index, angle, curvature (if defined), chord
-/// angle (once a tie has asked for it) and slack.
-type Best = (usize, f64, Option<f64>, Option<f64>, f64);
+/// The best candidate so far in [`next`]: its index, its angles, its curvature (if defined), its chord
+/// angle (once a tie has asked for it) and its slack.
+type Best = (usize, Angles, Option<f64>, Option<f64>, f64);
+
+/// A candidate's clockwise angle from the way back in [`next`].
+///
+/// One that is tied with the way back is told from the others tied with it by the place where
+/// it parts from the way back. That place may lie far round from where the curve leaves: a
+/// plane a hair inside a round's waist cuts it in the two branches of a hyperbola, along each
+/// other at the rim and 130 degrees apart a sixty-fourth of the way on (#4374). So against a
+/// candidate that is not tied, which is measured by its direction here, the place says only on
+/// which side of the way back the tied one leaves.
+#[derive(Debug, Clone, Copy)]
+struct Angles {
+    /// Whether the candidate is tied with the way back.
+    tied: bool,
+    /// Its angle, read where the two part if it is tied.
+    parted: f64,
+    /// Its angle by its direction at the corner, put on the side it leaves on.
+    here: f64,
+}
+
+impl Angles {
+    /// The two angles to compare `self` and `other` by.
+    fn against(self, other: Self) -> (f64, f64) {
+        if self.tied == other.tied {
+            (self.parted, other.parted)
+        } else {
+            (self.here, other.here)
+        }
+    }
+}
 
 /// The half-edge after `h` among `cand` (leaving `h`'s end), about the normal `n` there:
 /// the first clockwise from the way back, its twin only when it is the only one.
@@ -6307,6 +6336,11 @@ type Best = (usize, f64, Option<f64>, Option<f64>, f64);
 /// directions order them only where their points at four zones over the angle stand as the directions
 /// say, and else by the side [`Build::stands`] proves. Two cuts that do not part within half their length are
 /// asked that too, before the chords. Where it proves nothing the directions, or the chords, decide.
+///
+/// Where just one of two candidates is tied with the way back, they are compared by their directions here
+/// ([`Angles`]), and where those are within a right angle of each other, by the same look at where the two
+/// go, a cut and a rim as well: a place where the one parts from the way back says nothing of which of two
+/// close departures runs inside the other.
 ///
 /// # Errors
 ///
@@ -6389,17 +6423,19 @@ fn next(
     let cuts = |p: &Half, q: &Half| p.role == Role::Cut && q.role == Role::Cut;
     // Whether the cut `x` stands counter-clockwise of the cut `r`, where the directions, `turn`
     // from `r`'s to `x`'s counter-clockwise, do not bear themselves out; `None` where they do, or
-    // where nothing tells.
+    // where nothing tells. Where just one of the two is `tied` with the way back, a cut and a rim
+    // and two conics as well: the one's end may stand off the other's by the zone across them.
     // perf: two points for each two cuts within a right angle of each other, one of them a
     // spline; only where those contradict the directions, `Build::stands`.
     let strays = |x: &Half,
                   (r, out): (&Half, bool),
                   turn: f64,
+                  tied: bool,
                   budget: &mut Budget|
      -> Result<Option<bool>, BooleanError> {
         let slack = x.out_slack + if out { r.out_slack } else { r.back_slack };
-        if !cuts(x, r) || slack == 0.0 || turn == 0.0 || turn.abs() >= core::f64::consts::FRAC_PI_2
-        {
+        let asked = tied || cuts(x, r) && slack != 0.0;
+        if !asked || turn == 0.0 || turn.abs() >= core::f64::consts::FRAC_PI_2 {
             return Ok(None);
         }
         (close.pay)(1, budget)?;
@@ -6488,16 +6524,30 @@ fn next(
         // the face, so the curvatures, a reading within the zone, do not put it past the rim
         // (PF4075 fix, with the tie between candidates below).
         let inward = !along && cut_and_rim(x, at) && tan < core::f64::consts::PI;
+        // The side of the way back an angle read where the two part is on, by the direction here.
+        let on_side = |t: f64| {
+            let first = t < core::f64::consts::PI;
+            match (first, tan < core::f64::consts::PI) {
+                (true, false) => 0.0,
+                (false, true) => TAU,
+                _ => tan,
+            }
+        };
+        let mut here = None;
+        let mut read = |t: f64| {
+            here = Some(on_side(t));
+            t
+        };
         let tan = if let Some((xs, rs)) = apart {
             clockwise(n, rs, xs).unwrap_or(TAU)
         } else if tied {
             match (parted_first(), back_turn.zip(out_turn)) {
-                (Some(t), _) => t,
+                (Some(t), _) => read(t),
                 (None, Some((b, o))) if !turn_tie(b, o) && b > o => 0.0,
                 (None, Some((b, o))) if !turn_tie(b, o) && inward => tan,
                 (None, Some((b, o))) if !turn_tie(b, o) => TAU,
                 _ => match parted((x, true), (at, false)) {
-                    Some((xs, rs)) => clockwise(n, rs, xs).unwrap_or(TAU),
+                    Some((xs, rs)) => read(clockwise(n, rs, xs).unwrap_or(TAU)),
                     // A cut tied with a rim that nothing above parts (PF3844): the cut
                     // lies in the face, so on the rim's face side, its left. Arriving along
                     // a rim, the face is clockwise of the way back, so a cut leaving along
@@ -6523,6 +6573,7 @@ fn next(
                 x,
                 (at, false),
                 ccw_turn(at.back, x.out).unwrap_or(0.0),
+                false,
                 budget,
             )? {
                 Some(true) => TAU,
@@ -6542,6 +6593,15 @@ fn next(
             Some(false) => 0.0,
             None => tan,
         };
+        let angles = Angles {
+            tied,
+            parted: tan,
+            here: side.map_or(here, |_| None).unwrap_or(tan),
+        };
+        // Whether just one of the best so far and this one is tied with the way back.
+        let mixed = best.is_some_and(|(_, b, ..)| b.tied != tied);
+        // This one's angle and the best so far's, as the two are compared.
+        let (tan, bt) = best.map_or((tan, tan), |(_, b, ..)| angles.against(b));
         // Among tied directions, the more a candidate turns counter-clockwise, the smaller
         // its clockwise angle.
         let closing = best
@@ -6551,11 +6611,14 @@ fn next(
                 clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
             });
         // How far clockwise of the best so far `x` leaves. Two cuts on one side of the way back, one of
-        // them put there by a reading and not by its direction, by their own directions.
-        let past = best.map_or(0.0, |(bi, bt, ..)| {
+        // them put there by a reading and not by its direction, by their own directions; any two of
+        // which just one is tied with the way back too.
+        let past = best.map_or(0.0, |(bi, ba, ..)| {
             let own = || {
-                let b = halves.get(bi).filter(|b| cuts(x, b))?;
-                let moved = tan != raw || Some(bt) != clockwise(n, at.back, b.out);
+                let b = halves.get(bi).filter(|b| mixed || cuts(x, b))?;
+                let moved = mixed
+                    || angles.parted != raw
+                    || Some(ba.parted) != clockwise(n, at.back, b.out);
                 let one_side = (tan - bt).abs() < core::f64::consts::PI;
                 let own = (moved && one_side).then(|| ccw_turn(b.out, x.out))??;
                 // Two that leave opposite ways, as at a touch, are told apart by the way back.
@@ -6630,15 +6693,15 @@ fn next(
             // Apart by their directions, on one side of the way back: as they go on.
             Some((bi, ..)) => halves
                 .get(bi)
-                .map(|b| strays(x, (b, true), -past, budget))
+                .map(|b| strays(x, (b, true), -past, mixed, budget))
                 .transpose()?
                 .flatten()
                 .unwrap_or(past < 0.0),
         };
         // A lens with the best so far, both on one side of the way back, whose directions
         // cross: the one counter-clockwise of the other comes first clockwise, if proved.
-        let better = match best.and_then(|(bi, bt, ..)| Some((halves.get(bi)?, bt))) {
-            Some((b, bt)) if (tan - bt).abs() < core::f64::consts::PI => {
+        let better = match best.and_then(|(bi, ..)| halves.get(bi)) {
+            Some(b) if (tan - bt).abs() < core::f64::consts::PI => {
                 match lens_ccw(x, b.edge, b.to, b.start, b.out) {
                     Some(ccw) if ccw != better && crevice_walls(x.edge, b.edge) => ccw,
                     _ => match lines_lens(x, b, n) {
@@ -6650,7 +6713,7 @@ fn next(
             _ => better,
         };
         if better {
-            best = Some((c, tan, out_turn, chord, x.out_slack));
+            best = Some((c, angles, out_turn, chord, x.out_slack));
         }
     }
     Ok(best.map(|(c, _, _, _, _)| c).or_else(|| {
