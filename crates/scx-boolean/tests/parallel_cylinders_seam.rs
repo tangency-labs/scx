@@ -38,7 +38,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::{RelAccuracy, volume};
@@ -173,6 +173,31 @@ fn parallel_cylinders_touching_with_a_seam_on_a_chord_end_read_alike() {
 #[test]
 fn parallel_cylinders_touching_with_a_seam_on_the_other_chord_end_read_alike() {
     read_alike(|alpha| vec![(-alpha, BESIDE)]);
+}
+
+/// A touch beside a seam pays for its look at the joined points (#4894): the work reported is what
+/// the union needs, and every smaller grant ends as spent, never as another answer.
+#[test]
+fn a_touch_beside_a_seam_needs_the_work_it_reports() {
+    let depth = 6e-6;
+    let d = R1 + R1 - depth;
+    let alpha = fmath::acos((d / (2.0 * R1)).min(1.0));
+    for (sa, f) in [(alpha, 2.0), (0.5 * alpha, 2.0), (FRAC_PI_2, 0.5)] {
+        let (a, b, _) = operands(R1, R1, depth, sa, f);
+        let run = |mut cx: PlainCx| {
+            let doc = Document::default();
+            boolean(&a, &b, BooleanOp::Union, &mut cx.cx(&doc)).map(|d| d.report.work)
+        };
+        let work = run(PlainCx::new()).unwrap();
+        assert_eq!(run(PlainCx::with_budget(work)).unwrap(), work);
+        for grant in 0..work {
+            let short = run(PlainCx::with_budget(grant));
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { .. })),
+                "{grant} of {work}: {short:?}"
+            );
+        }
+    }
 }
 
 /// Every op on A and B at radii 12.5/12.5 and 12.5/5, depths 2e-6, 6e-6, 9e-6 (a touch) and
