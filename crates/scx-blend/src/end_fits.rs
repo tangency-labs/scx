@@ -43,7 +43,8 @@
 //!
 //! **A hollow met** (a pocket's mouth, a step down: the edge met is convex) would be opened by
 //! the blend. The insert asks the plain trim's room check ([`crate::room`]) first, which names
-//! the largest size that fits, and the crease trim only where the check finds room. Any other
+//! the largest size that fits, and the crease trim only where the check finds room. The chamfer at a
+//! hole's mouth is no such hollow ([`crate::mouth_strip`], row PF14096). Any other
 //! end the crease trim refuses is asked after it.
 //!
 //! **A net** (a law, a curvature section, row `PF822`) is met as its exact NURBS form
@@ -81,8 +82,10 @@ use crate::{
 };
 
 /// The most work one edge's crossing with one blend is given: the closed forms take a few
-/// units, a NURBS edge more.
-pub(crate) const WORK: u64 = 2048;
+/// units, a NURBS edge more. A circle that dips 0.002 mm into a round's net takes 27,000 to prove
+/// (row PF14096, a chamfered hole's rim on a spline copy); spent short of that, the end was trimmed as
+/// if the rim were clear.
+pub(crate) const WORK: u64 = 65_536;
 
 pub(crate) enum Fit {
     Clear(Vec<crate::insert::end_panel::Panel>),

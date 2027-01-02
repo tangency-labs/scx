@@ -5014,3 +5014,71 @@ fn each_plane_a_heal_is_held_against_is_paid_for() {
         "the net's points are paid for: {costs:?}"
     );
 }
+
+/// PF14096. The cone at a hole's mouth inside a plate's rounded corner: its box reaches past the
+/// corner, the cone does not. Read piece by piece it is clear of the healed corner, analytic and as a
+/// net, and is not once it reaches past the round. Every piece is paid for: a grant one short is
+/// spent, and a stop is heard at the start, in the middle and at the last unit.
+#[test]
+fn a_cone_inside_a_rounded_corner_is_clear_of_the_heal() {
+    use scx_planar::{Region, Segment};
+
+    use super::chord::clear_by_pieces;
+    use super::slide::tests::{Step, with_errors};
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let p = Point2::new;
+    // 30 x 30 x 10, its corner at (30, 30) rounded by 10
+    let outline = vec![
+        Segment::line(p(0., 0.), p(30., 0.)),
+        Segment::line(p(30., 0.), p(30., 20.)),
+        Segment::arc(p(20., 20.), p(30., 20.), p(20., 30.), Sense::Forward),
+        Segment::line(p(20., 30.), p(0., 30.)),
+        Segment::line(p(0., 30.), p(0., 0.)),
+    ];
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.), mm(10.));
+    let plate = scx_make::extrude(&region, &upright(), span, &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let face = |b: &Brep, kind: fn(&Surface) -> bool| {
+        let id = b.faces().find(|f| kind(f.surface())).map(|f| f.id());
+        id.unwrap()
+    };
+    // the mouth is 3 wide on the top, its rim `gap` short of the round on the corner's diagonal
+    for (gap, want) in [(1., true), (0.01, true), (-0.01, false), (-0.5, false)] {
+        let at = 20. + (7. - gap) / 2.0_f64.sqrt();
+        let on = Frame::new(Point3::new(at, at, 8.), Vec3::Z, Vec3::new(0.8, 0.6, 0.)).unwrap();
+        let tool = scx_make::cone(&on, [mm(1.), mm(4.)], mm(3.), &mut cx.cx(&doc)).unwrap();
+        let op = scx_boolean::BooleanOp::Subtract;
+        let flat = scx_boolean::boolean(&plate, &tool.body, op, &mut cx.cx(&doc))
+            .unwrap()
+            .body;
+        let cone = face(&flat, |s| matches!(s, Surface::Cone(_)));
+        let round = face(&flat, |s| matches!(s, Surface::Cylinder(_)));
+        let net = scx_bodyq::nurbs_twin(&flat, &[]).unwrap().body;
+        for body in [&flat, &net] {
+            let run = |limit: u64, at: Option<u64>| {
+                let (mut budget, stop) = (Budget::new(limit), Stop::new());
+                let steps = at.map(|k| (Step::Charged(k), LocalError::Stopped));
+                let out = with_errors(&stop, steps.into_iter().collect(), || {
+                    let res = doc.resolution();
+                    let of = (res, res.xsect().mm());
+                    let mut work = planning(body, of, &mut budget, &stop, Distances::Automatic);
+                    clear_by_pieces(&mut work, &[cone], &[round], &BTreeMap::new())
+                });
+                (out, budget.used())
+            };
+            let (out, full) = run(u64::MAX, None);
+            assert_eq!(out.unwrap().contains(&cone), want, "{gap}");
+            assert_eq!(run(full, None).0.unwrap().contains(&cone), want);
+            for limit in [0, full / 2, full - 1] {
+                assert!(run(limit, None).0.unwrap_err().spent(), "{gap}: {limit}");
+            }
+            let stopped = |k: u64| matches!(run(full, Some(k)), (Err(LocalError::Stopped), used) if used == k);
+            assert!(stopped(0) && stopped(full - 1), "{gap}");
+            // (a unit the nets' proofs charge is asked at a stop of their own)
+            assert!((1..full - 1).any(stopped), "{gap}");
+        }
+    }
+}

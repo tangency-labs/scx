@@ -197,6 +197,7 @@ mod made_merge;
 mod meridian;
 mod mixed;
 mod mixed_order;
+mod mouth_strip;
 mod narrow_end;
 mod narrow_split;
 mod narrowing;
