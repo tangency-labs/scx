@@ -14,11 +14,13 @@
 //! edges within 1e-5, which the bounds below leave room for.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, EndStyle, InsertError, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, CornerError, EndStyle, InsertError, Size, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_make::{Span, cylinder, extrude_joined};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -97,16 +99,33 @@ fn foot(body: &Brep, hub: f64) -> Vec<EdgeId> {
     body.edges().filter(|e| on(e)).map(Edge::id).collect()
 }
 
-fn measure(body: &Brep) -> f64 {
-    let doc = Document::default();
-    let class = scx_check::check(body, &mut PlainCx::new().cx(&doc), Scope::Full)
-        .unwrap()
-        .class;
-    assert_eq!(class, Class::Solid);
+/// With proofs and with samples: the crease at a tip is found another way in each.
+const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+
+/// `work` under `proofs`.
+fn under<T>(proofs: Proofs, work: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    work(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The volume of `body`, a solid the full check finds nothing in. With proofs it may leave open whether
+/// the two bands of a foot meet past their crease, where they run on nearly tangent to each other.
+fn measure(body: &Brep, proofs: Proofs) -> f64 {
+    let found = under(proofs, |cx| scx_check::check(body, cx, Scope::Full)).unwrap();
+    assert_eq!(found.class, Class::Solid);
+    let (list, open) = (&found.list, &found.undecided);
+    assert!(
+        list.is_empty() && found.carried.is_empty(),
+        "{proofs:?}: {list:?}"
+    );
+    let pair = |u: &Undecided| matches!(u, Undecided::SsiRefused { .. });
+    let left = open.iter().all(|u| proofs == Proofs::Prove && pair(u));
+    assert!(left, "{proofs:?}: {open:?}");
     let read = volume(
         body,
         RelAccuracy::new(1e-12).unwrap(),
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     );
@@ -114,10 +133,17 @@ fn measure(body: &Brep) -> f64 {
 }
 
 /// The volume a round of `r` adds at the foot under `ends`.
-fn added(hub: f64, outline: &[Cubic], r: f64, ends: EndStyle) -> Result<f64, InsertError> {
+fn added(
+    hub: f64,
+    outline: &[Cubic],
+    r: f64,
+    ends: EndStyle,
+    proofs: Proofs,
+) -> Result<f64, InsertError> {
     let body = body(hub, outline);
     let edges = foot(&body, hub);
-    blended(&body, edges, (Size::Radius(mm(r)), Section::Circle), ends)
+    let round = (Size::Radius(mm(r)), Section::Circle);
+    blended(&body, edges, round, ends, proofs)
 }
 
 /// The volume a blend of `edges`, the two of a foot, adds to `body` under `ends`.
@@ -126,8 +152,8 @@ fn blended(
     edges: Vec<EdgeId>,
     (size, section): (Size, Section),
     ends: EndStyle,
+    proofs: Proofs,
 ) -> Result<f64, InsertError> {
-    let doc = Document::default();
     assert_eq!(edges.len(), 2);
     let asks = [BlendAsk {
         edges,
@@ -138,15 +164,21 @@ fn blended(
         ends,
         ..BlendOptions::default()
     };
-    let made = blend_with(body, &asks, &opts, &mut PlainCx::new().cx(&doc))?;
-    Ok(measure(&made.done.body) - measure(body))
+    let made = under(proofs, |cx| blend_with(body, &asks, &opts, cx))?;
+    Ok(measure(&made.done.body, proofs) - measure(body, proofs))
 }
 
-/// Each radius of `want` under `ends` adds its volume within `near`.
+/// Each radius of `want` under `ends` adds its volume within `near`, and with samples, whose crease and
+/// rails are fits of the approximation tolerance, within 5e-5 more.
 fn holds(hub: f64, outline: &[Cubic], ends: EndStyle, want: &[(f64, f64)], near: f64) {
     for &(r, want) in want {
-        let got = added(hub, outline, r, ends).unwrap_or_else(|e| panic!("{r}: {e}"));
-        assert!((got - want).abs() < near, "{r}: {got} against {want}");
+        for proofs in BOTH {
+            let got = added(hub, outline, r, ends, proofs)
+                .unwrap_or_else(|e| panic!("{r} {proofs:?}: {e}"));
+            let off = (got - want).abs();
+            let near = near + if proofs == Proofs::Sample { 5e-5 } else { 0.0 };
+            assert!(off < near, "{r} {proofs:?}: {got} against {want}");
+        }
     }
 }
 
@@ -193,11 +225,21 @@ fn a_round_meets_at_the_tip_of_a_small_blade() {
 }
 
 /// Walls that bend strongly at the tip, where going on by the wall's own curve and going on straight
-/// part at once.
+/// part at once. With samples each round's rail on a wall is trimmed beside its joint at the tip, and keeps no
+/// corner there for the full check to find. With proofs the crease of the round of 2, which runs along that
+/// joint and back over it, is found turning sharply there, and is refused by name.
 #[test]
 fn rounds_meet_at_a_tip_whose_walls_bend_strongly() {
-    let want = [(1.0, 5.731_976), (2.0, 22.295_37)];
-    holds(15.0, &bent(), EndStyle::Square, &want, 1e-5);
+    let want = [(1.0, 5.731_976), (1.05, 6.310_203), (1.35, 10.341_158)];
+    holds(15.0, &bent(), EndStyle::Square, &want, 2e-5);
+    let two = |proofs| added(15.0, &bent(), 2.0, EndStyle::Square, proofs);
+    let got = two(Proofs::Sample).unwrap();
+    assert!((got - 22.295_37).abs() < 6e-5, "{got}");
+    let refused = two(Proofs::Prove).unwrap_err();
+    let InsertError::CornerSolve { cause, .. } = &refused else {
+        panic!("{refused:?}");
+    };
+    assert!(matches!(cause, CornerError::SharpCrease { .. }), "{cause}");
 }
 
 /// The style before keeps each wall's own curve past the tip and refuses where the bands then do not
@@ -206,8 +248,8 @@ fn rounds_meet_at_a_tip_whose_walls_bend_strongly() {
 #[test]
 fn the_style_before_refuses_and_names_the_two_that_close_the_tip() {
     let outline = oval([12.0, 5.0], 0);
-    for r in [3.5, 4.0] {
-        let e = added(20.0, &outline, r, EndStyle::AsBefore).unwrap_err();
+    for (r, proofs) in [3.5, 4.0].into_iter().flat_map(|r| BOTH.map(|p| (r, p))) {
+        let e = added(20.0, &outline, r, EndStyle::AsBefore, proofs).unwrap_err();
         assert!(matches!(e, InsertError::TipAsBefore { .. }), "{r}: {e:?}");
         assert_eq!(e.name(), "blend_tip_as_before");
         let told = e.to_string();
@@ -218,7 +260,7 @@ fn the_style_before_refuses_and_names_the_two_that_close_the_tip() {
     let mut edges = foot(&body, 20.0);
     edges.reverse();
     let round = (Size::Radius(mm(3.5)), Section::Circle);
-    let e = blended(&body, edges, round, EndStyle::AsBefore).unwrap_err();
+    let e = blended(&body, edges, round, EndStyle::AsBefore, Proofs::Prove).unwrap_err();
     assert!(matches!(e, InsertError::TipAsBefore { .. }), "{e:?}");
 }
 
@@ -233,13 +275,13 @@ fn chamfers_meet_at_a_tip_on_straight_walls() {
         (EndStyle::AsBefore, [17.486_05, 73.166_57]),
     ] {
         for (d, want) in [1.0, 2.0].into_iter().zip(want) {
-            for turned in [false, true] {
+            for (turned, proofs) in [(false, BOTH[0]), (true, BOTH[0]), (false, BOTH[1])] {
                 let mut edges = foot(&body, 15.0);
                 if turned {
                     edges.reverse();
                 }
                 let chamfer = (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
-                let got = blended(&body, edges, chamfer, ends).unwrap();
+                let got = blended(&body, edges, chamfer, ends, proofs).unwrap();
                 assert!((got - want).abs() < 3e-5, "{ends:?} {d}: {got} for {want}");
             }
         }
@@ -280,7 +322,7 @@ fn a_blade_of_cylinders_and_its_copy_are_rounded_alike_under_every_style() {
     for ends in [EndStyle::AsBefore, EndStyle::Square, EndStyle::RunOn] {
         let [a, b] = [&own, &copy].map(|body| {
             let round = (Size::Radius(mm(2.0)), Section::Circle);
-            blended(body, foot(body, hub), round, ends).unwrap()
+            blended(body, foot(body, hub), round, ends, Proofs::Prove).unwrap()
         });
         assert!(
             (a - 23.753_72).abs() < 3e-5 && (a - b).abs() < 3e-5,

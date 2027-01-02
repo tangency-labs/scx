@@ -17,7 +17,8 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Sphere, Surface};
 
-use super::{Fault, faults, limit_normal, stretch};
+use super::{Fault, faults, limit_normal, sharp_trim, stretch};
+use crate::error::CheckError;
 use crate::findings::TrimFault;
 
 /// The bilinear patch over the unit square spanning `x` along u by `y` along v.
@@ -145,6 +146,26 @@ fn a_turn_near_a_pole_is_passed_and_a_kink_is_sharp() {
             .any(|f| f.kind == TrimFault::Sharp && (0.85..=1.0).contains(&f.at)),
         "{got:?}"
     );
+    // a constructor's question of the same two trims, paid to the last unit
+    let ask = |c: &NurbsCurve<2>, budget: &mut Budget, stop: &Stop| {
+        sharp_trim(c, c.domain(), &surface, budget, stop)
+    };
+    let (mut all, go) = (Budget::unlimited(), Stop::new());
+    assert_eq!(ask(&turn, &mut all, &go), Ok(None));
+    let before = all.used();
+    let at = ask(&kinked, &mut all, &go).unwrap().unwrap();
+    assert!((0.85..=1.0).contains(&at), "{at}");
+    let paid = all.used() - before;
+    assert_eq!(ask(&kinked, &mut Budget::new(paid), &go), Ok(Some(at)));
+    let short = ask(&kinked, &mut Budget::new(paid - 1), &go);
+    assert!(
+        matches!(short, Err(CheckError::Exhausted { .. })),
+        "{short:?}"
+    );
+    let halted = Stop::new();
+    halted.set();
+    let short = ask(&kinked, &mut all, &halted);
+    assert!(matches!(short, Err(CheckError::Cancelled)), "{short:?}");
 }
 
 /// WR-668's `C(t) = (t², t³)`: the Bezier `(0,0) (0,0) (1/3,0) (1,1)` with the knot 5e-5

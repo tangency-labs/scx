@@ -277,6 +277,31 @@ pub fn sharp_places(
     Ok(out)
 }
 
+/// Where the check finds the trim `curve`, of a use on `surface` over `interval`, to turn sharply
+/// ([`TrimFault::Sharp`], test 13), if it does: as the check reads a use, but that no reading is passed
+/// over as a true knee or a crease's corner, and that the trim's ends may be tangent ends. For a constructor
+/// that has another way to the curve.
+///
+/// # Errors
+///
+/// [`CheckError::Exhausted`]: the budget, charged a unit for each reading and for each 1,024
+/// control points; [`CheckError::Cancelled`] when `stop` is set, polled at each charge.
+pub fn sharp_trim(
+    curve: &NurbsCurve<2>,
+    interval: Extent1d,
+    surface: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, CheckError> {
+    // the piece's copy of the trim
+    pay(1 + (curve.points().len() / BLOCK) as u64, budget, stop)?;
+    let trim = &*piece(curve, interval);
+    let knee = |_, _: Approach, _: &mut Budget| Ok(false);
+    let found = faults(curve, trim, surface, |_| true, knee, budget, stop)?;
+    let sharp = found.iter().find(|f| f.kind == TrimFault::Sharp);
+    Ok(sharp.map(|f| f.at))
+}
+
 /// Whether `passes` answers for every reading below test 13's radius tolerance that the check
 /// makes of the recorded trim `scale` for a use over `interval` ([`piece`]), asked of each at its
 /// parameter and side with the piece read, up to the first it does not. Where it does, the check

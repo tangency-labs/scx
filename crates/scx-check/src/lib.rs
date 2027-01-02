@@ -172,7 +172,7 @@ pub use nest_loops::{loops_unnested, loops_unnested_paid};
 pub use scx_brep::Contacts;
 pub use scx_surface::Bracket;
 pub use structure::{Class, Pinch, pinched};
-pub use trims::sharp_places;
+pub use trims::{sharp_places, sharp_trim};
 
 /// A body that [`contract`] proved: manifold, closed and outward. Only `contract` builds it.
 #[derive(Debug, Clone)]
