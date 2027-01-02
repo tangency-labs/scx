@@ -19,6 +19,7 @@ use scx_brep::op::{Cx, NoTrace, NotHonoured, PlainCx, Scratch, Settings, Warning
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_surface::blend::Section;
 
@@ -391,7 +392,9 @@ fn a_spent_budget_is_no_other_answer() {
             let mut cx = PlainCx::with_budget(limit);
             match blend_with(&b, &ask, &opts, &mut cx.cx(&doc)) {
                 Ok(d) => assert!((vol(&d.done.body) - volume).abs() < 1e-3, "{limit}"),
-                Err(InsertError::Exhausted(_)) => assert!(limit < all, "{limit} of {all}"),
+                Err(e) if e.kind() == ErrorKind::Exhausted => {
+                    assert!(limit < all, "{limit} of {all}")
+                }
                 Err(e) => panic!("{limit} of {all}: {e:?}"),
             }
         }
@@ -399,7 +402,7 @@ fn a_spent_budget_is_no_other_answer() {
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         stop.set();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let out = blend_with(&b, &ask, &opts, &mut cx).map(|_| ());
-        assert!(matches!(out, Err(InsertError::Stopped)), "{out:?}");
+        let out = blend_with(&b, &ask, &opts, &mut cx).map_or_else(|e| Some(e.kind()), |_| None);
+        assert_eq!(out, Some(ErrorKind::Cancelled));
     }
 }
