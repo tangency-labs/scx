@@ -5369,6 +5369,10 @@ fn crossings_on(
 /// covers the pair, read through [`curve_on_surface`] (the same hits; a stated fact the
 /// edge leaves is refused).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one edge against one face: the closed forms, then the search, then the hits judged"
+)]
 fn on_face(
     ops: Operands<'_>,
     touched: &Touched,

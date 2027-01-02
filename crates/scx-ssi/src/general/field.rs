@@ -8677,6 +8677,10 @@ fn form_run(vs: &[Placed], nside: usize, closed: bool, cut: bool) -> FormRun {
 /// refutes ([`branch`]) ends the trace, or, with a list of them asked for (a fitted form's,
 /// row PF7015), is put on it, and the trace goes on for the others.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one trace: its pieces are marched, then their arcs joined and the touches judged"
+)]
 pub(super) fn traced(
     found: &Candidates<'_>,
     surfaces: [&Surface; 2],

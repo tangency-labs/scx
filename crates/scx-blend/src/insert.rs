@@ -2905,6 +2905,7 @@ fn after_roll(f: &mut fmt::Formatter<'_>, why: Option<&InsertError>) -> fmt::Res
 }
 
 impl fmt::Display for InsertError {
+    #[expect(clippy::too_many_lines, reason = "one arm for each message")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OtherDocument => write!(f, "the body is under another document's resolution"),
@@ -27910,6 +27911,10 @@ fn untold_steps(
 
 /// [`once`] past its corner refusals.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass of the blend: corners, chains and caps, then the draft they are written in"
+)]
 fn once_routed(
     body: &Brep,
     plan: &Plan,
@@ -31351,6 +31356,10 @@ impl Insert<'_> {
     /// Inserts every chain's faces in plan order, then the corners' faces: all rails first,
     /// then the ribs, then each corner's other edges re-ended once, then the faces.
     #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one insertion: rails, ribs, re-ended edges and faces, in the order they need each other"
+    )]
     fn all(
         &mut self,
         all: &[Vec<BlendFace>],
@@ -33430,6 +33439,10 @@ impl Insert<'_> {
     /// Each face's rails as edges, and each support's use of the edge replaced by its rail's.
     /// A closed edge's rail is split where it crosses each other edge of its support at the
     /// edge's one vertex that its own end misses ([`Insert::crossings`]).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the rails: the pole vertices first, the chained rails split after it"
+    )]
     fn rails(
         &mut self,
         got: &[BlendFace],
@@ -55531,7 +55544,6 @@ mod fit_named {
 
     /// Every refusal that names an edge names the pick, on its own and where another carries it.
     #[test]
-    #[expect(clippy::too_many_lines, reason = "one row for each refusal")]
     fn every_edge_a_refusal_names_is_the_pick() {
         use crate::{
             BesideWhy, CornerError, CreaseError, EndAtWhy, EndPickWhy, FillError, KeepError,

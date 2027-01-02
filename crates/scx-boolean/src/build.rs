@@ -1051,6 +1051,10 @@ fn shortened_piece_boxes(
 
 /// [`build`], a defect as it is.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one result built: what is removed is read first, then the kept pieces are joined"
+)]
 fn selected(
     ops: Operands<'_>,
     mut m: Imprint,
@@ -4953,7 +4957,6 @@ const SLIT_PAIRS: usize = 16;
 /// [`splice`], keeping the seam where `seams` and the edges `slits` as slits; the exact writer's refusal is returned for
 /// [`splice`] to read.
 /// A refused try may leave pole edges ([`pole_use`]) no face bounds; [`edges`] sweeps them.
-#[expect(clippy::too_many_lines, reason = "one walk over the group's loops")]
 #[allow(clippy::too_many_arguments)]
 fn spliced(
     ops: Operands<'_>,

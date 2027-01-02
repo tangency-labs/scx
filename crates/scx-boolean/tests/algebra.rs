@@ -23,8 +23,7 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
-    clippy::print_stdout,
-    clippy::too_many_lines
+    clippy::print_stdout
 )]
 
 use std::collections::BTreeMap;

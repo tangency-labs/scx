@@ -645,6 +645,10 @@ enum KeptLeave {
 /// join may be far on: a seam's vertex on the other side of the face, where no ball touches the
 /// surface it rolled onto any more.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one piece of a rail: its start, its march and its two ends read each other"
+)]
 fn march_piece(
     body: &Brep,
     run: &Run,

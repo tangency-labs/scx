@@ -1227,7 +1227,7 @@ fn end_onward(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Point3, Vec3, Poin
 
 /// The plan at the chain's end vertex `v` on its edge `e` (the pin's `plan_at`); `None`
 /// where it does not apply.
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn plan_at(
     body: &Brep,
     e: EdgeId,
@@ -4815,7 +4815,10 @@ fn said_of_picks(
 /// The blends `asks` built on the part filled within the columns, the openings cut again. Each
 /// ask keeps its own size and section there; more than one, and options by edge or vertex, only
 /// where the route is `parted`.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one sequence of body edits: fill, blend, then cut the openings again"
+)]
 fn built(
     body: &Brep,
     asks: &[BlendAsk],

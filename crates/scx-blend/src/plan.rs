@@ -4862,6 +4862,10 @@ fn plan_ends(
 /// [`plan_ends`]'s plan, setting `tried` once a run lies off its edge's own faces or a
 /// roll-on piece rolls on again.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one plan: links, bridges, chains and corners, each read from the ones before"
+)]
 fn plan_body(
     body: &Brep,
     asks: &[BlendAsk],

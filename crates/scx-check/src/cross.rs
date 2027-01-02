@@ -3469,6 +3469,10 @@ impl CornerCut {
 /// (row PF3955); `boxes` each face's other uses' pcurve boxes as its bands' tubes read them
 /// ([`band::KeptBoxes`], row PF3710).
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pair's proofs in order, each on what those before it left open"
+)]
 fn pair<'n, 'b: 'n>(
     body: &'b Brep,
     a: Face<'b>,

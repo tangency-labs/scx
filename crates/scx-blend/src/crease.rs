@@ -6306,6 +6306,10 @@ pub(crate) fn blend_of(
 
 /// The round of `edge`: its section from the edge's faces and the ask's size.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one decision of the section, by the faces and the size"
+)]
 fn section(
     body: &Brep,
     chain: usize,

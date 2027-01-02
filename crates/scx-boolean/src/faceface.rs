@@ -9985,7 +9985,10 @@ impl LyingRuns {
 
 /// [`stage`], the branch points made merged points into `added` (numbered after
 /// `found`'s).
-#[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the pairs of faces, then over what they left to each other"
+)]
 fn pairs<'o>(
     ops: Operands<'o>,
     found: &Interference,
@@ -12587,6 +12590,10 @@ pub(crate) fn speck<'a>(
 /// The kept pieces of one curve of a pair, into `out`. An open end made a merged point of its
 /// own ([`edge_end`]) goes to `fresh`, numbered after `points` in order.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one curve's cuts are gathered, thinned and turned into pieces, each step on the same list"
+)]
 fn sections(
     ops: Operands<'_>,
     ix: &Index,

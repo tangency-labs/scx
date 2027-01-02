@@ -681,6 +681,10 @@ impl<'a> Carried<'a> {
 /// [`sweep_point_path`] and [`sweep_point_path_open`]: `profile`'s body, `joins` its runs as
 /// given ([`sweep_point_path_joined`]; a chain's as its one loop).
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one decision of the route, from the exact walls to the skin"
+)]
 fn swept(
     profile: Carried<'_>,
     joins: &[Vec<bool>],
@@ -4192,6 +4196,10 @@ impl<'a> Walk<'a> {
     /// are shown clear of each other all the same (`scx_make::shown_clear`, asked along lines, arcs and
     /// helices by `scx_make::sweep` too, PF7963); where they are not, it is sized past itself and
     /// refused by that name (PF8122).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one walk along the path: the frames, then the laws and rails that place each section"
+    )]
     fn lay(
         &self,
         plane: &Frame,

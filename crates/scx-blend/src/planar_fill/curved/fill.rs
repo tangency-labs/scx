@@ -227,7 +227,6 @@ struct Ring {
 /// a round off its faces, its base points together, a fold, or it is not certified);
 /// [`FillError::Curved`] for a round or a spring the fill cannot take; a defect for fewer
 /// than three rounds or tables that do not match.
-#[allow(clippy::too_many_lines)] // the pin's one function, in its order
 pub(crate) fn curved_fill(
     input: &CurvedInput<'_>,
     work: &mut Work<'_>,
@@ -540,7 +539,6 @@ type Conditions = (Vec<f64>, Vec<f64>);
 /// The fill's patches at degree `d` (module docs), the count of unknowns and the conditions
 /// that put the fixed columns' heights on the interior map; `None` where a column's
 /// connecting functions have no solution at this degree.
-#[allow(clippy::too_many_lines)] // the pin's one construction
 fn patches(
     ring: &Ring,
     frame: &Frame,

@@ -1897,6 +1897,10 @@ fn replace_core(
 }
 
 /// [`replace_core`] on `budget`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one replacement: the new surfaces, the edges and corners on them, and the faces put back"
+)]
 fn replace_once(
     body: &Brep,
     with: &[(FaceId, Surface)],

@@ -12,8 +12,7 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
-    clippy::float_cmp,
-    clippy::too_many_lines
+    clippy::float_cmp
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};

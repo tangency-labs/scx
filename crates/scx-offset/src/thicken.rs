@@ -2759,6 +2759,10 @@ impl Read {
     /// The sheet moved `h` along its up side: each face on its offset, each smooth or rim
     /// edge on its closed-form image, each sharp edge on the meet of its faces' offsets,
     /// each vertex moved along its normal or, where sharp edges end, at their meet.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one layer: its faces, edges and vertices are placed in turn, each from the ones before"
+    )]
     fn layer(
         &self,
         body: &Brep,
@@ -5176,6 +5180,10 @@ pub(crate) fn straight(
 /// up edges and the walls. `layers` is `[kept, new]`; `kept_low` says the kept layer is
 /// the low one, and `kept_parted` its parted ends, already written. Returns the records written.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one solid written in order: vertices, edges, faces and walls share their new ids"
+)]
 fn build(
     draft: &mut Draft,
     body: &Brep,

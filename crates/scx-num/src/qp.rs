@@ -365,7 +365,7 @@ impl State {
     /// The method's steps over the held rows `C y >= b` (`C` `m x n`, row-major), a row taken as
     /// violated only past its own rounding bound ([`violation`]). `stop` is asked before and after
     /// each scan of them and once a row that leaves.
-    #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // the pin's one function
+    #[allow(clippy::many_single_char_names)]
     fn run(
         &mut self,
         cm: &[f64],

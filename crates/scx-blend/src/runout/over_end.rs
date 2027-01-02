@@ -630,7 +630,7 @@ pub(crate) fn takes_away(
 /// blended edge's tolerance), where `f` falls away under the round (module docs). `None`
 /// where nothing is judged: `f` a support, a section other than a round's or a
 /// chamfer's, a ball's radii that differ, the walk not seeing all of `C`, or the round's rail reaching `C`.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one judgement: the lookups, the walk, the two refinements
+#[allow(clippy::too_many_arguments)] // one judgement: the lookups, the walk, the two refinements
 pub(crate) fn fit(
     body: &Brep,
     run: &Run,

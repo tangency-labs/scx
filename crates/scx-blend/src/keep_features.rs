@@ -997,6 +997,10 @@ impl Kept {
 /// # Errors
 ///
 /// A spent budget and a stop, from reading a contact or an edge.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the asked edges that gathers the features in their bands"
+)]
 pub(crate) fn ahead(
     body: &Brep,
     asks: &[BlendAsk],
@@ -8291,6 +8295,10 @@ pub(crate) fn blend_kept(
 }
 
 /// [`blend_kept`] of an operation that began at `since`, its steps' errors as they are.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one sequence of body edits: delete, blend, then cut and put back"
+)]
 fn kept_in_steps(
     since: u64,
     body: &Brep,

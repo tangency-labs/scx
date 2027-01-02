@@ -737,7 +737,6 @@ struct Plan {
 }
 
 impl Plan {
-    #[allow(clippy::too_many_lines)]
     fn new(
         profile: &Loops<'_>,
         joins: &[Vec<bool>],

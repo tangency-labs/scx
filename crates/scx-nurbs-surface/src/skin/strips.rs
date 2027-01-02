@@ -211,7 +211,6 @@ pub fn skin_strips(sections: &[NurbsCurve<3>], how: &StripSkin<'_>) -> Result<Sk
 /// # Errors
 ///
 /// Those of [`skin_strips`].
-#[allow(clippy::too_many_lines)]
 pub fn skin_strips_mapped(sections: &[NurbsCurve<3>], how: &StripSkin<'_>) -> Result<StripSkinned> {
     let count = sections.len();
     let last_section = count.saturating_sub(1);

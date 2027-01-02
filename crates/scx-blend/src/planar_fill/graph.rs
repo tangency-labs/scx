@@ -506,7 +506,6 @@ fn kernels(domain: &Domain) -> Result<Vec<Option<f64>>, FillError> {
 
 /// The fill's patches at degree `d` (module docs): the setback patches, then the interior
 /// parts, each with every monomial's share of its heights.
-#[allow(clippy::too_many_lines)] // the pin's one construction
 fn patches(
     rails: &[Rail],
     domain: &Domain,

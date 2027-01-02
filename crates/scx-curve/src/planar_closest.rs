@@ -384,7 +384,6 @@ impl Best {
 /// # Errors
 ///
 /// [`PlanarClosestError`]: each refusal of the pin's `None`, and the search's budget or stop.
-#[allow(clippy::too_many_lines)]
 pub fn bspline_closest(
     ctrl: &[[f64; 2]],
     degree: usize,

@@ -3942,6 +3942,10 @@ fn handed_join_carried(ends: [TraceEnd; 2], rolls: [bool; 2]) -> bool {
 
 /// A run's face made ready: its ends, rails and exact round, if any.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one run's face: its two ends, its rails and its exact round are read from each other"
+)]
 fn ready(
     body: &Brep,
     plan: &Plan,
@@ -9263,7 +9267,7 @@ impl Ctx<'_> {
     /// back from its apex to `b` ([`NextValley`]), and the net's cut runs from `b` to `a`.
     /// D64 (mixed): where `b` and the next lune's other cut lie within the resolution of each
     /// other, the two pieces share one foot halfway between them ([`SharedFoot`]).
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     fn cap_piece(
         &self,
         face: BlendFace,
