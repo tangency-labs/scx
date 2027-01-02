@@ -98,7 +98,9 @@ pub use at_plate::AtPlate;
 pub(crate) use at_plate::{Tilt, Tilted, plane_by, stop_named, tilted};
 pub use cap::clip_end;
 pub(crate) use cap::closing_end;
-pub use keep_size::{KeptStrip, KeptStrips, kept_strips, kept_their_size, no_room_for};
+pub use keep_size::{
+    KeptStrip, KeptStrips, kept_strips, kept_their_size, no_room_for, owe_reading,
+};
 pub use past_end::{MoveOptions, MovedChamfers, PastEnd};
 pub use unread::replace_faces_unread;
 
@@ -617,8 +619,10 @@ fn size_kept(
     done.report.work = done.report.work.saturating_add(spent);
     if kept.is_err() {
         cx.scratch.note_unreported(done.report.work);
+        return kept;
     }
-    kept
+    owe_reading(done, strips, cx);
+    Ok(())
 }
 
 /// The move `by` of `faces` with the chamfers `strips` beside them, each put on its own surface ([`KeptStrips`]):

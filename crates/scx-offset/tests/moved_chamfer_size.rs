@@ -6,9 +6,11 @@
 use core::f64::consts::PI;
 
 use scx_blend::{Chamfer, Size};
-use scx_brep::op::{NoChamfer, Warning, WarningKind};
-use scx_brep::{Brep, FaceId};
+use scx_brep::op::{Cx, NoChamfer, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, FaceId};
 use scx_local::{Motion, MoveOptions, MovedChamfers};
+use scx_num::budget::Stop;
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::Join;
@@ -17,6 +19,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_taper::{Span, Taper};
 
+use crate::chamfer_shape::sheet_on_net;
 use crate::sc_b11::{
     at, blended, block, chamfer, cut, cylinder, edges_at, extrude_in, face_at, fillet, frame, mm,
     polygon, sound, vol, with_cx,
@@ -609,6 +612,10 @@ fn a_spline_copy_is_moved_as_its_part() {
                 match got {
                     Err(e) => wrong.push(format!("{}, {far}, {call}: {e}", p.name)),
                     Ok((got, _)) => {
+                        // its flat nets and its cones are read as what they are, so nothing rests on places alone
+                        if owes_the_reading(&got) {
+                            wrong.push(format!("{}, {far}, {call}: a proof owed", p.name));
+                        }
                         sound(p.name, &got);
                         let (v, w) = (vol(&got), vol(&want));
                         if (v - w).abs() > 1e-5 * w || got.faces().len() != want.faces().len() {
@@ -624,6 +631,48 @@ fn a_spline_copy_is_moved_as_its_part() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Whether the body says that a strip's shape was read at places and not proved.
+fn owes_the_reading(b: &Brep) -> bool {
+    let owed = Owed::StripShapeRead;
+    b.noted().contains(&Basis::Sampled { owed })
+}
+
+/// A spline top that bulges in its middle goes 1 up with the strip beside it. The bulge stands between two places where the strip
+/// was read, for all the move knows, and under Prove the result says so; under Sample it says nothing. With the same net
+/// flat nothing is owed. Either way the body grows by 1 over its ground, 40 by 30.
+#[test]
+fn a_strip_read_beside_a_bulge_is_said_under_prove_alone() {
+    let plain = chamfer(&boxed(0.0), &[[20.0, 0.0, 20.0]], 1.5);
+    let top = [face_at(&plain, [20.0, 15.0, 20.0])];
+    let across = [Vec3::new(0.0, 1.5, 20.0), Vec3::new(0.0, 28.5, 0.0)];
+    for up in [0.0, 0.8] {
+        let bulge = |i: usize, j: usize| Vec3::Z * if (i, j) == (4, 6) { up } else { 0.0 };
+        let b = sheet_on_net(&plain, &top, across, bulge);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for call in ["local", "direct"] {
+                let (doc, stop) = (Document::default(), Stop::new());
+                let settings = Settings::new().with_proofs(proofs);
+                let mut scratch = Scratch::new();
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let by = Motion::Translate(Vec3::Z);
+                let got = if call == "local" {
+                    scx_local::move_faces(&b, &top, by, cx).unwrap().body
+                } else {
+                    scx_offset::direct::move_faces(&b, &top, by, cx)
+                        .unwrap()
+                        .body
+                };
+                let case = format!("{up}, {proofs:?}, {call}");
+                let grown = vol(&got) - vol(&b);
+                assert!((grown - 1200.0).abs() < 1e-5, "{case}: {grown}");
+                let want = up > 0.0 && proofs == Proofs::Prove;
+                assert_eq!(owes_the_reading(&got), want, "{case}: {:?}", got.noted());
+                sound(&case, &got);
+            }
+        }
+    }
 }
 
 /// A side 5 high over a ledge, with a strip of 1.5. Down to 1.5 of the side, or of the top, the strip keeps its size; with

@@ -258,7 +258,9 @@ pub(crate) fn size_kept<K>(
     if kept.is_err() {
         cx.scratch.note_unreported(report.work);
     }
-    kept.map_err(OffsetError::of_step)
+    kept.map_err(OffsetError::of_step)?;
+    scx_local::owe_reading(done, strips, cx);
+    Ok(())
 }
 
 impl Along {

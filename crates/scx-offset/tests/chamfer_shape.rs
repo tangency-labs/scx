@@ -724,7 +724,7 @@ fn a_bulge_on_one_piece_of_a_split_strip_is_met_from_both() {
 
 /// `b` with the plane `faces` all on one net over the run 0 to 40 and the way `across` from `from`, both ways of degree 4
 /// in two halves. `off` moves the pole of a row along x and a column.
-fn sheet_on_net(
+pub fn sheet_on_net(
     b: &Brep,
     faces: &[FaceId],
     [from, across]: [Vec3; 2],

@@ -25,9 +25,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{
     BodyqError, ChamferShape, ChamferShapes, StripShape, Unclear, outward_normal_near,
 };
-use scx_brep::op::{Cx, NoChamfer, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, NoChamfer, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -68,6 +69,8 @@ pub struct KeptStrip {
     rails: [Rail; 2],
     /// Less of one of its faces is left beside it than its setback there.
     no_room: bool,
+    /// Whether its shape was read at places and not proved ([`ChamferShape::sampled`]).
+    sampled: bool,
 }
 
 /// Where an edge of a strip runs.
@@ -215,6 +218,16 @@ pub fn kept_their_size(
         }
     }
     Ok(())
+}
+
+/// Notes on `done`, a move with `strips`, that the shape of one of them was read at places alone: that reading decided that it
+/// goes along. Nothing under [`Proofs::Sample`], which asks for no proof.
+pub fn owe_reading<K>(done: &mut Done<K>, strips: &[KeptStrip], cx: &mut Cx<'_>) {
+    if cx.settings.proofs != Proofs::Sample && strips.iter().any(|s| s.sampled) {
+        let mark = cx.scratch.owed_mark();
+        cx.scratch.owe(Owed::StripShapeRead, None);
+        done.settle(cx.scratch, mark);
+    }
 }
 
 /// The refusal of a move with `strips` that came to `e`: where one of them has no room left on a face, that it can't keep
@@ -719,6 +732,7 @@ fn remade(
             by: Some(by),
             rails,
             no_room: no_room(shape, edge, zone),
+            sampled: shape.sampled,
         })
     };
     if let (Some(x), Some(y)) = (&a.slides, &b.slides) {
@@ -756,6 +770,7 @@ fn remade(
         by: None,
         rails,
         no_room: false,
+        sampled: shape.sampled,
     };
     Ok(Some((strip, None)))
 }
