@@ -13,7 +13,7 @@
 //! **Sampled.** The rails are read at [`STATIONS`] even stations of the edge, each the
 //! ball's section as Newton leaves it ([`crate::trace::sections_along`], the pin's own
 //! sections of the rail before its classification), and each foot told against its face
-//! ([`crate::tight::on_face`]); where a rail goes off its face, the crossing is found by
+//! ([`crate::tight::on_face_within`]); where a rail goes off its face, the crossing is found by
 //! halving between the stations, and the edge of the face it crosses is the one nearest the
 //! crossing. A rail off its face at every station overflows it (the pin's `!on_face`), but
 //! on a concave chain with the concave-overflow trim on: where a concave chamfer fills the face
@@ -202,7 +202,7 @@ fn edge_judged(
                 return Ok(None);
             }
             face = Some(f);
-            match crate::tight::on_face(body, f, foot, tol, false) {
+            match crate::tight::on_face_within(body, f, foot, tol, false, budget, stop)? {
                 Some(x) => on.push(x),
                 None => return Ok(None),
             }
@@ -469,7 +469,9 @@ impl Reader<'_> {
             else {
                 return Ok(None);
             };
-            let Some(inside) = crate::tight::on_face(self.body, face, foot, self.tol, false) else {
+            let side =
+                crate::tight::on_face_within(self.body, face, foot, self.tol, false, budget, stop)?;
+            let Some(inside) = side else {
                 return Ok(None);
             };
             if inside {
@@ -559,4 +561,89 @@ fn nearest_edge(
         }
     }
     nearest
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_surface::blend::Section;
+
+    use super::*;
+    use crate::flat::Halt;
+
+    /// Each foot a rail is judged by is looked up on the caller's budget, beside the section it is of, and the look
+    /// hears the caller's stop. An apex chamfer of a square pyramid whose rails leave their faces past the apex has
+    /// feet of every kind: at the stations, and where the crossing is halved for.
+    #[test]
+    fn the_feet_a_rail_is_judged_by_are_on_the_callers_budget_and_stop() {
+        let at = [
+            [10.0, 10.0, 0.0],
+            [-10.0, 10.0, 0.0],
+            [-10.0, -10.0, 0.0],
+            [10.0, -10.0, 0.0],
+            [0.0, 0.0, 10.0],
+        ]
+        .map(Point3::from_array);
+        let rings: [&[usize]; 5] = [
+            &[3, 2, 1, 0],
+            &[0, 1, 4],
+            &[1, 2, 4],
+            &[2, 3, 4],
+            &[3, 0, 4],
+        ];
+        let doc = Document::default();
+        let made = scx_make::polyhedron(&at, &rings, &mut PlainCx::new().cx(&doc));
+        let body = made.unwrap().body;
+        let apex = Point3::new(0.0, 0.0, 10.0);
+        let edge = (body.edges())
+            .find(|e| {
+                let ends = [e.start(), e.end()].map(scx_brep::Vertex::point);
+                ends.contains(&apex) && ends.iter().any(|p| p.x > 9.0 && p.y > 9.0)
+            })
+            .unwrap();
+        let (e, EdgeShape::Curve { interval, .. }) = (edge.id(), edge.shape()) else {
+            panic!("an edge with no curve")
+        };
+        let asks = [BlendAsk {
+            edges: vec![e],
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(15.0))),
+            section: Section::Chord,
+        }];
+        let (near, go) = (doc.resolution().approx(), Stop::new());
+        let plan = crate::plan::plan(&body, &asks, near, &mut Budget::unlimited(), &go).unwrap();
+        let tol = near.mm();
+        let used = crate::bend_corner::halts(&|budget, stop| {
+            match judged(&body, &plan, &asks, 0, true, tol, budget, stop) {
+                Ok(got) => assert_eq!(got, Some(Judged::Fits)),
+                Err(InsertError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+                Err(InsertError::Stopped) => return Err(Halt::Stopped),
+                Err(e) => panic!("{e:?}"),
+            }
+            Ok(())
+        });
+        // the sections of the stations, and what looking up their feet takes, each read by itself
+        let read = Reader {
+            body: &body,
+            edges: &[e],
+            e,
+            ask: &asks[0],
+            tol,
+        };
+        let (mut sections, mut feet) = (Budget::unlimited(), Budget::unlimited());
+        for i in 0..STATIONS {
+            #[allow(clippy::cast_precision_loss)] // a few dozen stations
+            let t = interval.evaluate(i as f64 / (STATIONS - 1) as f64);
+            let Some(s) = read.sections(&[t], &mut sections, &go).unwrap().remove(0) else {
+                continue;
+            };
+            for (&f, &foot) in s.faces.iter().zip(&s.near.feet) {
+                crate::tight::on_face_within(&body, f, foot, tol, false, &mut feet, &go).unwrap();
+            }
+        }
+        let [sections, feet] = [sections, feet].map(|b| b.charged());
+        assert!(feet > 1_000, "{feet}");
+        assert!(used > sections + feet, "{used}: {sections} and {feet}");
+    }
 }

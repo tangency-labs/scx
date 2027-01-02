@@ -52,7 +52,7 @@ fn under<T>(
 
 /// That `f`, which gives `Ok` for some units, ends by the budget with any fewer and by a stop at any payment.
 /// Those units.
-fn halts<T>(f: &dyn Fn(&mut Budget, &Stop) -> Result<T, Halt>) -> u64 {
+pub(crate) fn halts<T>(f: &dyn Fn(&mut Budget, &Stop) -> Result<T, Halt>) -> u64 {
     halts_past(20, f)
 }
 

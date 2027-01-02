@@ -42,7 +42,7 @@ mod sampled;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::sets_the_stop;
+pub(crate) use tests::{halts, sets_the_stop};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;

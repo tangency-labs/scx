@@ -6324,18 +6324,9 @@ fn all_into_walls(
     // construction (t2's 1218zzAE (2): never another route's cut under the foot)
     // (a pick that stands is blended first, by the routes a blend of its own takes)
     let blended_here = judged.iter().filter(|r| !stood.contains(&r.pick));
-    let built = if over {
-        reading(since, cx, |b, cx| {
-            other_ends::all_built(body, &columns, blended_here, (b, cx.stop))
-        })?
-    } else {
-        other_ends::all_built(
-            body,
-            &columns,
-            blended_here,
-            (&mut Budget::unlimited(), cx.stop),
-        )?
-    };
+    let built = reading(since, cx, |b, cx| {
+        other_ends::all_built(body, &columns, blended_here, (b, cx.stop))
+    })?;
     if !built {
         return Ok(None);
     }
@@ -7723,6 +7714,57 @@ pub(crate) mod tests {
             with(at, Vec3::X, [0.3, 100.0], scx_boolean::BooleanOp::Subtract);
         }
         body
+    }
+
+    /// Whether every judged contact has a column is asked on the operation's budget, whichever way the
+    /// route was come to: many contacts that are all built cost a unit each, and a budget short of them
+    /// runs out there.
+    #[test]
+    fn the_contacts_a_blend_into_a_wall_is_held_to_are_paid() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mut block = |at: [f64; 3], size: [f64; 3]| {
+            let at = Frame::new(Point3::from_array(at), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, size.map(mm), cx).unwrap().body
+        };
+        let (plate, post) = (
+            block([0.0; 3], [40.0, 20.0, 10.0]),
+            block([10.0, 3.0, 5.0], [20.0, 10.0, 15.0]),
+        );
+        let body = scx_boolean::boolean(&plate, &post, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let (pick, foot) = (
+            through(&body, [20.0, 0.0, 10.0]),
+            through(&body, [20.0, 3.0, 10.0]),
+        );
+        let side = (faces_of(&body, pick).into_iter())
+            .find(|f| faces_of(&body, foot).contains(f))
+            .unwrap();
+        let asks = [crate::BlendAsk {
+            edges: vec![pick],
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(mm(5.0))),
+            section: scx_surface::blend::Section::Chord,
+        }];
+        let opts = crate::BlendOptions::default();
+        let run = |contacts: usize, limit: u64| {
+            let judged = vec![Reached { pick, side, foot }; contacts];
+            let (settings, stop) = (Settings::new().with_budget(limit), Stop::new());
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let route = super::Route::Chosen(&judged);
+            let made = super::blend_into_walls(&body, &asks, &opts, route, None, &mut cx);
+            (made.map(|made| made.is_some()), scratch.charged())
+        };
+        let (made, one) = run(1, u64::MAX);
+        assert!(matches!(made, Ok(true)), "{made:?}");
+        let (made, many) = run(1_000_001, u64::MAX);
+        assert!(matches!(made, Ok(true)), "{made:?}");
+        assert_eq!(many - one, 1_000_000);
+        let (made, _) = run(1_000_001, 2 * one);
+        assert!(matches!(made, Err(InsertError::Exhausted(_))), "{made:?}");
     }
 
     /// The edge of `body` that runs through `p`, a point of its middle to 1e-6.
