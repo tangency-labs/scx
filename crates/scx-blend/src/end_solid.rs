@@ -2,7 +2,8 @@
 //! What lies past a straight edge's end on a curved face (row `PF12133`), for the ball that rests on
 //! a far edge ([`crate::on_edge`]: **At rest**).
 //!
-//! A plane end cuts the ball's sweep. A curved surface carried on past its face may cross the sweep
+//! A plane end cuts the ball's sweep, and so does a hollow one that bounds one solid there ([`PastEnd::cuts`]). Another
+//! curved surface carried on past its face may cross the sweep
 //! again, so it cuts nothing; what the sweep meets is read against it instead. A cylinder, a sphere
 //! and one nappe of a cone each bound a convex solid, and the end's point is on it. The strip ends
 //! where it leaves that solid (a rounded end), or where it comes to it (an end hollowed out):
@@ -110,7 +111,8 @@ impl PastEnd {
 
     /// How far past the end the end's surface may cross the lines along the edge through `corners` and
     /// any point between them, places in the section at the end; `None` where it has no such bound.
-    pub(crate) fn reach(&self, corners: &[Point3]) -> Option<f64> {
+    /// With it, whether every line through `corners` is shown to come to the solid: then so does every line between them.
+    pub(crate) fn crossed(&self, corners: &[Point3]) -> Option<(f64, bool)> {
         let way = self.solid.along(self.out);
         let (mut far, mut vertex, mut misses) = (0.0_f64, 0.0_f64, false);
         for x in corners {
@@ -127,7 +129,35 @@ impl PastEnd {
         }
         // a line between one that hits and one that misses may come to the solid later than either
         let far = if misses { vertex } else { far };
-        far.is_finite().then_some(far)
+        far.is_finite().then_some((far, !misses))
+    }
+
+    /// Whether the edge comes to the solid from outside, a hollow end.
+    pub(crate) const fn is_hollow(&self) -> bool {
+        !self.within
+    }
+
+    /// Whether the end is hollow and its whole surface bounds no more than its solid over the hull of
+    /// `places`: a cone's other nappe is clear of them.
+    pub(crate) fn cuts(&self, places: &[Point3]) -> bool {
+        !self.within
+            && match self.solid {
+                Solid::Half(..) => false,
+                Solid::Ball(..) => true,
+                Solid::Turned(..) => places
+                    .iter()
+                    .all(|x| self.solid.place(*x).radius.is_positive()),
+            }
+    }
+
+    /// Whether the end is the side of a round post square to the edge: a cylinder or a cone the edge comes to from
+    /// outside, its axis square to it. Every line along the edge is then nearest the axis on one plane square to
+    /// the edge, the one that holds the axis.
+    pub(crate) fn is_post(&self) -> bool {
+        match self.solid {
+            Solid::Turned(_, a, _) => !self.within && a.dot(self.out).abs() <= 1e-9 * a.length(),
+            _ => false,
+        }
     }
 
     /// Whether all of `b` is past the end's surface.
@@ -297,7 +327,9 @@ mod tests {
             for s in [rod, ball, poled] {
                 let end = PastEnd::new(&s, !below, Point3::ORIGIN, out).unwrap();
                 assert_eq!(end.within, below);
-                let reach = end.reach(&beside).unwrap();
+                // a rounded end cuts nothing
+                assert_eq!(end.cuts(&beside), !below);
+                let reach = end.crossed(&beside).unwrap().0;
                 let truth = if below { 0.0 } else { 10.0 - 91.0_f64.sqrt() };
                 assert!((reach - truth).abs() < 1e-12, "{reach} {truth}");
                 // 2 beside the edge the surface is 10 - sqrt(96) = 0.202 from the end's level
@@ -313,9 +345,12 @@ mod tests {
             .unwrap()
             .into();
         let end = PastEnd::new(&cone, true, Point3::ORIGIN, Vec3::Z).unwrap();
-        assert!(!end.within);
+        assert!(!end.within && end.is_post());
+        // its apex is 5 down the axis: a place beyond is beside the other nappe
+        assert!(end.cuts(&[at(0.0, -4.9, 0.0), at(3.0, 9.0, 4.0)]));
+        assert!(!end.cuts(&[at(0.0, -4.9, 0.0), at(0.0, -5.1, 0.0)]));
         // 2 down the axis the cone is 3 wide, 2 farther from the end
-        let reach = end.reach(&[at(0.0, -2.0, 0.0)]).unwrap();
+        let reach = end.crossed(&[at(0.0, -2.0, 0.0)]).unwrap().0;
         assert!((reach - 2.0).abs() < 1e-12, "{reach}");
         assert!(!end.has_past(&boxed(at(-0.1, -2.1, 1.9), at(0.1, -1.9, 3.0))));
         assert!(end.has_past(&boxed(at(-0.1, -2.1, 2.2), at(0.1, -1.9, 3.0))));
@@ -323,8 +358,12 @@ mod tests {
         let post = Frame::new(at(0.0, 0.0, 1.0), Vec3::Y, Vec3::X).unwrap();
         let post: Surface = Cylinder::new(post, mm(1.0), Sense::Forward).unwrap().into();
         let end = PastEnd::new(&post, true, Point3::ORIGIN, Vec3::Z).unwrap();
-        let reach = end.reach(&[Point3::ORIGIN, at(3.0, 0.0, 0.0)]).unwrap();
+        let reach = end.crossed(&[Point3::ORIGIN, at(3.0, 0.0, 0.0)]).unwrap().0;
         assert!((reach - 1.0).abs() < 1e-12, "{reach}");
+        // its side ends the edge; the line through the end hits it, the one beside it does not
+        assert!(end.is_post());
+        assert!(end.crossed(&[Point3::ORIGIN]).unwrap().1);
+        assert!(!end.crossed(&[Point3::ORIGIN, at(3.0, 0.0, 0.0)]).unwrap().1);
         // the corners of a ball's part beyond an edge, its lowest place 7.5^(1/2) - 3.25 under the edge
         let low = 7.5_f64.sqrt() - 3.25;
         let corners = [(1.5, 0.0), (5.0, 0.0), (1.5, low), (5.0, low)].map(|(x, y)| at(x, y, 0.0));
@@ -341,7 +380,7 @@ mod tests {
                 .unwrap()
                 .into();
             let end = PastEnd::new(&rod, true, Point3::ORIGIN, Vec3::Z).unwrap();
-            let (reach, truth) = (end.reach(&corners).unwrap(), 10.0 - 75.0_f64.sqrt());
+            let (reach, truth) = (end.crossed(&corners).unwrap().0, 10.0 - 75.0_f64.sqrt());
             assert!(
                 reach >= truth && reach < truth + 1e-9,
                 "{far}: {reach} {truth}"
@@ -357,7 +396,7 @@ mod tests {
                     .into();
             let end = PastEnd::new(&cone, true, Point3::ORIGIN, Vec3::Z).unwrap();
             let (reach, truth) = (
-                end.reach(&corners).unwrap(),
+                end.crossed(&corners).unwrap().0,
                 10.0 - (level * level - 3.25 * 3.25).sqrt(),
             );
             assert!(
