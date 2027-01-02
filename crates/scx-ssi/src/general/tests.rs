@@ -325,6 +325,41 @@ fn a_shallow_exit_short_of_the_corner_ends_at_the_corner_seed() {
     );
 }
 
+/// A ring and a rod through its tube, near no tangency, so that the general method answers first and
+/// the closed form only after it: where the caller's payer has no more the general method ends, that
+/// is the caller's end, and the closed form is not asked.
+#[test]
+fn a_method_ends_where_the_caller_s_payer_has_no_more() {
+    let ring = Torus::new(Frame::WORLD, mm(10.0), mm(2.0), Sense::Forward).unwrap();
+    let axis = frame([10.3, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let rod = Cylinder::new(axis, mm(1.0), Sense::Forward).unwrap();
+    let (ring, rod) = (Surface::Torus(ring), Surface::Cylinder(rod));
+    let round = Extent2d::from_bounds(0.0, 0.0, TAU * 10.0, TAU * 2.0).unwrap();
+    let long = Extent2d::from_bounds(0.0, -5.0, TAU, 5.0).unwrap();
+    let ask = |mut budget: Budget| {
+        let stop = Stop::new();
+        let got = intersect(
+            &ring,
+            &round,
+            &rod,
+            &long,
+            acc(),
+            res(),
+            zone(),
+            &mut budget,
+            &stop,
+        );
+        (got, budget.charged())
+    };
+    let limit = 1 << 30;
+    for payer in [0, 1, 100, 5_000] {
+        let (got, charged) = ask(Budget::within(limit, payer));
+        assert_eq!(got, Err(SsiError::Budget(Exhausted { limit })), "{payer}");
+        assert_eq!(charged, payer + 1, "{payer}");
+        assert_eq!(charged, ask(Budget::new(payer)).1, "{payer}");
+    }
+}
+
 /// Whose budget ended the general method decides what the caller hears where the closed form
 /// declines too: his own is exhausted, the method's own most is not his, whatever he has left.
 #[test]

@@ -2012,22 +2012,22 @@ pub(super) fn through(
 }
 
 /// `work` on its own budget of `share` units, charged to the caller's `budget` either way,
-/// and the units it spent. Where the caller's remainder is the smaller, running out is the
-/// caller's: the answer must not depend on how much budget was left, so it is the caller's
-/// exhaustion, not a fallback; running out of the share itself is `None`.
+/// and the units it spent. Where the caller's remainder is the smaller, or what its payer has
+/// ([`Budget::part`]), running out is the caller's: the answer must not depend on how much budget
+/// was left, so it is the caller's exhaustion, not a fallback; running out of the share itself is
+/// `None`.
 fn on_share<T>(
     budget: &mut Budget,
     share: u64,
     work: impl FnOnce(&mut Budget) -> Result<Option<T>, SsiError>,
 ) -> Result<(Option<T>, u64), SsiError> {
-    let cap = share.min(budget.remaining());
-    let mut own = budget.part(cap);
+    let mut own = budget.part(share);
     let got = work(&mut own);
-    // A charge that failed on what the caller had left has failed on the caller's budget too.
-    let spent = own.used().min(share);
-    budget.record(spent);
+    // A charge that failed on what the caller had left fails on the caller's budget too.
+    let spent = own.charged().min(share);
+    budget.charge(spent)?;
     match got {
-        Err(SsiError::Budget(_)) if cap == share => Ok((None, spent)),
+        Err(SsiError::Budget(_)) => Ok((None, spent)),
         other => other.map(|g| (g, spent)),
     }
 }
@@ -7504,6 +7504,55 @@ fn chart(s: &Surface, uv: Point2, h: f64, origin: Point3, [e1, e2, n]: [Vec3; 3]
         bend,
         rate,
     })
+}
+
+#[cfg(test)]
+mod share_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Work of `units` units, one at a time, on a share of 10 of `budget`: the answer, and what was
+    /// charged for it.
+    fn shared(mut budget: Budget, units: u64) -> (Result<(Option<u64>, u64), SsiError>, u64) {
+        let got = on_share(&mut budget, 10, |own| {
+            for _ in 0..units {
+                own.charge(1)?;
+            }
+            Ok(Some(units))
+        });
+        (got, budget.charged())
+    }
+
+    /// Work on a share ends where the caller's payer has no more, as it does where the caller's
+    /// limit is that low, and that is the caller's end. Running out of the share itself is none,
+    /// also where the payer has just so much.
+    #[test]
+    fn a_share_ends_where_the_payer_has_no_more() {
+        for payer in 0..=12 {
+            for units in [0, 1, 7, 10, 11, 20] {
+                let (got, charged) = shared(Budget::within(100, payer), units);
+                let case = format!("{units} units, {payer} to pay");
+                let asked = units.min(10);
+                if payer < asked {
+                    let ended = Budget::new(100).charge(101).unwrap_err();
+                    assert_eq!(got, Err(ended.into()), "{case}");
+                    assert_eq!(charged, payer + 1, "{case}");
+                } else {
+                    let made = (units <= 10).then_some(units);
+                    assert_eq!(got, Ok((made, asked)), "{case}");
+                    assert_eq!(charged, asked, "{case}");
+                }
+                assert_eq!(charged, shared(Budget::new(payer), units).1, "{case}");
+            }
+        }
+        // a stop is a stop
+        let mut budget = Budget::within(100, 5);
+        let got = on_share::<()>(&mut budget, 10, |own| {
+            own.charge(3)?;
+            Err(SsiError::Stopped)
+        });
+        assert_eq!((got, budget.charged()), (Err(SsiError::Stopped), 3));
+    }
 }
 
 #[cfg(test)]
