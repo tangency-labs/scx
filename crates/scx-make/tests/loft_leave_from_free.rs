@@ -80,9 +80,8 @@ fn bowed(z: f64, half: f64) -> Section {
     let far = half + (radius * radius - half * half).sqrt();
     let centre = [(far, 0.0), (0.0, far), (-far, 0.0), (0.0, -far)];
     let at = |(x, y): (f64, f64)| Point2::new(x, y);
-    let side = |k: usize| {
-        Segment::arc(at(centre[k]), at(p[k]), at(p[(k + 1) % 4]), Sense::Reversed)
-    };
+    let side =
+        |k: usize| Segment::arc(at(centre[k]), at(p[k]), at(p[(k + 1) % 4]), Sense::Reversed);
     Section::new(level(z), (0..4).map(side).collect())
 }
 
@@ -182,9 +181,8 @@ fn an_end_turns_the_wall_the_loft_has_without_it() {
 /// hold the angle all along. No angle and a strength of 1 give the free loft itself.
 #[test]
 fn a_small_angle_makes_a_small_change() {
-    let bowed = |[r, z]: Stack| -> Vec<Section> {
-        r.iter().zip(z).map(|(&r, &z)| bowed(z, r)).collect()
-    };
+    let bowed =
+        |[r, z]: Stack| -> Vec<Section> { r.iter().zip(z).map(|(&r, &z)| bowed(z, r)).collect() };
     for (what, sections) in [
         ("toward", stack(TOWARD, 1, 0.0)),
         ("again", stack(AGAIN, 1, 0.0)),
@@ -209,7 +207,12 @@ fn a_small_angle_makes_a_small_change() {
                         .with_leave_rule(rule);
                     how.swell = swell;
                     let got = volume_of(&made(&sections, &how).unwrap());
-                    is(got, free, 1e-4, &format!("{what} {ends:?} {rule:?} {swell:?}"));
+                    is(
+                        got,
+                        free,
+                        1e-4,
+                        &format!("{what} {ends:?} {rule:?} {swell:?}"),
+                    );
                 }
             }
         }
@@ -227,20 +230,31 @@ fn the_arrow_shown_at_an_end_is_what_its_angle_is_measured_from() {
     };
     for of in [TOWARD, AGAIN, PLAIN] {
         let sections = stack(of, 1, 0.0);
-        let frames =
-            loft_end_frames(&sections, &Loft::new(NEW), [at; 2], &mut PlainCx::new().cx(&doc));
+        let frames = loft_end_frames(
+            &sections,
+            &Loft::new(NEW),
+            [at; 2],
+            &mut PlainCx::new().cx(&doc),
+        );
         let shown = frames.unwrap()[0].leaving;
         let lean = |x: f64, z: f64| fmath::atan2(x, z).to_degrees();
         let shown = lean(shown.x, shown.z);
         for turn in [0.0, 10.0, -10.0] {
-            let end = if turn == 0.0 { leave(0.0, 1.1) } else { leave(turn, 1.0) };
+            let end = if turn == 0.0 {
+                leave(0.0, 1.1)
+            } else {
+                leave(turn, 1.0)
+            };
             let body = solid(&sections, [end, FREE], NEW).unwrap();
             // the row that starts where the circle does
             let rows = rows(&body);
             let row = rows.iter().find(|r| r[0][1].abs() < 1e-9 && r[0][0] > 0.0);
             let (p, q) = (row.unwrap()[0], row.unwrap()[1]);
             let got = lean(q[0] - p[0], q[2] - p[2]);
-            assert!((got - shown - turn).abs() < 1e-6, "{of:?} {got} {shown} {turn}");
+            assert!(
+                (got - shown - turn).abs() < 1e-6,
+                "{of:?} {got} {shown} {turn}"
+            );
         }
     }
 }
@@ -262,7 +276,13 @@ fn a_saved_loft_keeps_the_wall_its_angle_was_measured_from() {
     let [new, old] = [NEW, STORED_BY_0_13].map(|r| rows(&solid(&sections, ends, r).unwrap()));
     assert_eq!(new, old);
     // and nothing for a square end
-    let ends = [LoftEnd::Square { weight: 1.0, order: 1 }, FREE];
+    let ends = [
+        LoftEnd::Square {
+            weight: 1.0,
+            order: 1,
+        },
+        FREE,
+    ];
     let sections = stack(TOWARD, 1, 0.0);
     let [new, old] = [NEW, STORED_BY_0_13].map(|r| rows(&solid(&sections, ends, r).unwrap()));
     assert_eq!(new, old);
@@ -275,10 +295,18 @@ fn a_saved_loft_keeps_the_wall_its_angle_was_measured_from() {
 fn an_angle_that_cannot_be_had_is_refused_by_name() {
     let steep: Stack = [&[5.0, 20.0, 8.0], &[0.0, 0.5, 10.0]];
     for arcs in [1, 3] {
-        let got = refusal(solid(&stack(steep, arcs, 0.0), [leave(10.0, 1.0), FREE], NEW));
+        let got = refusal(solid(
+            &stack(steep, arcs, 0.0),
+            [leave(10.0, 1.0), FREE],
+            NEW,
+        ));
         let (first, last) = (true, false);
         assert_eq!(got, LoftRefusal::LeaveFolds { first, last });
-        let got = refusal(solid(&stack(AGAIN, arcs, 0.0), [FREE, leave(0.0, 8.0)], NEW));
+        let got = refusal(solid(
+            &stack(AGAIN, arcs, 0.0),
+            [FREE, leave(0.0, 8.0)],
+            NEW,
+        ));
         let (first, last) = (false, true);
         assert_eq!(got, LoftRefusal::LeaveFolds { first, last });
     }
@@ -286,5 +314,8 @@ fn an_angle_that_cannot_be_had_is_refused_by_name() {
     let sections = stack(none, 1, 0.0);
     let free = refusal(solid(&sections, [FREE; 2], NEW));
     assert!(matches!(free, LoftRefusal::NoSoundWall { .. }), "{free:?}");
-    assert_eq!(refusal(solid(&sections, [leave(5.0, 1.0), FREE], NEW)), free);
+    assert_eq!(
+        refusal(solid(&sections, [leave(5.0, 1.0), FREE], NEW)),
+        free
+    );
 }
