@@ -34,6 +34,9 @@
 //! - [`NurbsCurve::linear_runs`] answers degree 1 too (every span straight, runs merged while
 //!   they stay one line); the pin refuses degrees below 2.
 
+use std::borrow::Cow;
+use std::cell::LazyCell;
+
 use scx_num::cert::Owed;
 
 use crate::{Approach, NurbsCurve, Result};
@@ -148,25 +151,7 @@ impl NurbsCurve<3> {
     /// every point within `tolerance` of the first.
     #[must_use]
     pub fn is_line(&self, tolerance: f64) -> bool {
-        let pts = self.points();
-        let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else {
-            return false;
-        };
-        let interior = pts.get(1..pts.len() - 1).unwrap_or(&[]);
-        if dist(a, b) <= tolerance && interior.iter().any(|&q| dist(a, q) > tolerance) {
-            return false;
-        }
-        // Lengthen the segment so small hooks at the ends still project onto it.
-        let mut line = sub(b, a);
-        let length = norm(line);
-        if let Some(unit) = unit(line) {
-            line = unit;
-        }
-        let b_out = add(a, scale(line, length + tolerance));
-        let a_out = add(b, scale(line, -(length + tolerance)));
-        interior
-            .iter()
-            .all(|&q| perpendicular(q, a_out, b_out).is_some_and(|d| d <= tolerance))
+        on_line(self.points(), tolerance)
     }
 
     /// Whether the curve lies in a plane within `tolerance` (the pin's `is_planar`): the
@@ -422,6 +407,21 @@ impl NurbsCurve<3> {
         let pts = self.points();
         let knots = self.knots();
         let mut runs: Vec<LinearRun> = Vec::new();
+        let cut = LazyCell::new(|| self.points_when_cut());
+        // Whether the curve trimmed to `[a, b]` is a line.
+        // perf: read on the curve's own points where the trim keeps them (a joined path's ends
+        // are knots of full multiplicity): a trim copies the curve, and one or two per span were
+        // quadratic in the spans. Joining straight spans still reads the run again at each.
+        let is_line = |a: f64, b: f64| -> Result<bool> {
+            if a <= self.domain().min() && b >= self.domain().max() {
+                return Ok(self.is_line(tolerance));
+            }
+            let own = self.uncut_points(a, b);
+            match own.and_then(|own| cut.get(own)) {
+                Some(q) => Ok(on_line(q, tolerance)),
+                None => Ok(self.trimmed(span(a, b)?)?.is_line(tolerance)),
+            }
+        };
         for (tl, tr, _) in self.spans() {
             // The span's points P[i - p..=i] for its knot index i.
             let i = knots.partition_point(|&k| k <= tl) - 1;
@@ -432,11 +432,11 @@ impl NurbsCurve<3> {
                 }
                 _ => false,
             });
-            let straight = !turns && self.trimmed(span(tl, tr)?)?.is_line(tolerance);
+            let straight = !turns && is_line(tl, tr)?;
             match runs.last_mut() {
                 Some(run) if run.linear && straight => {
                     let start = run.range[0];
-                    if self.trimmed(span(start, tr)?)?.is_line(tolerance) {
+                    if is_line(start, tr)? {
                         run.range[1] = tr;
                     } else {
                         run.range[1] = tl;
@@ -462,6 +462,38 @@ impl NurbsCurve<3> {
         }
         Ok(runs)
     }
+
+    /// The control points as a cut gives them: a rational curve's divided by their weights again.
+    fn points_when_cut(&self) -> Cow<'_, [[f64; 3]]> {
+        match self.weighted_points().zip(self.weights()) {
+            None => Cow::Borrowed(self.points()),
+            Some((weighted, weights)) => (weighted.iter().zip(weights))
+                .map(|(q, &w)| q.map(|x| x / w))
+                .collect(),
+        }
+    }
+}
+
+/// [`NurbsCurve::is_line`] of the control points `pts`.
+fn on_line(pts: &[[f64; 3]], tolerance: f64) -> bool {
+    let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else {
+        return false;
+    };
+    let interior = pts.get(1..pts.len() - 1).unwrap_or(&[]);
+    if dist(a, b) <= tolerance && interior.iter().any(|&q| dist(a, q) > tolerance) {
+        return false;
+    }
+    // Lengthen the segment so small hooks at the ends still project onto it.
+    let mut line = sub(b, a);
+    let length = norm(line);
+    if let Some(unit) = unit(line) {
+        line = unit;
+    }
+    let b_out = add(a, scale(line, length + tolerance));
+    let a_out = add(b, scale(line, -(length + tolerance)));
+    interior
+        .iter()
+        .all(|&q| perpendicular(q, a_out, b_out).is_some_and(|d| d <= tolerance))
 }
 
 /// The span `[a, b]` as an extent.
