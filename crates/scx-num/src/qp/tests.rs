@@ -452,6 +452,148 @@ fn a_stop_set_while_the_programme_runs_ends_it() {
     assert_eq!(super::QpError::Stopped.kind(), ErrorKind::Cancelled);
 }
 
+/// A source that sets a stop in its call `at`, counted from 1 (0: never).
+struct SetsAt<'a, R> {
+    rows: &'a R,
+    stop: &'a Stop,
+    at: usize,
+    calls: AtomicUsize,
+}
+
+impl<R> SetsAt<'_, R> {
+    fn count(&self) {
+        if self.calls.fetch_add(1, Ordering::Relaxed) + 1 == self.at {
+            self.stop.set();
+        }
+    }
+}
+
+impl<R: QpRows> QpRows for SetsAt<'_, R> {
+    fn slot_count(&self) -> usize {
+        self.count();
+        self.rows.slot_count()
+    }
+
+    fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        self.count();
+        self.rows.row(slot, scratch)
+    }
+
+    fn violated(&self, y: &[f64], tol: f64, taken: &[bool]) -> super::Result<Vec<(f64, usize)>> {
+        self.count();
+        self.rows.violated(y, tol, taken)
+    }
+}
+
+/// The outcome of `min 1/2 a y^2 + g y` over `rows`, a stop set by their call `at`, and the calls.
+fn set_at(a: f64, g: f64, rows: &impl QpRows, at: usize) -> (super::Result<QpOutcome>, usize) {
+    let stop = Stop::new();
+    let rows = SetsAt {
+        rows,
+        stop: &stop,
+        at,
+        calls: AtomicUsize::new(0),
+    };
+    let out = super::dual_qp_until(&square(1, &[a]), &[g], &rows, 1e-13, &stop);
+    (out.map(|s| s.outcome), rows.calls.into_inner())
+}
+
+/// Rows that are all met, of which each scan names one more: the rounds end before the rows do.
+struct OneMore;
+
+impl QpRows for OneMore {
+    fn slot_count(&self) -> usize {
+        300
+    }
+
+    fn row(&self, _: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        scratch.clear();
+        scratch.push(1.0);
+        Some(-1.0)
+    }
+
+    fn violated(&self, _: &[f64], _: f64, taken: &[bool]) -> super::Result<Vec<(f64, usize)>> {
+        let next = taken.iter().position(|t| !t);
+        Ok(next.map(|i| (-1.0, i)).into_iter().collect())
+    }
+}
+
+/// A stop set by any call of the source is a stop, or comes after the solution was there: never one
+/// of the outcomes of a programme without a solution.
+#[test]
+fn a_stop_is_never_a_programme_without_a_solution() {
+    fn each_call(a: f64, g: f64, rows: &impl QpRows, want: &QpOutcome) {
+        let (clear, calls) = set_at(a, g, rows, 0);
+        assert_eq!(clear.as_ref(), Ok(want));
+        for at in 1..=calls {
+            let (out, _) = set_at(a, g, rows, at);
+            let solved = matches!(want, QpOutcome::Solved(_)) && out == clear;
+            assert!(
+                solved || out == Err(super::QpError::Stopped),
+                "{want:?}, call {at} of {calls}: {out:?}"
+            );
+        }
+    }
+    let rows = |rows: &[(f64, f64)]| SparseRows {
+        dense: rows.iter().map(|&(c, b)| (vec![c], b)).collect(),
+    };
+    let none = |proven| QpOutcome::Infeasible { proven };
+    each_call(
+        1.0,
+        0.0,
+        &rows(&[(1.0, 1.0)]),
+        &QpOutcome::Solved(vec![1.0]),
+    );
+    each_call(
+        1.0,
+        -1e12,
+        &rows(&[(1.0, -1.0); 5]),
+        &QpOutcome::Solved(vec![1e12]),
+    );
+    each_call(1.0, 0.0, &rows(&[(1.0, 1.0), (-1.0, 1.0)]), &none(true));
+    // a slack that is not finite
+    each_call(1.0, 2.0, &rows(&[(f64::MAX, 0.0)]), &none(false));
+    // a miss that the last look at a far `y` finds
+    let far = Counted {
+        rows: rows(&[(1.0, 1.1e12)]),
+        skips: true,
+        built: AtomicUsize::new(0),
+    };
+    each_call(1.0, -1e12, &far, &none(false));
+    each_call(1.0, 0.0, &OneMore, &none(false));
+    each_call(0.0, 0.0, &rows(&[(0.0, 1.0)]), &QpOutcome::NotDefinite);
+}
+
+/// A stop set before the call ends it before the setup, which would refuse `G = [0]`.
+#[test]
+fn a_stop_set_before_the_call_reads_no_row() {
+    let stop = Stop::new();
+    stop.set();
+    let dense = square(1, &[0.0]);
+    let rows = SetsAt {
+        rows: &DenseRows::new(&dense, &[1.0]).unwrap(),
+        stop: &stop,
+        at: 0,
+        calls: AtomicUsize::new(0),
+    };
+    let out = super::dual_qp_until(&dense, &[0.0], &rows, 1e-13, &stop);
+    assert_eq!(out, Err(super::QpError::Stopped));
+    assert_eq!(rows.calls.into_inner(), 0);
+}
+
+/// The last look at a far `y` builds each row, and asks the stop before each.
+#[test]
+fn a_stop_ends_the_last_look_at_a_far_y() {
+    let c = Matrix::from_row_major(5, 1, vec![1.0; 5]).unwrap();
+    let rows = DenseRows::new(&c, &[-1.0; 5]).unwrap();
+    let run = |at| set_at(1.0, -1e12, &rows, at);
+    // the count of the slots, the scan, the count again, and the five rows
+    assert_eq!(run(0), (Ok(QpOutcome::Solved(vec![1e12])), 8));
+    for at in 1..=7 {
+        assert_eq!(run(at), (Err(super::QpError::Stopped), at), "{at}");
+    }
+}
+
 #[test]
 fn mismatched_dimensions_are_refused() {
     let gm = square(2, &[1.0, 0.0, 0.0, 1.0]);

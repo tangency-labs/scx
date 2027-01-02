@@ -363,8 +363,8 @@ fn largest(v: &[f64]) -> f64 {
 
 impl State {
     /// The method's steps over the held rows `C y >= b` (`C` `m x n`, row-major), a row taken as
-    /// violated only past its own rounding bound ([`violation`]). `stop` is asked once a scan of
-    /// them and once a row that leaves.
+    /// violated only past its own rounding bound ([`violation`]). `stop` is asked before and after
+    /// each scan of them and once a row that leaves.
     #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // the pin's one function
     fn run(
         &mut self,
@@ -397,6 +397,7 @@ impl State {
         };
         let max_steps = 50 * (m + n) + 1000;
         for _ in 0..max_steps {
+            stop.check().map_err(|_| QpError::Stopped)?;
             *steps = steps.saturating_add(1);
             // perf: SD89, every held row is read again at each step (thousands of steps over
             // thousands of rows on large degenerate programmes); the rows are summed four
@@ -588,8 +589,9 @@ pub fn dual_qp(gm: &Matrix, g: &[f64], rows: &impl QpRows, tol: f64) -> Result<S
     dual_qp_until(gm, g, rows, tol, &Stop::new())
 }
 
-/// [`dual_qp`], asking `stop` before each scan of `rows` and at each step of the dual method: the
-/// same bits while it is clear.
+/// [`dual_qp`], asking `stop` before the setup, before and after each scan of `rows`, at each step
+/// of the dual method and before each row of the last look at a far `y`, and again before any
+/// outcome but [`QpOutcome::Solved`]: the same bits while it is clear.
 ///
 /// # Errors
 /// As for [`dual_qp`], and [`QpError::Stopped`] where `stop` is found set.
@@ -604,9 +606,15 @@ pub fn dual_qp_until(
     if gm.num_rows() != n || gm.num_columns() != n {
         return Err(QpError::Dimensions);
     }
+    stop.check().map_err(|_| QpError::Stopped)?;
     let before = rows.rows_built();
     let mut work = QpWork::default();
     let outcome = solve(gm.as_slice(), g, rows, n, tol, &mut work, stop)?;
+    // the one way out for a programme without a solution, whatever ended it: a stop set by now is
+    // told, and not taken for what the programme came to
+    if !matches!(outcome, QpOutcome::Solved(_)) {
+        stop.check().map_err(|_| QpError::Stopped)?;
+    }
     work.rows_built = rows.rows_built().saturating_sub(before);
     Ok(Solve { outcome, work })
 }
@@ -647,21 +655,22 @@ fn near(y: &[f64]) -> bool {
 
 /// Whether each row of `rows` is met at `y` but for `tol` and [`LIMIT`], where
 /// [`QpRows::violated`] names none. At a `y` that is not [`near`], each row is built for it, those
-/// that `violated` skips too.
-fn shown(rows: &impl QpRows, y: &[f64], tol: f64) -> bool {
+/// that `violated` skips too, and `stop` is asked before each slot.
+fn shown(rows: &impl QpRows, y: &[f64], tol: f64, stop: &Stop) -> Result<bool> {
     if near(y) {
-        return true;
+        return Ok(true);
     }
     let mut row = Vec::new();
     for slot in 0..rows.slot_count() {
+        stop.check().map_err(|_| QpError::Stopped)?;
         let Some(b) = rows.row(slot, &mut row) else {
             continue;
         };
         if !kept(&row, b, y, tol) {
-            return false;
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 /// [`dual_qp`]'s rounds.
@@ -688,11 +697,12 @@ fn solve(
     for _ in 0..ROUNDS {
         stop.check().map_err(|_| QpError::Stopped)?;
         let mut violated = rows.violated(&y, tol, &taken)?;
+        stop.check().map_err(|_| QpError::Stopped)?;
         if violated.is_empty() {
             // an infinite `y` can meet a row, a NaN `tol` compares with no slack, and the rounding
             // of a far `y` can hide a miss of any size
             let finite = y.iter().all(|v| v.is_finite()) && !tol.is_nan();
-            return Ok(if finite && shown(rows, &y, tol) {
+            return Ok(if finite && shown(rows, &y, tol, stop)? {
                 QpOutcome::Solved(y)
             } else {
                 QpOutcome::Infeasible { proven: false }
