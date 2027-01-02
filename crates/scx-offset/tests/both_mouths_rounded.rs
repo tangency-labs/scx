@@ -21,7 +21,7 @@
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
@@ -40,20 +40,27 @@ const FIT: f64 = 2e-8;
 
 /// The bar with its cross hole, the seam of each turned by so many degrees about its axis.
 fn drilled(seams: [f64; 2]) -> Brep {
-    let [(bs, bc), (hs, hc)] = seams.map(|d| scx_num::fmath::sin_cos(d.to_radians()));
+    leaning(seams, 0.0, 60.0)
+}
+
+/// The same with the hole's axis leaning by `lean` degrees to +x and the bar `long`.
+fn leaning(seams: [f64; 2], lean: f64, long: f64) -> Brep {
+    let [(bs, bc), (hs, hc), (ls, lc)] =
+        [seams[0], seams[1], lean].map(|d| scx_num::fmath::sin_cos(d.to_radians()));
+    let axis = Vec3::new(ls, 0.0, lc);
     with_cx(|cx| {
         let along = Frame::new(
-            Point3::new(-30.0, 0.0, 0.0),
+            Point3::new(-0.5 * long, 0.0, 0.0),
             Vec3::X,
             Vec3::new(0.0, bc, bs),
         );
         let up = Frame::new(
-            Point3::new(0.0, 0.0, -20.0),
-            Vec3::Z,
-            Vec3::new(hc, hs, 0.0),
+            Point3::ORIGIN - axis * 30.0,
+            axis,
+            Vec3::new(hc * lc, hs, -hc * ls),
         );
-        let bar = scx_make::cylinder(&along.unwrap(), mm(14.0), mm(60.0), cx).unwrap();
-        let hole = scx_make::cylinder(&up.unwrap(), mm(5.0), mm(40.0), cx).unwrap();
+        let bar = scx_make::cylinder(&along.unwrap(), mm(14.0), mm(long), cx).unwrap();
+        let hole = scx_make::cylinder(&up.unwrap(), mm(5.0), mm(60.0), cx).unwrap();
         boolean(&bar.body, &hole.body, BooleanOp::Subtract, cx)
             .unwrap()
             .body
@@ -126,21 +133,26 @@ fn a_wall_moves_and_each_mouth_keeps_its_round() {
     }
 }
 
-/// How far from the bar's top, and from its bottom, the hole's wall begins.
+/// How far from the bar's top, and from its bottom, the hole's wall begins where it reaches farthest, read at
+/// 65 points of each edge: a vertex may stand anywhere on a rail.
 fn rail_depths(b: &Brep) -> Option<[f64; 2]> {
     let hole = b.faces().find(
         |f| matches!(f.surface(), Surface::Cylinder(c) if c.frame().z().as_vec().z.abs() > 0.5),
     )?;
-    let z = |e: EdgeId| Some(b.vertex(b.edge(e)?.ends()[0])?.point().z);
-    let all: Vec<f64> = hole.uses().filter_map(|u| z(u.edge().id())).collect();
+    let mut all: Vec<f64> = Vec::new();
+    for u in hole.uses() {
+        if let EdgeShape::Curve { curve, interval } = b.edge(u.edge().id())?.shape() {
+            all.extend((0..=64).map(|k| curve.point(interval.evaluate(f64::from(k) / 64.0)).z));
+        }
+    }
     let most = all.iter().copied().fold(f64::MIN, f64::max);
     let least = all.iter().copied().fold(f64::MAX, f64::min);
     Some([20.0 - most, 20.0 + least])
 }
 
 /// Wherever the seams are, the answer is the same: beside a mouth, through it, at the default places of a
-/// cylinder and a hole, and where the mouth shrinks clear of the bar's seam. (Where both seams end at one
-/// point of a mouth, bar 90 and hole 0, even one round alone is not taken off.)
+/// cylinder and a hole, where the mouth shrinks clear of the bar's seam, and where the seams of bar and hole
+/// end at one point of the sharp mouth, above or below, on either side of the hole.
 #[test]
 fn the_seams_may_stand_anywhere() {
     for seams in [
@@ -150,6 +162,9 @@ fn the_seams_may_stand_anywhere() {
         [35.128, 70.244],
         [-90.0, 217.0],
         [70.0, 180.0],
+        [90.0, 0.0],
+        [90.0, 180.0],
+        [-90.0, 180.0],
     ] {
         // the larger round above, then below: the volume is one, so the rails tell them apart
         for (above, below) in [(2.0, 1.5), (1.5, 2.0)] {
@@ -343,44 +358,124 @@ fn a_plane_that_leaves_the_ring_on_one_side_is_refused() {
     }
 }
 
-/// A block 50 by 50 by 40 with a ball of radius 13 hollowed out about its middle and a square duct 9 by 9
-/// from there to the top, the four edges between the two rounded `r`; the walls all moved out of the
-/// solid by `by`.
-fn ball_and_duct(by: f64, r: f64) -> Brep {
+/// A mouth alone rounded, the seams of bar and hole ending at one point of its edge: the round comes off
+/// and goes back, and the hole's wall keeps its seam whole.
+#[test]
+fn one_mouth_is_taken_off_where_two_seams_end_at_one_point() {
+    for (hole, by) in [(0.0, -0.5), (180.0, 0.5)] {
+        let body = fillet(&drilled([90.0, hole]), &[mouth(1.0)], 2.0);
+        // what the same part holds with its seams apart
+        let clear = fillet(&drilled([30.0, 75.0]), &[mouth(1.0)], 2.0);
+        for proofs in BOTH {
+            let tag = format!("hole {hole} by {by} {proofs:?}");
+            let [made, want] = [&body, &clear].map(|b| {
+                let walls = [face_at(b, WALLS[0])];
+                moved(b, &walls, by, proofs, &tag)
+            });
+            stands(&made, vol(&want), FIT, &tag);
+            assert_eq!(made.faces().count(), want.faces().count(), "{tag}");
+        }
+    }
+}
+
+/// Both mouths at one radius, the seams of bar and hole ending at one point of the upper one or both cutting
+/// it apart: each of its two pieces has the bar's ends on the other side, and both get the round back.
+#[test]
+fn both_mouths_alike_keep_their_rounds_where_two_seams_end() {
+    for seams in [[90.0, 0.0], [-90.0, 180.0], [90.0, 30.0]] {
+        let body = part(seams, 2.0, 2.0);
+        for (by, want) in [(-0.5, 34_199.691_008), (0.5, 35_086.855_266)] {
+            let tag = format!("{seams:?} by {by}");
+            let walls = [face_at(&body, WALLS[0])];
+            let made = moved(&body, &walls, by, Proofs::Sample, &tag);
+            stands(&made, want, FIT, &tag);
+        }
+    }
+}
+
+/// The hole leaning by 30 degrees, its upper mouth alone rounded, the bar's seam through that mouth: the
+/// same volume as with the seam clear of it.
+#[test]
+fn a_leaning_mouth_keeps_its_round_where_the_seam_cuts_it() {
+    let y = 5.0 * scx_num::fmath::sin(0.7);
+    let z = (196.0 - y * y).sqrt();
+    let (sin, cos) = scx_num::fmath::sin_cos(30_f64.to_radians());
+    let at = [z * sin / cos + 5.0 * scx_num::fmath::cos(0.7) / cos, y, z];
+    let [cut, clear] = [[90.0, 0.0], [0.0, 75.0]].map(|seams| {
+        let body = fillet(&leaning(seams, 30.0, 80.0), &[at], 2.0);
+        let wall = face_at(&body, [5.0 * cos, 0.0, -5.0 * sin]);
+        moved(&body, &[wall], -0.5, Proofs::Sample, "leaning")
+    });
+    stands(&cut, vol(&clear), FIT, "leaning");
+    assert_eq!(cut.faces().count(), clear.faces().count());
+}
+
+/// A block 50 by 50 by 40 with a ball of radius 13 hollowed out about its middle, its seam turned by so many
+/// degrees about z, and a square duct 9 by 9 from there to the top, the four edges between the two rounded 1.
+fn ball_and_duct(seam: f64) -> Brep {
     let cuboid = |half: [f64; 2], z: [f64; 2], cx: &mut Cx<'_>| {
         let at = Point3::new(-half[0], -half[1], z[0]);
         let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
         let size = [2.0 * half[0], 2.0 * half[1], z[1] - z[0]].map(mm);
         scx_make::block(&frame, size, cx).unwrap().body
     };
+    let (sin, cos) = scx_num::fmath::sin_cos(seam.to_radians());
+    let turned = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(cos, sin, 0.0)).unwrap();
     let body = with_cx(|cx| {
-        let block = cuboid([25.0 + by; 2], [-20.0 - by, 20.0 + by], cx);
-        let ball = scx_make::sphere(&Frame::WORLD, mm(13.0 - by), cx).unwrap();
-        let duct = cuboid([4.5 - by; 2], [2.0, 32.0], cx);
+        let block = cuboid([25.0; 2], [-20.0, 20.0], cx);
+        let ball = scx_make::sphere(&turned, mm(13.0), cx).unwrap();
+        let duct = cuboid([4.5; 2], [2.0, 32.0], cx);
         let hollow = boolean(&block, &ball.body, BooleanOp::Subtract, cx).unwrap();
         boolean(&hollow.body, &duct, BooleanOp::Subtract, cx)
             .unwrap()
             .body
     });
-    let (w, ball) = (4.5 - by, 13.0 - by);
-    // beside the edges' middles, where the ball's seam ends
-    let z = (ball * ball - w * w - 1.0).sqrt();
-    let picks = [[w, 1.0, z], [-1.0, w, z], [-w, -1.0, z], [1.0, -w, z]];
-    fillet(&body, &picks, r)
+    // beside the edges' middles, clear of every seam used here
+    let (w, y): (f64, f64) = (4.5, 1.3);
+    let z = (169.0 - w * w - y * y).sqrt();
+    let picks = [[w, y, z], [-y, w, z], [-w, -y, z], [y, -w, z]];
+    fillet(&body, &picks, 1.0)
 }
 
+/// What its shells hold: the solid less the one inside it, or the one outside it less the solid. Each by
+/// quadrature, without the kernel: the block less the ball and the duct's part past it, less four times
+/// what a round takes off one wall, the integral of `2 s asin(x / s)` over the piece of the plane through
+/// the x axis between the rolling ball's circle, the wall and the cavity, `s` the distance from that axis
+/// (the mitres lie in the planes `y = x` and `y = -x`).
+const DUCT: [(f64, f64); 4] = [
+    (-0.5, 7_515.542_002),
+    (-0.9, 13_376.854_407),
+    (-1.5, 21_921.361_860),
+    (1.0, 15_677.538_398),
+];
+
 /// Rounds wider than the wall beside a ball: moved in place two of them only touch where they end on it,
-/// so they come off together.
+/// so they come off together. The ball's seam may cut a round's edge anywhere.
 #[test]
 fn rounds_wider_than_the_wall_beside_a_ball_are_shelled() {
-    let body = ball_and_duct(0.0, 1.0);
-    for by in [-0.5, -0.9] {
-        let want = vol(&body) - vol(&ball_and_duct(by, 1.0 + by));
-        for proofs in BOTH {
-            let tag = format!("by {by} {proofs:?}");
-            let made = shelled(&body, by, proofs, &tag);
-            stands(&made, want, 1e-7, &tag);
+    for seam in [0.0, 30.0, 137.0, -90.0] {
+        let body = ball_and_duct(seam);
+        for (by, want) in DUCT {
+            for proofs in BOTH {
+                let tag = format!("seam {seam} by {by} {proofs:?}");
+                let made = shelled(&body, by, proofs, &tag);
+                stands(&made, want, 1e-7, &tag);
+            }
         }
+    }
+}
+
+/// The same with every face a net.
+#[test]
+fn rounds_on_a_spline_copy_of_ball_and_duct_are_shelled() {
+    for (seam, k) in [(0.0, 0), (30.0, 1)] {
+        let body = scx_bodyq::nurbs_twin(&ball_and_duct(seam), &[])
+            .unwrap()
+            .body;
+        let (by, want) = DUCT[k];
+        let tag = format!("copy, seam {seam} by {by}");
+        let made = shelled(&body, by, Proofs::Sample, &tag);
+        stands(&made, want, 1e-7, &tag);
     }
 }
 

@@ -3,7 +3,8 @@
 //! `SmFace::IdentifyFillet`): the module docs' fourth route, [`Identified::Sampled`].
 //!
 //! For each parameter direction in turn as the rails' direction, the face's surface's two
-//! boundary iso curves across it are the presumed rails. They must be distinct (a face
+//! boundary iso curves across it are the presumed rails, or where the net runs on past the face the iso
+//! curves its outermost corners stand on (not the pin's, which reads no such net as a round). They must be distinct (a face
 //! closed across its ribs is no round), and each must carry an outer-loop edge of the face
 //! that is manifold and proved tangent to the face across it, its midpoint within ten zones
 //! of the iso curve. The faces across those edges are the supports. The ribs (the iso curves
@@ -221,7 +222,7 @@ const fn vec(p: [f64; 3]) -> Vec3 {
     Vec3::new(p[0], p[1], p[2])
 }
 
-impl Reading<'_, '_> {
+impl<'a> Reading<'a, '_> {
     /// The iso curve where `axis` is `t`.
     fn iso(&self, axis: ParamAxis, t: f64) -> Result<Arc<NurbsCurve<3>>, LocalError> {
         Ok(Arc::new(self.s.iso(axis, t).map_err(SurfaceError::from)?))
@@ -239,10 +240,58 @@ impl Reading<'_, '_> {
         }
     }
 
+    fn face(&self) -> Result<Face<'a>, LocalError> {
+        self.body.face(self.f).ok_or_else(|| absent(self.f.into()))
+    }
+
+    /// The two iso curves across `axis` the face ends at: the net's own ends, or where the net runs on
+    /// past the face (an image over a box wider than the face, a net of an import) the ones its outermost
+    /// corners stand on. A rail runs along an iso curve, so its ends are on it. A net's end less than a rail's
+    /// reach beyond the corners is kept; so are both where a corner is written outside the net's domain.
+    /// A unit for each use.
+    fn boundaries(&mut self, axis: ParamAxis) -> Result<[Arc<NurbsCurve<3>>; 2], LocalError> {
+        let (lo, hi) = self.s.knot_vector(axis).ends();
+        let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+        for u in self
+            .face()?
+            .loops()
+            .next()
+            .into_iter()
+            .flat_map(|l| l.uses())
+        {
+            self.stop.check().map_err(|_| LocalError::Stopped)?;
+            self.budget
+                .charge(1)
+                .map_err(|_| LocalError::RailProjectionExhausted(self.f))?;
+            let at = u.start_uv();
+            let x = match axis {
+                ParamAxis::U => at.x,
+                ParamAxis::V => at.y,
+            };
+            (least, most) = (least.min(x), most.max(x));
+        }
+        let ends = [self.iso(axis, lo)?, self.iso(axis, hi)?];
+        if !(lo <= least && least < most && most <= hi) {
+            return Ok(ends);
+        }
+        let [mut low, mut high] = ends;
+        for (end, at) in [(&mut low, least), (&mut high, most)] {
+            let inner = self.iso(axis, at)?;
+            let mid = |c: &NurbsCurve<3>| c.point(c.domain().mid(), Approach::Above);
+            let (a, b) = (
+                mid(end).map_err(CurveError::from)?,
+                mid(&inner).map_err(CurveError::from)?,
+            );
+            if point(a).distance(point(b)) > RAIL_REACH * self.zone {
+                *end = inner;
+            }
+        }
+        Ok([low, high])
+    }
+
     /// The face read with its rails along `rail` (`identify_fillet_u_or_v`).
     fn one_way(&mut self, rail: ParamAxis) -> Result<Option<NurbsRound>, LocalError> {
-        let (lo, hi) = self.s.knot_vector(other(rail)).ends();
-        let rails = [self.iso(other(rail), lo)?, self.iso(other(rail), hi)?];
+        let rails = self.boundaries(other(rail))?;
         // The rails must be distinct: a round is not closed across its ribs.
         let [low, high] = &rails;
         let mid = point(
@@ -252,11 +301,7 @@ impl Reading<'_, '_> {
         if self.gap(high, mid)? < self.zone {
             return Ok(None);
         }
-        let face = self
-            .body
-            .face(self.f)
-            .ok_or_else(|| absent(self.f.into()))?;
-        let Some(outer) = face.loops().next() else {
+        let Some(outer) = self.face()?.loops().next() else {
             return Ok(None);
         };
         let mut candidates = Candidates::default();

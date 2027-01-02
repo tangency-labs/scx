@@ -41,7 +41,7 @@ use scx_surface::{Definition, Surface};
 
 use super::corner_turns::{self, Stars, Turn};
 use super::{
-    Carried, On, PIN_TANGENCY_DEG, Route, at_an_angle, creased_along, exact_radius, matched,
+    Carried, On, PIN_TANGENCY_DEG, Route, at_an_angle, creased_along, exact_radius, matched, nets,
     normal_at_middle, rules, stored_on, unsupported,
 };
 use crate::error::{BlendWhy, OffsetError};
@@ -76,7 +76,7 @@ pub(super) fn groups(
     cx: &mut Cx<'_>,
 ) -> Result<BTreeMap<FaceId, Carried>, OffsetError> {
     let mut out = BTreeMap::new();
-    // perf: a body with no stored round and no torus reads its faces' kinds and no more.
+    // perf: a body with no stored round and no torus reads its faces' kinds, and what [`nets::rings`] does.
     let mut any = false;
     let mut turns: BTreeMap<FaceId, Turn> = BTreeMap::new();
     for &f in asked.keys() {
@@ -88,7 +88,7 @@ pub(super) fn groups(
         }
     }
     if !any {
-        return Ok(out);
+        return nets::rings(body, asked, balance, cx);
     }
     let mut rails = Rails::default();
     let mut seen: BTreeMap<FaceId, Seen> = BTreeMap::new();
@@ -167,6 +167,10 @@ pub(super) fn groups(
             );
         }
     }
+    for (f, c) in nets::rings(body, asked, balance, cx)? {
+        corner_turns::pay(balance, cx)?;
+        out.entry(f).or_insert(c);
+    }
     Ok(out)
 }
 
@@ -223,60 +227,61 @@ impl<'b> Rails<'b> {
         Ok(creased_along(wall, rails.iter().copied()))
     }
 
-    /// The normals of `f` and `g` at the middle of an edge they share, each read on its own use
-    /// ([`super::rail_normal`]).
+    /// The normals of `f` and `g` at the middle of each edge they share, each read on its own use
+    /// ([`super::rail_normal`]). A seam of the one may cut their edge in two, and the two have their
+    /// uses in any order, so a pair is of one edge.
     ///
     /// # Errors
     ///
-    /// [`Self::of`]'s; [`BlendWhy::NoSection`] where they share no edge with a curve or one has no
-    /// normal there.
+    /// [`Self::of`]'s, with a unit for each use; [`BlendWhy::NoSection`] where they share no edge or
+    /// one has no normal there.
     fn normals(
         &mut self,
         body: &'b Brep,
         [f, g]: [FaceId; 2],
         balance: &mut Budget,
         cx: &mut Cx<'_>,
-    ) -> Result<[Vec3; 2], OffsetError> {
-        let mut normal = |on: FaceId, other: FaceId| {
-            let none = || unsupported(on, BlendWhy::NoSection);
-            let face = body.face(on).ok_or_else(none)?;
-            let rail = self.of(face, other, balance, cx)?.first().copied();
-            rail.and_then(|u| normal_at_middle(face, u))
-                .ok_or_else(none)
+    ) -> Result<Vec<[Vec3; 2]>, OffsetError> {
+        let none = |on: FaceId| move || unsupported(on, BlendWhy::NoSection);
+        let mut read = |on: FaceId, other: FaceId| {
+            let face = body.face(on).ok_or_else(none(on))?;
+            let mut at: BTreeMap<EdgeId, Vec3> = BTreeMap::new();
+            for u in self.of(face, other, balance, cx)?.to_vec() {
+                corner_turns::pay(balance, cx)?;
+                at.insert(
+                    u.edge().id(),
+                    normal_at_middle(face, u).ok_or_else(none(on))?,
+                );
+            }
+            if at.is_empty() {
+                Err(none(on)())
+            } else {
+                Ok(at)
+            }
         };
-        Ok([normal(f, g)?, normal(g, f)?])
+        let (of_f, of_g) = (read(f, g)?, read(g, f)?);
+        of_f.iter()
+            .map(|(e, m)| Ok([*m, *of_g.get(e).ok_or_else(none(g))?]))
+            .collect()
     }
 
     /// Whether `f` and `g` meet at an angle in the middle of every edge they share: the cosine of their
-    /// normals there, each read on its own use, is under `along`. A round around a wall in two halves
-    /// is two pieces that share two edges, so the edge must be the same for both.
+    /// normals there is under `along`. A round around a wall in two halves is two pieces that share two
+    /// edges.
     ///
     /// # Errors
     ///
-    /// [`Self::of`]'s, with a unit for each use; [`BlendWhy::NoSection`] where they share no edge or
-    /// one has no normal there.
+    /// [`Self::normals`]'s.
     fn apart(
         &mut self,
         body: &'b Brep,
-        [f, g]: [FaceId; 2],
+        faces: [FaceId; 2],
         along: f64,
         balance: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<bool, OffsetError> {
-        let mut normals = |on: FaceId, other: FaceId| {
-            let none = || unsupported(on, BlendWhy::NoSection);
-            let face = body.face(on).ok_or_else(none)?;
-            let mut at: BTreeMap<EdgeId, Vec3> = BTreeMap::new();
-            for u in self.of(face, other, balance, cx)?.to_vec() {
-                corner_turns::pay(balance, cx)?;
-                at.insert(u.edge().id(), normal_at_middle(face, u).ok_or_else(none)?);
-            }
-            if at.is_empty() { Err(none()) } else { Ok(at) }
-        };
-        let (of_f, of_g) = (normals(f, g)?, normals(g, f)?);
-        Ok(of_f
-            .iter()
-            .all(|(e, m)| of_g.get(e).is_some_and(|n| m.dot(*n).abs() < along)))
+        let normals = self.normals(body, faces, balance, cx)?;
+        Ok(normals.iter().all(|[m, n]| m.dot(*n).abs() < along))
     }
 }
 
@@ -347,7 +352,8 @@ fn read<'b>(
             };
             for g in [a, b] {
                 // Tangent to each side along its contact, or it is a wall and no round.
-                if at_an_angle(rails.normals(body, [f, g], balance, cx)?)
+                let normals = rails.normals(body, [f, g], balance, cx)?;
+                if normals.into_iter().any(at_an_angle)
                     || rails.creased(body, [f, g], balance, cx)?
                 {
                     return Ok(None);
@@ -391,7 +397,7 @@ fn read<'b>(
 }
 
 /// Whether `g` may be a round or a corner's patch, by its surface's kind.
-fn roundish(body: &Brep, g: FaceId) -> bool {
+pub(super) fn roundish(body: &Brep, g: FaceId) -> bool {
     body.face(g).is_some_and(|n| match n.surface() {
         Surface::Cylinder(_) | Surface::Torus(_) | Surface::Sphere(_) => true,
         Surface::Procedural(p) => matches!(p.definition(), Definition::Blend(_)),

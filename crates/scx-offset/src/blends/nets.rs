@@ -18,9 +18,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, EdgeId, Face, FaceId};
 use scx_local::blend::Recognised;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -30,10 +31,11 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use super::corner_turns::pay;
 use super::cuts::Meet;
 use super::{
-    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, cuts, identified, parted,
-    rail_middle, rail_normal, unsupported,
+    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, cuts, flat_opening, identified,
+    normal_at_middle, parted, rail_middle, rail_normal, unsupported,
 };
 use crate::margin::outward_sign;
 use crate::round_left::Left;
@@ -178,6 +180,217 @@ pub(super) fn picked(
         }
     }
     Ok(out)
+}
+
+/// The normals of faces at the middles of their edges, a face read once.
+#[derive(Default)]
+struct Middles(BTreeMap<FaceId, BTreeMap<EdgeId, Option<Vec3>>>);
+
+impl Middles {
+    /// For each face across an edge of `f`, whether the two are smooth with each other in the middle of
+    /// every edge they share, within the pin's tangency. A middle that is not read is not smooth.
+    ///
+    /// # Errors
+    ///
+    /// A stop or a spent budget: a unit for each use read and each fin.
+    fn smooth(
+        &mut self,
+        body: &Brep,
+        f: FaceId,
+        balance: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<BTreeMap<FaceId, bool>, OffsetError> {
+        let mut out = BTreeMap::new();
+        for u in body.face(f).into_iter().flat_map(Face::uses) {
+            for g in u.edge().fins().map(|n| n.face) {
+                pay(balance, cx)?;
+                if g == f {
+                    continue;
+                }
+                let e = u.edge().id();
+                let (m, n) = (
+                    self.at(body, f, e, balance, cx)?,
+                    self.at(body, g, e, balance, cx)?,
+                );
+                let along = m.zip(n).is_some_and(|(m, n)| !at_an_angle([m, n]));
+                *out.entry(g).or_insert(true) &= along;
+            }
+        }
+        Ok(out)
+    }
+
+    fn at(
+        &mut self,
+        body: &Brep,
+        f: FaceId,
+        e: EdgeId,
+        balance: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Vec3>, OffsetError> {
+        if let Some(of) = self.0.get(&f) {
+            return Ok(of.get(&e).copied().flatten());
+        }
+        let mut of = BTreeMap::new();
+        if let Some(face) = body.face(f) {
+            for u in face.uses() {
+                pay(balance, cx)?;
+                of.insert(u.edge().id(), normal_at_middle(face, u));
+            }
+        }
+        let found = of.get(&e).copied().flatten();
+        self.0.insert(f, of);
+        Ok(found)
+    }
+}
+
+/// The net rounds of a body offset whole that meet in mitres, two of them on a curved wall both roll
+/// on, as [`super::mitred`] takes such rings where they are tori (rounds between a ball and the walls of
+/// a duct, all on spline copies, issue 2830): moved in place two of them only touch where they end on
+/// that wall. Each goes back at its own radius once offset. A group is left where it is when a face
+/// beside its ends is smooth with one of it, or is a round that is no net, or where one of it, or a
+/// face it rolls on, is not asked at the distance of the others.
+///
+/// **Cost.** perf: two normals for each edge of an asked net, and `identify`'s sampled test on those nets
+/// alone that meet another at an angle beside a curved wall both are smooth with.
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+pub(super) fn rings(
+    body: &Brep,
+    asked: &BTreeMap<FaceId, Length>,
+    balance: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<BTreeMap<FaceId, Carried>, OffsetError> {
+    let mut out = BTreeMap::new();
+    let (mut read, mut middles) = (Read::new(), Middles::default());
+    let mut flat: BTreeMap<FaceId, bool> = BTreeMap::new();
+    let mut seen: BTreeSet<FaceId> = BTreeSet::new();
+    for (&f, &d) in asked {
+        pay(balance, cx)?;
+        if d.mm() == 0.0 || !is_net(body, f) || seen.contains(&f) {
+            continue;
+        }
+        let of = middles.smooth(body, f, balance, cx)?;
+        let mut starts = false;
+        for (&g, &along) in &of {
+            pay(balance, cx)?;
+            starts |= !along
+                && is_net(body, g)
+                && asked.get(&g) == Some(&d)
+                && curved_between(body, &of, g, (&mut middles, &mut flat), balance, cx)?;
+        }
+        if !starts {
+            continue;
+        }
+        // all that meet it, and those that meet them
+        let mut group: Vec<(FaceId, Round)> = Vec::new();
+        let (mut whole, mut rings) = (true, false);
+        let mut todo = vec![f];
+        let mut member = BTreeSet::from([f]);
+        while let Some(x) = todo.pop() {
+            pay(balance, cx)?;
+            let Some(r) = rolled(body, x, (asked, d), &mut read, balance, cx)? else {
+                whole = false;
+                break;
+            };
+            group.push((x, r));
+            let of = middles.smooth(body, x, balance, cx)?;
+            for (&n, &along) in &of {
+                pay(balance, cx)?;
+                if r.supports.contains(&n) {
+                    continue;
+                }
+                let other = rolled(body, n, (asked, d), &mut read, balance, cx)?;
+                let Some(other) = other else {
+                    // a wall it ends against, or what it runs on into
+                    whole &= !along && !super::mitred::roundish(body, n);
+                    continue;
+                };
+                if other.supports.contains(&x) {
+                    continue;
+                }
+                let shared: Vec<FaceId> = r
+                    .supports
+                    .into_iter()
+                    .filter(|s| other.supports.contains(s))
+                    .collect();
+                let &[on] = &shared[..] else {
+                    whole = false;
+                    continue;
+                };
+                whole &= !along;
+                rings |= !flat_opening(body, on, &mut flat, balance, cx)?;
+                if member.insert(n) {
+                    todo.push(n);
+                }
+            }
+        }
+        seen.extend(member);
+        if !(whole && rings) {
+            continue;
+        }
+        // all of them or none
+        let mut made = Some(BTreeMap::new());
+        for (x, r) in group {
+            pay(balance, cx)?;
+            let back = halted(cx.metered(balance, |cx| carried(body, x, r, (asked, true), cx)))?;
+            made = made.zip(back).map(|(mut made, c)| {
+                made.insert(x, Carried { picked: false, ..c });
+                made
+            });
+        }
+        out.extend(made.into_iter().flatten());
+    }
+    Ok(out)
+}
+
+/// What was read, or `None` for a refusal, which is no answer about the group: the other routes judge it.
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+fn halted<T>(read: Result<T, OffsetError>) -> Result<Option<T>, OffsetError> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// [`round`] of a net asked at `d` with both the faces it rolls on, and on one face a side.
+fn rolled(
+    body: &Brep,
+    f: FaceId,
+    (asked, d): (&BTreeMap<FaceId, Length>, Length),
+    read: &mut Read,
+    balance: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Round>, OffsetError> {
+    let found = halted(cx.metered(balance, |cx| round(body, f, asked, read, cx)))?.flatten();
+    Ok(found.filter(|r| !r.split && asked.get(&f) == Some(&d) && both_asked(*r, d, asked)))
+}
+
+/// Whether a curved face is smooth with both a net, whose neighbours are `of`, and with `g`.
+fn curved_between(
+    body: &Brep,
+    of: &BTreeMap<FaceId, bool>,
+    g: FaceId,
+    (middles, flat): (&mut Middles, &mut BTreeMap<FaceId, bool>),
+    balance: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    for (on, along) in middles.smooth(body, g, balance, cx)? {
+        pay(balance, cx)?;
+        if along && of.get(&on) == Some(&true) && !flat_opening(body, on, flat, balance, cx)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_net(body: &Brep, f: FaceId) -> bool {
+    matches!(body.face(f).map(Face::surface), Some(Surface::Nurbs(_)))
 }
 
 /// Whether both the faces `r` rolls on are asked by `d`.
@@ -461,7 +674,6 @@ mod tests {
 
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Document, EdgeShape};
-    use scx_num::error::ErrorKind;
     use scx_num::frame::Frame;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
@@ -727,5 +939,85 @@ mod tests {
                 assert_eq!(away_from_centre(&b, round, support, cx), Ok(1.0));
             }
         });
+    }
+
+    /// A spline copy of a block with a ball of 13 hollowed out and a square duct 9 by 9 from it to the top,
+    /// the four edges between the two rounded 1: its rounds, each on the ball and on a wall of the duct,
+    /// meet in mitres on the ball.
+    fn rings_on_a_ball() -> Brep {
+        use scx_boolean::{BooleanOp, boolean};
+        with_cx(None, &Stop::new(), |cx| {
+            let mut cuboid = |w: f64, z: [f64; 2], cx: &mut Cx<'_>| {
+                let at = Frame::new(Point3::new(-w, -w, z[0]), Vec3::Z, Vec3::X).unwrap();
+                let size = [2.0 * w, 2.0 * w, z[1] - z[0]].map(Length::from_mm);
+                scx_make::block(&at, size, cx).unwrap().body
+            };
+            let (block, duct) = (
+                cuboid(25.0, [-20.0, 20.0], cx),
+                cuboid(4.5, [2.0, 32.0], cx),
+            );
+            let ball = scx_make::sphere(&Frame::WORLD, Length::from_mm(13.0), cx).unwrap();
+            let hollow = boolean(&block, &ball.body, BooleanOp::Subtract, cx).unwrap();
+            let sharp = boolean(&hollow.body, &duct, BooleanOp::Subtract, cx).unwrap();
+            let sharp = sharp.body;
+            let ball =
+                |f: FaceId| matches!(sharp.face(f).map(Face::surface), Some(Surface::Sphere(_)));
+            let edges = sharp.edges().filter(|e| {
+                // (not the ball's seam, nor its collapsed edge)
+                let on: Vec<FaceId> = e.fins().map(|n| n.face).collect();
+                on.len() == 2 && on.iter().filter(|f| ball(**f)).count() == 1
+            });
+            let ask = scx_blend::BlendAsk {
+                edges: edges.map(scx_brep::Edge::id).collect(),
+                size: AskSize::Radius(Length::from_mm(1.0)),
+                section: Section::Circle,
+            };
+            let round = scx_blend::blend(&sharp, &[ask], cx).unwrap().done.body;
+            scx_bodyq::nurbs_twin(&round, &[]).unwrap().body
+        })
+    }
+
+    /// The four rounds are taken together, each at its own radius less the wall, and not where one face
+    /// they roll on is asked at another distance. The read is paid: with one unit less than it takes, or
+    /// with the stop set, it ends in that error.
+    #[test]
+    fn net_rings_that_meet_on_a_ball_are_one_group_and_paid_for() {
+        let body = rings_on_a_ball();
+        let all = |d: f64| -> BTreeMap<FaceId, Length> {
+            body.faces().map(|f| (f.id(), Length::from_mm(d))).collect()
+        };
+        let run = |asked: &BTreeMap<FaceId, Length>, limit: u64, stop: &Stop| {
+            let mut balance = Budget::new(limit);
+            let got = with_cx(None, stop, |cx| rings(&body, asked, &mut balance, cx));
+            (got, balance.used())
+        };
+        let go = Stop::new();
+        let (got, used) = run(&all(-0.5), u64::MAX, &go);
+        let got = got.unwrap();
+        assert_eq!(got.len(), 4);
+        for c in got.values() {
+            let Route::Exact(Some(r)) = c.route else {
+                panic!("{:?}", c.route);
+            };
+            assert!(
+                (r.mm() - 0.5).abs() < 1e-9 && c.linked && !c.picked,
+                "{c:?}"
+            );
+        }
+        assert_eq!(run(&all(-0.5), used, &go).0.unwrap().len(), 4);
+        for limit in [0, 1, used / 2, used - 1] {
+            let e = run(&all(-0.5), limit, &go).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+        }
+        let stopped = Stop::new();
+        stopped.set();
+        let (e, spent) = run(&all(-0.5), u64::MAX, &stopped);
+        assert!(matches!(e, Err(OffsetError::Stopped)), "{e:?}");
+        assert_eq!(spent, 0);
+        for on in got.values().next().unwrap().supports {
+            let mut asked = all(-0.5);
+            asked.insert(on, Length::from_mm(-0.4));
+            assert!(run(&asked, u64::MAX, &go).0.unwrap().is_empty());
+        }
     }
 }

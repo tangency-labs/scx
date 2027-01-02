@@ -198,7 +198,7 @@ fn close(
             for q in reached(work, c, over, old, s)? {
                 let mut held = false;
                 for p in ring.iter().filter(|p| p.face == *f) {
-                    held = held || p.param(work, q)?.is_some();
+                    held = held || p.ends_at(work, q) || p.param(work, q)?.is_some();
                 }
                 if held && best.is_none_or(|p| q.distance(old) < p.distance(old)) {
                     best = Some(q);
@@ -827,6 +827,14 @@ fn inside(
 }
 
 impl Piece {
+    /// Whether it starts or stops at `q`: where a seam of the cap runs on to the very point a seam of the
+    /// wall does (issue 2828), rounding puts the foot of the one a hair past the piece's end.
+    fn ends_at(&self, work: &Work<'_, '_>, q: Point3) -> bool {
+        [self.ivl.min(), self.ivl.max()]
+            .into_iter()
+            .any(|t| self.curve.point(t).distance(q) <= work.tol)
+    }
+
     /// The parameter `q` stands at, `None` off the piece.
     fn param(&self, work: &mut Work<'_, '_>, q: Point3) -> Result<Option<f64>, LocalError> {
         let inv = work.foot_on(&self.curve, q)?;

@@ -4976,6 +4976,51 @@ fn rails_round<T: Copy>(
     Some(if front { [b, a] } else { [a, b] })
 }
 
+/// The two faces of `stays` that the edges `f` shares with `blend` stand between in `f`'s loops, in the
+/// order [`rails_round`] gives. `None` where the same one is on both sides of each, or where two of the
+/// edges tell different pairs or orders. Each loop is walked three times, however many edges there are.
+fn between(
+    f: scx_brep::Face<'_>,
+    blend: FaceId,
+    stays: impl Fn(FaceId) -> bool,
+) -> Option<[FaceId; 2]> {
+    let mut told: Option<[FaceId; 2]> = None;
+    for lp in f.loops() {
+        // for each use, whether it is beside the blend, and the face across it that stays
+        let on: Vec<(bool, Option<FaceId>)> = lp
+            .uses()
+            .map(|u| {
+                let across = || u.edge().fins().map(|n| n.face).filter(|&g| g != f.id());
+                (across().any(|g| g == blend), across().find(|&g| stays(g)))
+            })
+            .collect();
+        // the nearest that stays before each use, round the loop's end
+        let mut last = on.iter().rev().find_map(|(_, g)| *g);
+        // the one before the edges beside the blend met since
+        let mut open: Option<FaceId> = None;
+        let (mut found, mut first) = (Vec::new(), None);
+        for (beside, stands) in on {
+            if beside && stands.is_none() {
+                open = last;
+            }
+            if let Some(g) = stands {
+                first = first.or(Some(g));
+                found.extend(open.take().map(|b| [b, g]));
+                last = Some(g);
+            }
+        }
+        found.extend(open.zip(first).map(|(b, g)| [b, g]));
+        for pair in found.into_iter().filter(|[a, b]| a != b) {
+            if *told.get_or_insert(pair) != pair {
+                return None;
+            }
+        }
+    }
+    let [a, b] = told?;
+    let front = f.shell(scx_brep::FaceSide::Front).region().is_solid();
+    Some(if front { [b, a] } else { [a, b] })
+}
+
 /// Whether two end edges stand at different ends of one blend, as [`rails_round`] reads them: one
 /// runs from the first support's rail to the second's, the other from the second's to the first's.
 fn other_end(old: Option<[usize; 2]>, new: Option<[usize; 2]>) -> bool {
@@ -5135,7 +5180,8 @@ fn left_by(
 /// `c` was at. Round a support's loop `c` stood between two faces: at its own place the new edge
 /// comes between them the same way round, at the far end the other way round. Faces that go with
 /// the blend or are new to the loop are passed over. Where neither support tells (its loop has
-/// one other face, or none), an edge beside `c`'s own stretch is at its end ([`beside_own`]);
+/// one other face, or none, or a seam cuts the contact of `c` and the pieces stand the other way round
+/// from each other, issue 2828), an edge beside `c`'s own stretch is at its end ([`beside_own`]);
 /// after that the caller asks the supports' seams ([`ended`]).
 /// `None` where that does not tell either, or the supports tell different things.
 fn at_own_end(
@@ -5147,14 +5193,7 @@ fn at_own_end(
 ) -> Option<bool> {
     let own = |s: FaceId| -> Option<bool> {
         let old = was.body.face(s)?;
-        let [before, after] = old
-            .uses()
-            .map(scx_brep::Use::edge)
-            .filter(|r| r.fins().any(|n| n.face == c.face))
-            .find_map(|r| rails_round(old, r.id(), |f| (!was.gone.contains(&f)).then_some(f)))?;
-        if before == after {
-            return None;
-        }
+        let [before, after] = between(old, c.face, |f| !was.gone.contains(&f))?;
         let sides = [before, after].map(|f| went_to(moved, changes, f));
         let new = went_to(moved, changes, s).into_iter().find_map(|f| {
             rails_round(moved.face(f)?, e, |g| {
