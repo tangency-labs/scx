@@ -21,7 +21,7 @@
 
 use core::fmt;
 
-use scx_num::de_casteljau::part_by;
+use scx_num::de_casteljau::{part_by, point_by};
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
@@ -489,9 +489,25 @@ impl Seg2 {
     }
 }
 
-/// The point at `t` on the Bézier with control points `pts`.
+/// The point at `t` on the Bézier with control points `pts`, at most [`MAX_BEZIER_CTRL`]: where
+/// its part up to `t` ends ([`sub_bezier`]), to the bit. At 0 and 1 the curve's own end.
+// perf: on the stack, as the part itself would take three vectors for its one last point.
 fn end_of_part(pts: &[Point2], t: f64) -> Option<Point2> {
-    sub_bezier(pts, 0.0, t).last().copied()
+    if t == 0.0 {
+        return pts.first().copied();
+    }
+    if t == 1.0 {
+        return pts.last().copied();
+    }
+    let mut held = [Point2::new(0.0, 0.0); MAX_BEZIER_CTRL];
+    let row = held.get_mut(..pts.len())?;
+    row.copy_from_slice(pts);
+    point_by(row, |a, b| toward(a, b, t)).copied()
+}
+
+/// The step of de Casteljau's algorithm from `a` to `b` at `t`.
+fn toward(a: &Point2, b: &Point2, t: f64) -> Point2 {
+    Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
 }
 
 fn arc_point(centre: Point2, radius: f64, angle: f64) -> Option<Point2> {
@@ -938,7 +954,5 @@ pub fn simple_loops<K: Clone, T: Clone>(
 /// de Casteljau's algorithm ([`part_by`]): an end of the curve, at 0 or 1, stays as it is.
 #[must_use]
 pub fn sub_bezier(pts: &[Point2], s0: f64, s1: f64) -> Vec<Point2> {
-    part_by(pts, [s0, s1], |a, b, t| {
-        Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
-    })
+    part_by(pts, [s0, s1], toward)
 }
