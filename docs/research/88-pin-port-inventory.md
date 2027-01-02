@@ -182997,3 +182997,28 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 
 - sampled: as before (`SurfaceHealth`). retries: none. slow-downs: none seen. splits: none. solidcore bugs: none.
 - Tests: `thicken_loose_rim.rs` (`a_rim_with_joints_a_rounding_apart_gets_a_wall_without_tiny_spans`).
+
+## PF14087 as built (01-01): the shell of a round bar with a hole across it
+
+- **Was.** A bar of radius 20, 30 high, with a hole of radius 4 across it at y = 12, z = 28, open at the large piece of its top: refused from a wall
+  of 2 on, and open at both pieces it came out 2869 too heavy at 2, without a word. A hole of radius `b` whose axis passes the bar's at `d`
+  meets its side in two curves while `d + b < r`, and in one past that. The moved walls have `d + b + 2 t` against `r`, so a wall may take
+  the one kind to the other. The offset face by face keeps the body's edges and has none for that. The feature split
+  (`features.rs`) knew a notch only of two faces or more, so it had no feature to take off.
+- **Now.** Where a hollow cylinder's moved wall touches the moved side or comes out of it at a
+  place both faces reach (`CrossHoles`, `Bore::comes_out`, closed form), that hole is a notch of its own (`notches`) and the split the
+  shell's only route, chosen before any offset and before bores that meet. No other lone hollow is a notch: that took other shells off their route.
+  That holds for the body, for it without its thin pins (`thin.rs`) and without the rounds the wall uses up (`drop.rs`).
+  A closed piece of an opened side may have arcs of an ellipse in its outline, as a leaning hole leaves (`plane_loops_reading`).
+- **A touch** of the two walls under the moved top leaves the hollow touching itself in one point. It is built, with the `Pinched` warning and the
+  full check's `VertexNotManifold`.
+- **Spline copies.** With the hole through the side alone they build. Where it divides the top they are refused (`GapDoesNotClose`): each piece
+  is read off its own net, an ulp or two from the other, and the deletion joins exact planes alone. Reading planes a rounding apart as one
+  in every deletion was tried and taken out: it joined two far ends of a mitred elbow that lie in one plane, for a wrong body.
+- **Left, as on the base.** Other changes of kind are still refused (`TopologyChanges`): a hole whose moved wall reaches the floor's moved face
+  (z = 6), a wall a hair short of the touch (1.9999), a hole that barely opens the top.
+- **Refused by name:** a moved hole that touches the moved floor or the opening's plane along a line (the Boolean's `NonManifold`).
+- solidcore's route: its offset is merged with itself (`SmMerge::PiecewiseMerge`). The split stands for it here (`PF1491`).
+- sampled: no new site. retries: none new; these shells no longer carry `ScxRetry`. splits: none.
+- `perf:` every inward sharp shell pays a look at each face, and at the edges of each hollow cylinder.
+- Tests: `shell_cross_hole.rs`; the volumes wanted are integrals over the sizes.

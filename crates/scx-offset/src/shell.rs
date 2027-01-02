@@ -2745,13 +2745,33 @@ fn hollow_whole(
             return by_boolean(outer, &other, t, Report::empty(0), cx);
         }
     }
+    // Holes that touch are read first: theirs is the feature split, with either join (row `PF12294`).
+    let read = crate::features::touching(body, opened, t, look, cx)?;
+    // A hole across a round bar that comes out of its side with this wall: the feature split is the
+    // shell's route (row `PF14087`, `crate::features`), and bores that meet are split with it. Thin pins
+    // come off first, as after an offset's refusal (`crate::thin`).
+    // perf: a look at every face for a hollow cylinder, and at its edges for a round side.
+    if read.is_none()
+        && join == Join::Extend
+        && let Some(cross) = crate::features::CrossHoles::of(body, opened, t, look, cx)?
+    {
+        let pins = shell_without_pins(body, opened, outer, thickness, None, look, cx)?;
+        if let Some(done) = pins {
+            return Ok(done);
+        }
+        return tried.next(0, cx, |cx| {
+            let other = (cross.cavity(body, opened, thickness, look, cx))
+                .map_err(|e| wall(e, thickness, body))?;
+            by_boolean(outer, &other, t, Report::empty(0), cx)
+        });
+    }
     // Bores whose grown interiors are proved to overlap: the feature split is the shell's
     // route, and handles their common material (row `PF7690`, `crate::features`). A body with
     // a pin has a concave foot and is not read here: the pin comes off first, below.
-    // So it is for holes that touch, with either join (row `PF12294`).
-    let read = crate::features::touching(body, opened, t, look, cx)?;
     if read.is_some()
-        || (t < 0.0 && join == Join::Extend && crate::features::bores_meet(body, opened, t, cx)?)
+        || (t < 0.0
+            && join == Join::Extend
+            && crate::features::bores_meet(body, opened, t, look, cx)?)
     {
         return crate::features::shell_by_features(
             body, read, opened, outer, thickness, join, look, cx,

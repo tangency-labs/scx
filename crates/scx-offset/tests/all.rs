@@ -342,6 +342,7 @@ mod shell_chamfer_corner;
 mod shell_closed_tunnel;
 mod shell_corner_lobes;
 mod shell_covered_pick;
+mod shell_cross_hole;
 mod shell_crossing_bosses;
 mod shell_crossing_slots;
 mod shell_cut_ball;

@@ -4365,18 +4365,44 @@ pub(crate) fn plane_loops(
     x: Vec3,
     y: Vec3,
 ) -> Option<Vec<Vec<Segment>>> {
-    plane_loops_reading(face, o, x, y, None)
+    plane_loops_reading(face, o, x, y, None, false)
+}
+
+/// Pays for a reading of the outline of `face` ([`plane_loops_reading`]): loop by loop its edges, and
+/// the control points of a NURBS one before they are read.
+pub(crate) fn pay_outline(
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    for lp in face.loops() {
+        for u in lp.uses() {
+            let poles = match u.edge().shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(c),
+                    ..
+                } => c.points().len(),
+                _ => 0,
+            };
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            let units = 1 + u64::try_from(poles).unwrap_or(u64::MAX - 1);
+            budget.charge(units).map_err(|_| OffsetError::Exhausted)?;
+        }
+    }
+    Ok(())
 }
 
 /// [`plane_loops`], a NURBS edge of any degree also read as the circular arc it is
 /// proved within `arc_tol` of ([`Curve::runs_along_arc`], the pin's `create_analytic_curve`
 /// read-back; a section curve fitted on a net is a cubic), its proved distance held as the arc's own ([`Segment::held_on_circle`]).
+/// Arcs of an ellipse are read with `ellipses`, for a caller that makes walls of them; a whole one is not.
 pub(crate) fn plane_loops_reading(
     face: Face<'_>,
     o: Point3,
     x: Vec3,
     y: Vec3,
     arc_tol: Option<f64>,
+    ellipses: bool,
 ) -> Option<Vec<Vec<Segment>>> {
     let z = x.cross(y);
     let at = |p: Point3| Point2::new((p - o).dot(x), (p - o).dot(y));
@@ -4433,6 +4459,22 @@ pub(crate) fn plane_loops_reading(
                             .max(acc(u.end().accuracy()));
                         Segment::arc(centre, at(s), at(e), sense).held_on_circle(held)
                     }
+                }
+                EdgeShape::Curve {
+                    curve: Curve::Ellipse(c),
+                    ..
+                } if ellipses && u.start().id() != u.end().id() => {
+                    let (f, a) = (c.frame(), c.semi_x().mm());
+                    let major = f.x().as_vec() * a;
+                    let turn = f.z().as_vec().dot(z) * c.sense().sign() * u.sense().sign();
+                    let sense = if turn > 0.0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    };
+                    let major = Vec2::new(major.dot(x), major.dot(y));
+                    let ratio = c.semi_y().mm() / a;
+                    Segment::ellipse(at(f.origin()), major, ratio, [at(s), at(e)], sense)
                 }
                 _ => return None,
             };

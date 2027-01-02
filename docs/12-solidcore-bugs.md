@@ -11492,3 +11492,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin b30d8bc706, run in the case lab on the same part with its front a sweep): 14.574159 without the ball and 14.569822 with it, valid, the round cut off at the roof in a sharp edge.
 - scx: 14.398575 with and without the ball. Until #4726 the ball gave 14.569824.
 - Row: PF13998. Evidence: scx-blend `tests/bitten_round.rs`.
+
+### `shell-of-a-bar-with-a-hole-open-at-both-top-pieces-refused`
+
+**A round bar with a hole across its top is not shelled with both pieces of the top open where the hole's moved wall touches the bar's moved side.**
+
+- Input: a bar of radius 20, 30 high, less a hole of radius 4 along x at y = 12, z = 28 or 27; shelled inward by 2, both pieces of the top open.
+- Truth, integrated from the sizes: 9942.412894 and 10020.949643.
+- solidcore (pin b30d8bc706, run): refuses both. Open at the large piece alone it builds 9943.203636 and 10025.053099.
+- scx: both, with a `Pinched` warning: the hollow touches itself in one point. Up to 0.11.0 it gave 12811.535092 and 12890.071841, which is wrong.
+- Row: PF14087. Evidence: scx-offset `tests/shell_cross_hole.rs`.
