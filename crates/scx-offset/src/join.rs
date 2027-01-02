@@ -217,9 +217,9 @@ pub(crate) fn offset_beside(
     let mut all = asks.to_vec();
     for s in &kept.strips {
         // (an offset turns no face, so each has its distance)
-        let out = s.out.ok_or_else(|| {
-            OffsetError::Local(LocalError::Defect(scx_local::LocalDefect::Boundary))
-        })?;
+        let out = s
+            .out
+            .ok_or_else(|| OffsetError::Local(LocalError::Defect(LocalDefect::Boundary)))?;
         all.push((s.face, out));
     }
     let asks = all.as_slice();
