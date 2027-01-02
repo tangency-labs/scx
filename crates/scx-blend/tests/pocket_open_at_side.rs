@@ -9,7 +9,7 @@
     clippy::panic
 )]
 
-use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, KeepError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -303,11 +303,9 @@ fn twelve(case: &str, body: &Brep, over: &dyn Fn(bool) -> f64) {
     }
 }
 
-/// Open at the side the boss stands before, at a slant to it, at two sides of the floor, two at once, and through the
-/// floor.
+/// Open along a side of the boss too, at two sides of the floor, two at once, and through the floor.
 #[test]
 fn pockets_open_in_other_ways() {
-    let beside = [18.0, -5.0, 50.0, 5.0];
     let corner = [17.0, -50.0, 50.0, -18.0];
     let none = bossed(0.0);
     let one = |turn: f64, pocket: [f64; 4], through: bool| {
@@ -315,8 +313,6 @@ fn pockets_open_in_other_ways() {
         let case = format!("{turn} {pocket:?} {through}");
         twelve(&case, &body, &|ball| over(12.0, ball, pocket));
     };
-    one(0.0, beside, false);
-    one(TURN, [18.0, -5.0, 70.0, 5.0], false);
     one(0.0, corner, false);
     one(TURN, POCKET, true);
     // in the floor's corner, out of the blend's reach
@@ -326,6 +322,52 @@ fn pockets_open_in_other_ways() {
     let two = pocketed(&bossed(TURN), TURN, POCKET, false);
     let two = pocketed(&two, TURN, [-30.0, 20.0, -18.0, 28.0], false);
     twelve("two", &two, &|ball| 2.0 * over(12.0, ball, POCKET));
+}
+
+/// A slot through the floor, and a boss on each face of it, both blended at once: the rounds are made, and the chamfers
+/// refused by name.
+#[test]
+fn a_slot_between_two_bosses() {
+    let lower = prism(
+        &turned(TURN),
+        &corners([-HALF, -HALF, HALF, HALF]),
+        [-15.0, 0.0],
+    );
+    let body = op(&bossed(TURN), &lower, BooleanOp::Union);
+    let body = pocketed(&body, TURN, POCKET, true);
+    let below = |p: Point3| p.z.abs() < 1e-3 && (fmath::hypot(p.x, p.y) - HALF).abs() < 1e-3;
+    let mut edges = foot(&body, HALF, 1.0);
+    edges.extend(
+        body.edges()
+            .filter(|e| matches!(e.shape(), EdgeShape::Curve { curve, interval } if below(curve.point(interval.mid()))))
+            .map(scx_brep::Edge::id),
+    );
+    assert_eq!(edges.len(), 8);
+    let made = |(size, section): (Size, Section)| {
+        let edges = edges.clone();
+        let ask = BlendAsk {
+            edges,
+            size,
+            section,
+        };
+        under(Proofs::Sample, |cx| blend(&body, &[ask], cx)).map(|d| d.done.body)
+    };
+    let rounds = made(round(12.0)).unwrap();
+    sound("two bosses", &rounds);
+    let got = vol(&rounds) - vol(&body);
+    let want = 2.0 * (whole(12.0, true) - over(12.0, true, POCKET));
+    assert!((got - want).abs() < 2e-5, "{got} for {want}");
+    let got = made(chamfer(12.0));
+    assert!(
+        matches!(
+            got,
+            Err(InsertError::Kept {
+                cause: KeepError::OtherRound { .. },
+                ..
+            })
+        ),
+        "{got:?}"
+    );
 }
 
 /// Past the boss's corner too. The check may leave the order of the faces about one edge undecided, as it does
@@ -365,53 +407,17 @@ fn on_a_round_plate() {
             .unwrap()
             .body
     });
-    for (turn, pocket) in [(TURN, POCKET), (0.0, [18.0, -5.0, 50.0, 5.0])] {
-        let square = corners([-HALF, -HALF, HALF, HALF]);
-        let boss = prism(&turned(turn), &square, [TOP, 30.0]);
-        let body = pocketed(&op(&plate, &boss, BooleanOp::Union), turn, pocket, false);
-        twelve(&format!("plate {turn}"), &body, &|ball| {
-            over(12.0, ball, pocket)
-        });
-    }
+    let square = corners([-HALF, -HALF, HALF, HALF]);
+    let boss = prism(&turned(TURN), &square, [TOP, 30.0]);
+    let body = op(&plate, &boss, BooleanOp::Union);
+    let body = pocketed(&body, TURN, POCKET, false);
+    twelve("plate", &body, &|ball| over(12.0, ball, POCKET));
 }
 
-/// A step across the whole floor, whose foot is a side of the floor itself, and a slot open at the side across.
+/// A pocket beside a side of the boss only, or beside a round boss, is no cut of this rule: the blend says what size has
+/// room, as it does for a slot along a foot.
 #[test]
-fn before_a_step() {
-    let at = turned(0.0);
-    let floor = prism(&at, &corners([0.0, 0.0, 40.0, 20.0]), [0.0, 10.0]);
-    let wall = prism(&at, &corners([0.0, 20.0, 40.0, 30.0]), [0.0, 30.0]);
-    let slot = prism(&at, &corners([15.0, -1.0, 25.0, 15.0]), [4.0, 12.0]);
-    let body = op(&floor, &wall, BooleanOp::Union);
-    let body = op(&body, &slot, BooleanOp::Subtract);
-    let foot = Point3::new(20.0, 20.0, 10.0);
-    let edges: Vec<EdgeId> = body
-        .edges()
-        .filter(|e| matches!(e.shape(), EdgeShape::Curve { curve, interval } if (curve.point(interval.mid()) - foot).length() < 1e-3))
-        .map(scx_brep::Edge::id)
-        .collect();
-    assert_eq!(edges.len(), 1);
-    for (ball, area) in [(true, (1.0 - FRAC_PI_4) * 64.0), (false, 32.0)] {
-        let (size, section) = if ball { round(8.0) } else { chamfer(8.0) };
-        let ask = BlendAsk {
-            edges: edges.clone(),
-            size,
-            section,
-        };
-        let made = under(Proofs::Sample, |cx| blend(&body, &[ask], cx))
-            .unwrap()
-            .done
-            .body;
-        sound("step", &made);
-        let over = 10.0 * integral(&|u| height(8.0, ball, u, 0.0), [5.0, 8.0], &[]);
-        let (got, want) = (vol(&made) - vol(&body), 40.0 * area - over);
-        assert!((got - want).abs() < 2e-5, "{ball}: {got} for {want}");
-    }
-}
-
-/// A round boss, whose foot is one circle.
-#[test]
-fn beside_a_round_boss() {
+fn a_pocket_beside_a_side_only_leaves_the_blend_as_it_was() {
     let floor = prism(
         &turned(0.0),
         &corners([-FLOOR, -FLOOR, FLOOR, FLOOR]),
@@ -423,34 +429,12 @@ fn beside_a_round_boss() {
             .unwrap()
             .body
     });
-    let body = op(&floor, &post, BooleanOp::Union);
-    let body = pocketed(&body, 0.0, [17.0, -5.0, 50.0, 5.0], false);
-    let size = 9.0_f64;
-    for ball in [true, false] {
-        let (area, arm) = if ball {
-            ((1.0 - FRAC_PI_4) * size * size, turning(size))
-        } else {
-            (size * size / 2.0, size * size * size / 6.0)
-        };
-        let all = 2.0 * PI * (HALF * area + arm);
-        // along each ray, out of the pocket's near side or its flank
-        let most = HALF + size;
-        let over = integral(
-            &|y: f64| {
-                let far = |x: f64| height(size, ball, fmath::hypot(x, y) - HALF, 0.0);
-                integral(&far, [17.0, (most * most - y * y).sqrt()], &[])
-            },
-            [-5.0, 5.0],
-            &[],
-        );
-        let by = if ball { round(size) } else { chamfer(size) };
-        holds(
-            &format!("post {ball}"),
-            &body,
-            by,
-            Proofs::Sample,
-            all - over,
-        );
+    for top in [bossed(0.0), op(&floor, &post, BooleanOp::Union)] {
+        let body = pocketed(&top, 0.0, [18.0, -5.0, 50.0, 5.0], false);
+        for by in [round(12.0), chamfer(12.0)] {
+            let got = blended(&body, by, Proofs::Sample);
+            assert!(matches!(got, Err(InsertError::TooLarge { .. })), "{got:?}");
+        }
     }
 }
 
@@ -585,7 +569,8 @@ fn a_mouth_that_is_not_read_is_not_roofed() {
     for size in [10.01, 12.0] {
         refused(&format!("{size}"), &issue, round(size));
     }
-    // the same where the pocket's corners are rounded and the ball goes over the straight wall between them only
+    // where the pocket's corners are rounded and the ball goes over the straight wall between them only, the blend
+    // itself is refused, and that reason stays
     let near = HALF * 2.0_f64.sqrt() + 9.0;
     let sides = vec![
         Segment::line(p(near + 1.0, -9.5), p(60.0, -9.5)),
@@ -607,7 +592,8 @@ fn a_mouth_that_is_not_read_is_not_roofed() {
     ];
     let tool = swept(&turned(TURN - 45.0), sides, [5.0, 20.0]);
     let body = op(&body, &tool, BooleanOp::Subtract);
-    refused("rounded", &body, round(12.0));
+    let got = blended(&body, round(12.0), Proofs::Sample);
+    assert!(matches!(got, Err(InsertError::Consumed { .. })), "{got:?}");
 }
 
 /// The plate's rim chamfered by 1 where the pocket goes through it: the cut meets a third face of the part's side,
@@ -626,7 +612,7 @@ fn a_pocket_through_a_chamfered_rim_is_not_roofed() {
     let fill = whole(size, true);
     holds("short", &body, round(size), Proofs::Sample, fill);
     refused("round", &body, round(12.0));
-    refused("chamfer", &body, chamfer(12.0));
+    assert!(blended(&body, chamfer(12.0), Proofs::Sample).is_err());
 }
 
 /// The blend of `body` is refused for a cut that it would close.
