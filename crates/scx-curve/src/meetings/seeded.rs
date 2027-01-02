@@ -932,9 +932,10 @@ impl Search<'_, '_> {
     /// touch or overlap become one, a point at or inside a range is taken into it, and
     /// duplicates (parameters within a ten-thousandth of the curves' natural intervals) are
     /// given once; and more work needed unless the leading run of ranges covers all of either
-    /// range of `ivl`. The pin skips a point named at the wrong end of a closed seam; here a
-    /// point that is one meeting with a point already taken is skipped ([`Search::same`]
-    /// names seams both ways).
+    /// range of `ivl`, the second with no hole between them (the pin takes the least and the
+    /// greatest parameter there, and so loses a crossing in a hole). The pin skips a point named
+    /// at the wrong end of a closed seam; here a point that is one meeting with a point already
+    /// taken is skipped ([`Search::same`] names seams both ways).
     ///
     /// The budget pays for the walks over the points taken and the answers held ([`Looks`]), and
     /// the stop is asked in them.
@@ -985,7 +986,9 @@ impl Search<'_, '_> {
         // its start, the part from the point can stand first.
         looks.take::<CurveError>(out.ranges.len(), self.budget, self.stop)?;
         (out.ranges).sort_by(|[x, _], [y, _]| x.t[0].total_cmp(&y.t[0]));
-        let mut run: Option<[[f64; 2]; 2]> = None;
+        // The run's stretch of the first curve, and of the second while its ranges leave no hole there:
+        // what lies in a hole is in no range, and can still cross the first curve.
+        let mut run: Option<([f64; 2], Option<[f64; 2]>)> = None;
         for [s, e] in &out.ranges {
             let (lo, hi) = (s.t[1].min(e.t[1]), s.t[1].max(e.t[1]));
             match run {
@@ -995,20 +998,23 @@ impl Search<'_, '_> {
                     if !are_same(s.t[0], ivl[0].min()) && !on_end {
                         break;
                     }
-                    run = Some([[s.t[0], e.t[0]], [lo, hi]]);
+                    run = Some(([s.t[0], e.t[0]], Some([lo, hi])));
                 }
-                Some([r1, r2]) => {
+                Some((r1, r2)) => {
                     if !are_same(s.t[0], r1[1]) {
                         break;
                     }
-                    run = Some([[r1[0], e.t[0]], [r2[0].min(lo), r2[1].max(hi)]]);
+                    let meets = |r: &[f64; 2]| {
+                        (lo <= r[1] || are_same(lo, r[1])) && (r[0] <= hi || are_same(r[0], hi))
+                    };
+                    let on_second = r2.filter(meets).map(|r| [r[0].min(lo), r[1].max(hi)]);
+                    run = Some(([r1[0], e.t[0]], on_second));
                 }
             }
         }
-        out.more = !run.is_some_and(|[r1, r2]| {
-            ((r1[1] - r1[0]) - ivl[0].length()).abs() < EFF_ZERO
-                || ((r2[1] - r2[0]) - ivl[1].length()).abs() < EFF_ZERO
-        });
+        let covers = |r: [f64; 2], over: Extent1d| ((r[1] - r[0]) - over.length()).abs() < EFF_ZERO;
+        out.more = !run
+            .is_some_and(|(r1, r2)| covers(r1, ivl[0]) || r2.is_some_and(|r2| covers(r2, ivl[1])));
         Ok(out)
     }
 
