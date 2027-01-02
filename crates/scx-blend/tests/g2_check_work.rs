@@ -113,3 +113,35 @@ fn a_full_check_of_curvature_rounds_keeps_to_its_work() {
         }
     }
 }
+
+/// A post that meets a lying cylinder: the widest strips of these shapes, two of them, whose wedge
+/// turns all the way round. In `Sample` alone: with exact proofs it takes minutes.
+#[test]
+fn a_full_check_of_a_post_on_a_cylinder_keeps_to_its_work() {
+    let doc = Document::default();
+    let lying = Frame::new(Point3::new(-30.0, 0.0, 0.0), Vec3::X, Vec3::Z).unwrap();
+    let bar = made::cylinder(&lying, mm(14.0), mm(60.0), &doc).unwrap();
+    let post = made::cylinder(&at(0.0, 0.0, 0.0), mm(5.0), mm(30.0), &doc).unwrap();
+    let mut plain = PlainCx::new();
+    let body = boolean(&bar.body, &post.body, BooleanOp::Union, &mut plain.cx(&doc)).unwrap();
+    // the curve both walls hold: every point of it 14 from the one axis and 5 from the other
+    let foot: Vec<EdgeId> = (body.body.edges())
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            [interval.min(), interval.mid(), interval.max()]
+                .into_iter()
+                .all(|t| {
+                    let p = curve.point(t);
+                    (p.y * p.y + p.z * p.z - 196.0).abs() < 1e-5
+                        && (p.x * p.x + p.y * p.y - 25.0).abs() < 1e-5
+                })
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert!(!foot.is_empty());
+    let (work, findings, undecided) = checked(&body.body, foot, Proofs::Sample);
+    assert!(work <= 111_400, "{work} of 111400");
+    assert_eq!((findings, undecided), (0, 0));
+}

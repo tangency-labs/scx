@@ -22,11 +22,11 @@ use scx_surface::Surface;
 #[path = "dimension_corners.rs"]
 mod dimension_corners;
 #[path = "dimensions.rs"]
-mod dimensions;
+pub(crate) mod dimensions;
 #[path = "documents.rs"]
 mod documents;
 #[path = "drawn.rs"]
-mod drawn;
+pub(crate) mod drawn;
 #[path = "edition.rs"]
 pub(super) mod edition;
 #[path = "ids.rs"]

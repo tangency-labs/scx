@@ -192,6 +192,11 @@ impl Out<'_, '_> {
         Ok(out)
     }
 
+    /// The length `mm` in the file's unit.
+    fn length(&self, mm: f64) -> Param {
+        real(self.w.length(mm))
+    }
+
     fn plane(&mut self, p: &Plane, on: &[u64]) -> R<u64> {
         let at = axis_item(self.w, "", &p.at)?;
         // WR3 asks for a curve style on a box and a fill area style on a plane, not the null
@@ -201,7 +206,10 @@ impl Out<'_, '_> {
             vec![s("white")],
         ))?;
         let (item, style) = if let Some([x, y]) = p.size {
-            let item = self.add("PLANAR_BOX", vec![s(""), real(x), real(y), r(at)])?;
+            let item = self.add(
+                "PLANAR_BOX",
+                vec![s(""), self.length(x), self.length(y), r(at)],
+            )?;
             let style = self.w.add(Instance::simple(
                 "CURVE_STYLE",
                 vec![s(""), Param::Unset, Param::Unset, r(colour)],
@@ -261,7 +269,7 @@ impl Out<'_, '_> {
             None => None,
         };
         let width = l.width.map_or(Param::Unset, |v| {
-            Param::typed("POSITIVE_LENGTH_MEASURE", real(v))
+            Param::typed("POSITIVE_LENGTH_MEASURE", self.length(v))
         });
         let mut styles = vec![self.w.add(Instance::simple(
             "CURVE_STYLE",
@@ -431,7 +439,7 @@ impl Out<'_, '_> {
     fn coordinates(&mut self, points: &[Point3]) -> R<u64> {
         let list = points
             .iter()
-            .map(|p| Param::List(p.to_array().map(real).to_vec()));
+            .map(|p| Param::List(p.to_array().map(|x| self.length(x)).to_vec()));
         self.add(
             "COORDINATES_LIST",
             vec![
@@ -445,7 +453,10 @@ impl Out<'_, '_> {
     fn boxed(&mut self, e: &Extent) -> R<u64> {
         let at = axis_item(self.w, "", &e.at)?;
         let [x, y] = e.size;
-        self.add("PLANAR_BOX", vec![s(""), real(x), real(y), r(at)])
+        self.add(
+            "PLANAR_BOX",
+            vec![s(""), self.length(x), self.length(y), r(at)],
+        )
     }
 
     fn placeholder(&mut self, name: &str, p: &Placeholder) -> R<u64> {
@@ -464,7 +475,7 @@ impl Out<'_, '_> {
             refs(&[style]),
             r(set),
             Param::Enum(role.into()),
-            real(p.line_spacing),
+            self.length(p.line_spacing),
         ];
         if p.leaders.is_empty() {
             return self.add("ANNOTATION_PLACEHOLDER_OCCURRENCE", params);
@@ -495,7 +506,7 @@ impl Out<'_, '_> {
         for (k, (at, symbol)) in l.points.iter().enumerate() {
             let mut params = vec![
                 s(""),
-                Param::List(at.to_array().map(real).to_vec()),
+                Param::List(at.to_array().map(|x| self.length(x)).to_vec()),
                 Param::Enum(Symbol::word(*symbol).to_owned()),
             ];
             let on = face.filter(|_| k + 1 == l.points.len());
@@ -656,7 +667,7 @@ impl Out<'_, '_> {
         let [width, height] = c.window.size;
         let window = self.add(
             "PLANAR_BOX",
-            vec![s(""), real(width), real(height), r(corner)],
+            vec![s(""), self.length(width), self.length(height), r(corner)],
         )?;
         let projection = match c.projection {
             Projection::Parallel => "PARALLEL",
@@ -667,10 +678,10 @@ impl Out<'_, '_> {
             vec![
                 Param::Enum(projection.into()),
                 r(eye),
-                real(c.distance),
-                real(c.front.unwrap_or(0.0)),
+                self.length(c.distance),
+                self.length(c.front.unwrap_or(0.0)),
                 flag(c.front.is_some()),
-                real(c.back.unwrap_or(0.0)),
+                self.length(c.back.unwrap_or(0.0)),
                 flag(c.back.is_some()),
                 flag(c.sides),
                 r(window),

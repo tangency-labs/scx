@@ -1375,6 +1375,12 @@ impl Draft {
             Mode::Fit(f) => f.face.map_or(zone, |t| t.mm().max(zone)),
             _ => zone,
         };
+        // A given trim's reach: the edge's, or what its source states of it where that is more.
+        let trim = match &*mode {
+            Mode::Fit(f) => f.stated.and_then(|s| s.get(&edge)),
+            _ => None,
+        }
+        .map_or(re, |t| t.mm().max(re));
         let kind = match shape {
             EdgeShape::Curve { curve, interval } => {
                 let interval = *interval;
@@ -1404,7 +1410,7 @@ impl Draft {
                 let (pc, projected, bound, proof) = if let Some(g) = kept {
                     // a record not certified is not taken for the gap, but may cover it (PF7470)
                     let bound = within_given(
-                        given_bound(&g, surface, curve, interval, (zone, face), re, proofs),
+                        given_bound(&g, surface, curve, interval, (zone, face), trim, proofs),
                         given.as_ref(),
                     )?;
                     (g.pcurve, false, bound, None)
@@ -1577,7 +1583,7 @@ impl Draft {
                                     curve,
                                     interval,
                                     (zone, face),
-                                    re,
+                                    trim,
                                     proofs,
                                 )?;
                                 (g.pcurve, false, bound, None)
@@ -3670,7 +3676,9 @@ fn within_given(
 /// the face's (its validity doc section 5.2, Edge test 13). So its reach here is the edge's
 /// `re` plus `face`, the face's own tolerance (the zone where its caller states none,
 /// [`Draft::fitted_loops_in_face`]): a trim whose image stands off the curve past the edge's
-/// own reach but inside that tube is taken, with its certified gap as its bound.
+/// own reach but inside that tube is taken, with its certified gap as its bound. Where the
+/// source of the trim states a tolerance of the edge that is more than its reach, that is `re`
+/// ([`Draft::fitted_loops_proved`]).
 ///
 /// Under [`Proofs::Defer`] (the fitting writer's, [`Draft::fitted_loops`]) a trim whose curve is
 /// seen at most `s` from it ([`pcurve_seen_gap`]), with `2 s` within that same tube, states `2 s` recorded
@@ -5128,21 +5136,27 @@ fn open_pole(
         if period.is_some() || d == 0.0 || !d.is_finite() {
             return None;
         }
-        if n.collapsed(axis, [of(start.x, fu), of(start.y, fv)], reach, Some(range)) != Ok(true) {
+        // A fitted end lies a rounding off the pole's side, and where that is off the net the line read is
+        // the side itself. How far off it may be is the joints' to say.
+        let have = n.domain();
+        let on = [
+            of(start.x, fu).clamp(have.x_min(), have.x_max()),
+            of(start.y, fv).clamp(have.y_min(), have.y_max()),
+        ];
+        if n.collapsed(axis, on, reach, Some(range)) != Ok(true) {
             return None;
         }
         // The base short along the line says nothing of its offset: the side the line runs along has
         // to be the pole, not one that ends at it.
         if let Some(base) = moved {
-            let have = n.domain();
             let (at, [lo, hi], [min, max]) = match axis {
                 ParamAxis::U => (
-                    of(start.y, fv),
+                    on[1],
                     [have.y_min(), have.y_max()],
                     [Boundary::VMin, Boundary::VMax],
                 ),
                 ParamAxis::V => (
-                    of(start.x, fu),
+                    on[0],
                     [have.x_min(), have.x_max()],
                     [Boundary::UMin, Boundary::UMax],
                 ),
@@ -6190,6 +6204,9 @@ struct Fitter<'a> {
     /// An edge its caller proved to stand within a distance of the surface, past its own record
     /// ([`Draft::write_pcurves_fitting_within`]).
     stands: Option<(EdgeId, Length)>,
+    /// The tolerance its source states of an edge, for its given trims
+    /// ([`Draft::fitted_loops_proved`]).
+    stated: Option<&'a BTreeMap<EdgeId, Length>>,
     /// As [`Mode::Exact`]'s, for the uses with an exact form.
     near: &'a [OnSurface],
     /// The first fit made of each edge on this surface, which its other uses take.
@@ -6207,14 +6224,16 @@ struct Fit {
 }
 
 /// What the fitting writer's caller knows of a face's uses: the pcurves given, the places uses
-/// run at, the face's own tolerance, and an edge proved to stand within a distance of the
-/// surface ([`Fitter`]).
-type Known<'a> = (
-    &'a [Given],
-    &'a [Start],
-    Option<Length>,
-    Option<(EdgeId, Length)>,
-);
+/// run at, the face's own tolerance, an edge proved to stand within a distance of the
+/// surface, and the tolerances its source states of edges ([`Fitter`]).
+#[derive(Clone, Copy, Default)]
+struct Known<'a> {
+    given: &'a [Given],
+    starts: &'a [Start],
+    face: Option<Length>,
+    stands: Option<(EdgeId, Length)>,
+    stated: Option<&'a BTreeMap<EdgeId, Length>>,
+}
 
 /// A projection's pcurve writer ([`pcurve_of_projection`], [`flat_projection`]).
 type Project = fn(&Curve, &Surface, Extent1d, Resolution, Length) -> Result<Curve2, PcurveError>;
@@ -6928,7 +6947,11 @@ impl Draft {
         let (alone, fitted) = self.fitted_loops_near(
             surface,
             loops,
-            (given, &[], Some(face), None),
+            Known {
+                given,
+                face: Some(face),
+                ..Known::default()
+            },
             &[],
             *doc,
             proofs,
@@ -6941,6 +6964,10 @@ impl Draft {
     /// As [`Draft::fitted_loops`], with the proofs of the uses written ([`UseProof`]): a
     /// proved fit's, and an exact form's of a curve one of `near` proves near `surface`.
     ///
+    /// `stated` is the tolerance the source of the `given` trims states of an edge. Such a trim is
+    /// held to that, and the face's allowance past it, where it is more than the edge's own reach.
+    /// What is recorded is its gap as found, never the tolerance. Nothing else is held to it.
+    ///
     /// # Errors
     ///
     /// As [`Draft::fitted_loops`].
@@ -6950,6 +6977,7 @@ impl Draft {
         surface: &Surface,
         loops: &[Vec<(EdgeId, Sense)>],
         given: &[Given],
+        stated: &BTreeMap<EdgeId, Length>,
         near: &[OnSurface],
         doc: &Document,
         proofs: Proofs,
@@ -6959,7 +6987,11 @@ impl Draft {
         let (alone, fitted) = self.fitted_loops_near(
             surface,
             loops,
-            (given, &[], None, None),
+            Known {
+                given,
+                stated: Some(stated),
+                ..Known::default()
+            },
             near,
             *doc,
             proofs,
@@ -7061,7 +7093,10 @@ impl Draft {
         self.fitted_loops_near(
             surface,
             loops,
-            (given, &[], None, None),
+            Known {
+                given,
+                ..Known::default()
+            },
             &[],
             *doc,
             proofs,
@@ -7076,7 +7111,7 @@ impl Draft {
         &self,
         surface: &Surface,
         loops: &[Vec<(EdgeId, Sense)>],
-        (given, starts, face, stands): Known<'_>,
+        known: Known<'_>,
         near: &[OnSurface],
         doc: Document,
         proofs: Proofs,
@@ -7084,6 +7119,13 @@ impl Draft {
         stop: &Stop,
     ) -> Result<(Vec<ExactLoop>, Vec<FittedUse>), PcurveWriteError> {
         let res = doc.resolution();
+        let Known {
+            given,
+            starts,
+            face,
+            stands,
+            stated,
+        } = known;
         // the first given of a use counts
         let given = (given.iter().rev())
             .map(|g| ((g.edge, g.sense == Sense::Forward), g))
@@ -7100,6 +7142,7 @@ impl Draft {
             from: None,
             face,
             stands,
+            stated,
             near,
             done: BTreeMap::new(),
             out: Vec::new(),
@@ -7169,7 +7212,10 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<FittedUse>, PcurveWriteError> {
-        let known = (&[][..], &[][..], None, Some((edge, within)));
+        let known = Known {
+            stands: Some((edge, within)),
+            ..Known::default()
+        };
         self.write_pcurves_fitting_known(face, known, *doc, proofs, budget, stop)
     }
 
@@ -7191,7 +7237,11 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<FittedUse>, PcurveWriteError> {
-        let known = (given, starts, None, None);
+        let known = Known {
+            given,
+            starts,
+            ..Known::default()
+        };
         self.write_pcurves_fitting_known(face, known, *doc, proofs, budget, stop)
     }
 
@@ -8067,6 +8117,7 @@ mod pole_spline_tests {
             from: None,
             face: None,
             stands: None,
+            stated: None,
             near: &[],
             done: BTreeMap::new(),
             out: Vec::new(),

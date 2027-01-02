@@ -32,6 +32,7 @@ mod cavity_rim_chamfer;
 mod cavity_walls_meet;
 mod chamfer_bend_offset;
 mod chamfer_run_on;
+mod chamfer_shape;
 mod chamfered_foot_corner;
 mod chamfered_tray_floor;
 mod chamfers_consumed;

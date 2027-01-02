@@ -385,6 +385,31 @@ fn a_body_s_levels_along_a_plane_s_normal_are_its_own() {
     );
 }
 
+/// The plane may be given by two directions nearly along one line: the body is moved by a rigid
+/// map all the same, so a cylinder stays one and its levels are as tight as in any other plane.
+#[test]
+fn a_cylinder_s_levels_are_as_tight_in_a_plane_of_two_near_directions() {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::default(), Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let mm = Length::from_mm;
+    let cy = cylinder(&Frame::WORLD, mm(5.0), mm(10.0), &d).unwrap();
+    // A normal beside no axis, and two square directions in its plane: the cylinder reaches
+    // 5 sin out each side of its axis's span [0, 10 cos], for the angle from z to the normal.
+    let n = v(0.48, 0.6, 0.64).normalized().unwrap().as_vec();
+    let e = n.cross(v(0.0, 1.0, 0.0)).normalized().unwrap().as_vec();
+    let f = n.cross(e);
+    let (top, out) = (10.0 * n.z, 5.0 * (1.0 - n.z * n.z).sqrt());
+    for turn in [0.3, 0.7, 1.1, 2.0] {
+        let (sin, cos) = scx_num::fmath::sin_cos(turn);
+        let (x, side) = (e * cos + f * sin, f * cos - e * sin);
+        for lean in [1.0, 1e-2, 1e-4, 1e-6, 1e-8] {
+            let got = levels_along(&cy.body, Point3::ORIGIN, x, x + side * lean, &mut cx).unwrap();
+            assert!(encloses(got, [-out, top + out]), "{turn} {lean}: {got:?}");
+        }
+    }
+}
+
 #[test]
 fn points_inside_an_edge_are_even_in_its_parameter_and_never_its_ends() {
     let c = cube();

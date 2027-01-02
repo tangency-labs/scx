@@ -37,6 +37,81 @@ pub enum Want {
     /// [`HollowOnWall`](scx_brep::op::WarningKind::HollowOnWall) warning: a file that opened
     /// goes on opening. No operation asks for this.
     AsSaved,
+    /// As [`Want::Closed`], and each set of sheets that closes on its own is made a solid also where
+    /// another sheet is left open and no solid is among them: several pieces read as one body, some
+    /// of which close. A set that closes within one that stays open is a solid all the same, and the open
+    /// one stays a sheet round it: an open sheet bounds nothing, so the solid is no hollow of it. The
+    /// other way round, a sheet that stays open within a set that closes would lie in its material, and
+    /// the stitch is refused ([`StitchUnsupported::Nesting`](crate::StitchUnsupported::Nesting)). So it
+    /// is for a hollow on the wall it lies in, as for [`Want::Solid`].
+    EachClosed,
+}
+
+/// What a stitch does where the joints it is to make would close a one-sided ring, such as a
+/// Moebius band: sheets joined round a ring with half a turn in it. Given with what is wanted,
+/// [`Want::one_sided`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum OneSided {
+    /// The ring is closed and nothing says so. Where its faces cannot all face one way they are
+    /// gathered again across the edges that fold by less than 165 degrees, and where that fails
+    /// too the stitch is refused
+    /// ([`GatheredBothSides`](crate::StitchRefusal::GatheredBothSides)).
+    #[default]
+    AsBefore,
+    /// The joint that would close the ring stays open, and is named
+    /// ([`Left::OneSided`]).
+    ///
+    /// The joints are taken best first: the smallest distance, then the greatest length, then
+    /// the place of the middle by x, y and z, then of the ends. Each is compared in whole steps
+    /// of the resolution, so the sheets' order, their ids and which way each faces do not
+    /// matter, except between two pieces of equal reach whose middles lie in one place. Where
+    /// distance and length are equal the place decides, and that follows the frame: the same
+    /// sheets turned in space can leave another joint open. So can a value that lies close to the
+    /// edge of a step.
+    ///
+    /// The open joint's ends stay apart too, unless other joints bring them together. An edge
+    /// of three or more sheets has no say, nor has a sheet that came in one-sided: its own edges
+    /// stay as they are. Where a third sheet runs along only part of the joint, the three are
+    /// joined there and the rest stays open. The ring is then closed through that edge, as where
+    /// the third sheet runs along the whole joint, and that is meant.
+    /// That is so in one stitch. A sheet that comes in a later one and runs along the open joint is
+    /// joined to neither of its two edges, and lies open beside them.
+    ///
+    /// So the result has two corners in one place at each end of that joint. The full check
+    /// says so (`VerticesWithinCoincidence`), and a Boolean refuses the body for it. Stitched
+    /// again with this, the joint is found and left again. A later ordinary stitch
+    /// ([`Self::AsBefore`]) closes the joint again.
+    LeaveOpen,
+    /// The ring is closed, its faces keep the sides they have, and it is named
+    /// ([`StitchReport::one_sided`]).
+    Sew,
+}
+
+/// What a stitch is asked for in full: a [`Want`], and what to do about a one-sided ring. A
+/// `Want` alone is one with [`OneSided::AsBefore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Wanted {
+    pub(crate) want: Want,
+    pub(crate) one_sided: OneSided,
+}
+
+impl Want {
+    /// This, with `one_sided` for a ring that the joints would close one-sided. [`Want::Solid`]
+    /// and [`Want::AsSaved`] are refused for such a ring whatever is asked.
+    #[must_use]
+    pub const fn one_sided(self, one_sided: OneSided) -> Wanted {
+        Wanted {
+            want: self,
+            one_sided,
+        }
+    }
+}
+
+impl From<Want> for Wanted {
+    fn from(want: Want) -> Self {
+        want.one_sided(OneSided::AsBefore)
+    }
 }
 
 /// A stitch has no items to skip: it finishes whole or fails. An edge it leaves open is
@@ -99,6 +174,9 @@ pub struct StitchReport {
     /// (the pin's `remove_faces`), by sheet then id: the caps under a blend, the face under a
     /// cover. It is in no result.
     pub inside: Vec<(Operand, FaceId)>,
+    /// Each connected set of the result's sheet faces that is one-sided, its faces and the sets
+    /// in id order. Only [`OneSided::Sew`] looks for them.
+    pub one_sided: Vec<Vec<FaceId>>,
     /// For [`Want::Closed`], where the sheets were told apart as those of closed bodies that stand
     /// flush against each other: what the stitch of each by itself was refused for, two that run
     /// through each other for instance ([`SolidFault::Crossing`](crate::SolidFault::Crossing)). The
@@ -130,7 +208,7 @@ impl StitchReport {
 pub(crate) fn spent(left: &[Left]) -> Option<Exhausted> {
     left.iter().find_map(|l| match l {
         Left::Undecided { spent, .. } => *spent,
-        Left::Ambiguous { .. } => None,
+        Left::Ambiguous { .. } | Left::OneSided { .. } => None,
     })
 }
 
@@ -202,6 +280,15 @@ pub enum Left {
         /// pair may be decided. `None` where floating point ended it.
         spent: Option<Exhausted>,
     },
+    /// Two edges proved within coincidence of each other whose joint would close a one-sided
+    /// ring, left open as [`OneSided::LeaveOpen`] asks. One entry for each pair of a joint's
+    /// edges.
+    OneSided {
+        /// The result's edge.
+        edge: EdgeId,
+        /// The edge it would have been joined to.
+        with: EdgeId,
+    },
 }
 
 impl Left {
@@ -209,7 +296,9 @@ impl Left {
     #[must_use]
     pub const fn edge(&self) -> EdgeId {
         match self {
-            Self::Ambiguous { edge, .. } | Self::Undecided { edge, .. } => *edge,
+            Self::Ambiguous { edge, .. }
+            | Self::Undecided { edge, .. }
+            | Self::OneSided { edge, .. } => *edge,
         }
     }
 }

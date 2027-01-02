@@ -49,6 +49,7 @@ pub mod consts;
 pub mod de_casteljau;
 pub mod dense;
 pub mod domain;
+pub mod ellipse_axes;
 pub mod error;
 pub mod exact_sum;
 pub mod expansion;

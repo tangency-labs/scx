@@ -52,11 +52,11 @@ use scx_num::fmath;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{UnitVec3, Vec3};
 use scx_nurbs::fit::End as Held;
-use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
+use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::Edge;
-use scx_nurbs_surface::skin::{Skin, Skinned, skin};
+use scx_nurbs_surface::skin::{Skin, Skinned, measured, skin};
 use scx_nurbs_surface::{
-    NurbsSurface, NurbsSurfaceError, ParamAxis, PlanarFold, Regularity, TrimSide,
+    Net, NurbsSurface, NurbsSurfaceError, ParamAxis, PlanarFold, Regularity, TrimSide,
 };
 use scx_surface::partials_flat;
 
@@ -316,6 +316,9 @@ pub(super) fn plain_only(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
 /// measured against `free`, the skin through them at `v` with no end condition, and kept as near
 /// it as `swell` says; proved regular, and folded back on itself nowhere within `zone`.
 ///
+/// `built`: `free` is the wall the loft has with free ends, whichever way that one was made, and the
+/// turned one is that very wall but for its ends ([`super::LoftRules::leave_from_free`]).
+///
 /// # Errors
 ///
 /// [`LoftRefusal::LeaveOffPlane`], [`LoftRefusal::LeaveTurnedFlat`] for an angle the section
@@ -328,6 +331,7 @@ pub(super) fn left(
     free: &Skinned<3>,
     Leaves { ends: leaves, rule }: Leaves,
     swell: Swell,
+    built: bool,
     zone: f64,
     stop: &Stop,
 ) -> Result<Left, LoftError> {
@@ -335,20 +339,30 @@ pub(super) fn left(
         rows,
         edges: [start, end],
         raised,
+        free: on_rows,
         off,
-    } = conditions(wires, free, leaves, rule)?;
+    } = conditions(wires, free, leaves, rule, built.then_some(v))?;
     let [first, last] = leaves.map(|l| !l.is_default());
     let folds = LoftError::Refused(LoftRefusal::LeaveFolds { first, last });
-    let mut made = skin(&rows, v, DEGREE, &Skin::Open { start, end })?;
+    let mut made = if built && of_cubics(&free.surface) {
+        // Another skin through the sections would be another wall between them too.
+        let own = on_rows.as_ref().unwrap_or(free);
+        let turned = with_ends(&own.surface, [&start, &end]).ok_or(folds)?;
+        measured(turned, &rows, v)?
+    } else {
+        skin(&rows, v, DEGREE, &Skin::Open { start, end })?
+    };
     let mut limited = None;
     if swell == Swell::Limited {
         let far = near::allowance(&free.surface, leaves).ok_or(folds)?;
-        let on_rows;
-        let beside = if raised {
-            on_rows = free_on(&rows, v, free)?;
-            &on_rows
-        } else {
-            free
+        let again;
+        let beside = match &on_rows {
+            Some(on_rows) => on_rows,
+            None if raised => {
+                again = free_on(&rows, v, free)?;
+                &again
+            }
+            None => free,
         };
         let (near, limit) = near::near_free(made, beside, far, stop)
             .map_err(LoftError::Stopped)?
@@ -373,17 +387,21 @@ struct Conditions {
     edges: [Edge<3>; 2],
     /// Whether the rows are the sections raised ([`along`]) and not the sections themselves.
     raised: bool,
+    /// The free skin on the raised rows, where it is to be that very surface.
+    free: Option<Skinned<3>>,
     /// The turned ends that [`LeaveRule::AlongEnd`] asks for and that are held at the control
     /// points only.
     off: Vec<Drift>,
 }
 
-/// The rows and the end conditions of the skin through `wires` turned as `leaves` say by `rule`.
+/// The rows and the end conditions of the skin through `wires` turned as `leaves` say by `rule`, and,
+/// where the free skin is the one built, that surface on them, measured at the sections' parameters `built`.
 fn conditions(
     wires: &CompatibleCurves<3>,
     free: &Skinned<3>,
     leaves: [Leave; 2],
     rule: LeaveRule,
+    built: Option<&[f64]>,
 ) -> Result<Conditions, LoftError> {
     let defect = || LoftError::Defect(LoftDefect::Matching);
     let count = wires.count();
@@ -451,6 +469,7 @@ fn conditions(
         rows: wires.clone(),
         edges: at_points(held),
         raised: false,
+        free: None,
         off,
     };
     if rule != LeaveRule::AlongEnd {
@@ -468,12 +487,145 @@ fn conditions(
         return Ok(at_control_points(held, off));
     }
     let (rows, edges) = along::raised(wires, &lines).ok_or_else(defect)?;
+    let free = if let Some(v) = built {
+        // Its control columns, the first and the last the end sections, are raised as the rows are.
+        let columns = columns(&free.surface).ok_or_else(defect)?;
+        let (columns, _) = along::lines(&columns, &held)
+            .and_then(|lines| along::raised(&columns, &lines))
+            .ok_or_else(defect)?;
+        let across = free.surface.knot_vector(ParamAxis::V);
+        let surface = of_columns(&columns, across).ok_or_else(defect)?;
+        Some(measured(surface, &rows, v)?)
+    } else {
+        None
+    };
     Ok(Conditions {
         rows,
         edges,
         raised: true,
+        free,
         off: off(&held)?,
     })
+}
+
+/// Whether `s` is a cubic from each section to the next that bends there at once, as a wall made again
+/// by the heights is ([`super::stack`]): every inner knot across the sections is a double one. The
+/// interpolating skins have single ones, and two sections none.
+pub(super) fn of_cubics(s: &NurbsSurface<3>) -> bool {
+    let knots = s.knot_vector(ParamAxis::V);
+    let times: Vec<usize> = knots.breakpoints().map(|(_, times)| times).collect();
+    let [_, inner @ .., _] = times.as_slice() else {
+        return false;
+    };
+    knots.degree() == DEGREE && !inner.is_empty() && inner.iter().all(|&times| times == 2)
+}
+
+/// The control columns of `s` across its sections, the first section first, as curves along them.
+fn columns(s: &NurbsSurface<3>) -> Option<CompatibleCurves<3>> {
+    let knots = s.knot_vector(ParamAxis::U).clone();
+    let count = s.points().ncols();
+    let turned = |net: &Net<[f64; 3]>| -> Option<Vec<[f64; 3]>> {
+        let mut all = Vec::with_capacity(net.points().len());
+        for j in 0..count {
+            all.extend(net.column(j)?.copied());
+        }
+        Some(all)
+    };
+    match s.weighted_points().zip(s.weights()) {
+        Some((points, w)) => {
+            let mut weights = Vec::with_capacity(w.points().len());
+            for j in 0..count {
+                weights.extend(w.column(j)?.copied());
+            }
+            CompatibleCurves::from_homogeneous(knots, count, turned(points)?, weights)
+        }
+        None => CompatibleCurves::new(knots, count, turned(s.points())?, None),
+    }
+    .ok()
+}
+
+/// The surface whose control columns across its sections are `columns`, on the knots `across` them.
+fn of_columns(columns: &CompatibleCurves<3>, across: &KnotVector) -> Option<NurbsSurface<3>> {
+    fn net<T: Copy>(all: &[T], width: usize, count: usize) -> Option<Net<T>> {
+        let mut turned = Vec::with_capacity(all.len());
+        for i in 0..width {
+            turned.extend(all.iter().skip(i).step_by(width).copied());
+        }
+        Net::new(width, count, turned).ok()
+    }
+    let along = columns.knot_vector().clone();
+    let (width, count) = (along.point_count(), columns.count());
+    match columns.weighted_points().zip(columns.weights()) {
+        Some((points, weights)) => NurbsSurface::from_homogeneous(
+            along,
+            across.clone(),
+            net(points, width, count)?,
+            net(weights, width, count)?,
+        ),
+        None => NurbsSurface::new(
+            along,
+            across.clone(),
+            net(columns.points(), width, count)?,
+            None,
+        ),
+    }
+    .ok()
+}
+
+/// `s`, a wall [`of_cubics`], with the derivatives `ends` across its first section and its last: of
+/// its control columns the one beside each moves and no other. `None` where a weight runs out.
+fn with_ends(s: &NurbsSurface<3>, ends: [&Edge<3>; 2]) -> Option<NurbsSurface<3>> {
+    let across = s.knot_vector(ParamAxis::V);
+    let columns = columns(s)?;
+    let (width, count) = (columns.knot_vector().point_count(), columns.count());
+    let mut points = (columns.weighted_points())
+        .unwrap_or_else(|| columns.points())
+        .to_vec();
+    let mut weights = columns.weights().map(<[f64]>::to_vec);
+    let breaks: Vec<f64> = across.breakpoints().map(|(k, _)| k).collect();
+    let (&[a, b, ..], &[.., c, d]) = (breaks.as_slice(), breaks.as_slice()) else {
+        return None;
+    };
+    let last = count.checked_sub(1)?;
+    let sides = [
+        (0, 1, (b - a) / 3.0),
+        (last, last.checked_sub(1)?, (c - d) / 3.0),
+    ];
+    let d1 = |h: &Held<3>| match h {
+        Held::Tangent { d1 } => Some(*d1),
+        _ => None,
+    };
+    for (edge, (from, to, third)) in ends.into_iter().zip(sides) {
+        let (moves, rates) = match edge {
+            Edge::Held(points) => (points, None),
+            Edge::Homogeneous { points, weights } => (points, Some(weights)),
+            Edge::Point => return None,
+        };
+        if moves.len() != width || rates.is_some() != weights.is_some() {
+            return None;
+        }
+        for (i, h) in moves.iter().enumerate() {
+            let mut p = *points.get(from * width + i)?;
+            for (x, rate) in p.iter_mut().zip(d1(h)?) {
+                *x += rate * third;
+            }
+            *points.get_mut(to * width + i)? = p;
+        }
+        if let Some((weights, rates)) = weights.as_mut().zip(rates) {
+            for (i, h) in rates.iter().enumerate() {
+                let Held::Tangent { d1: [rate] } = h else {
+                    return None;
+                };
+                *weights.get_mut(to * width + i)? = weights.get(from * width + i)? + rate * third;
+            }
+        }
+    }
+    let knots = columns.knot_vector().clone();
+    let turned = match weights {
+        Some(w) => CompatibleCurves::from_homogeneous(knots, count, points, w),
+        None => CompatibleCurves::new(knots, count, points, None),
+    };
+    of_columns(&turned.ok()?, across)
 }
 
 /// The free skin `free` on the raised rows `rows`: the same surface.
@@ -1068,6 +1220,7 @@ mod tests {
             &today,
             [l; 2].into(),
             Swell::AsAsked,
+            false,
             1e-5,
             &Stop::new(),
         )
@@ -1107,7 +1260,16 @@ mod tests {
         let crease = |rule: LeaveRule| {
             let leaves = Leaves::from([turn(20.0), turn(-15.0)]).with_rule(rule);
             let stop = Stop::new();
-            let made = left(&wires, &v, &today, leaves, Swell::AsAsked, 1e-5, &stop);
+            let made = left(
+                &wires,
+                &v,
+                &today,
+                leaves,
+                Swell::AsAsked,
+                false,
+                1e-5,
+                &stop,
+            );
             let s = made.unwrap().skin.surface;
             [0.25, 0.5, 0.75]
                 .into_iter()
@@ -1163,6 +1325,7 @@ mod tests {
                 &today,
                 [Leave::default(); 2].into(),
                 Swell::AsAsked,
+                false,
                 1e-5,
                 &Stop::new(),
             )
@@ -1206,6 +1369,7 @@ mod tests {
             &today,
             leaves.into(),
             Swell::AsAsked,
+            false,
             1e-5,
             &Stop::new(),
         )
@@ -1259,6 +1423,7 @@ mod tests {
             &today,
             leaves.into(),
             Swell::AsAsked,
+            false,
             1e-5,
             &Stop::new(),
         )
@@ -1324,7 +1489,7 @@ mod tests {
                     ]
                 })
                 .collect();
-            let net = scx_nurbs_surface::Net::new(4, 4, points).unwrap();
+            let net = Net::new(4, 4, points).unwrap();
             let skin = NurbsSurface::new(k(), k(), net, None).unwrap();
             sound(&skin, 1e-5, &Stop::new()).unwrap()
         };

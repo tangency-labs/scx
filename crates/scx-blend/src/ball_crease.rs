@@ -47,6 +47,7 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Mark, Proofs};
+use scx_num::consts::GAUSS_LEGENDRE_8;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -69,7 +70,7 @@ const NODES: usize = 48;
 const MOST_NODES: usize = 384;
 /// The tail of the centre's series, in ball radii, at which it is the curve ([`Centres::resolved`]).
 const RESOLVED: f64 = 1e-8;
-/// The turn, in radians of the series' last term, one set of [`GAUSS`]'s nodes is read over.
+/// The turn, in radians of the series' last term, one set of eight Gauss nodes is read over.
 const PHASE: f64 = 16.0;
 /// The stations marched to bracket them.
 const MARCH: usize = 64;
@@ -83,13 +84,6 @@ const STEP: f64 = 0.05;
 const STEPS: usize = 4096;
 /// The boxes each polynomial piece of the cut is read over.
 const PARTS: u32 = 32;
-/// Gauss's nodes and weights on `[-1, 1]`, eight of them (one half).
-const GAUSS: [[f64; 2]; 4] = [
-    [0.183_434_642_495_649_8, 0.362_683_783_378_362],
-    [0.525_532_409_916_329, 0.313_706_645_877_887_3],
-    [0.796_666_477_413_626_7, 0.222_381_034_453_374_5],
-    [0.960_289_856_497_536_3, 0.101_228_536_290_376_3],
-];
 
 const ZERO: Vec3 = Vec3::new(0.0, 0.0, 0.0);
 const ORIGIN: Point3 = Point3::new(0.0, 0.0, 0.0);
@@ -492,7 +486,9 @@ impl Centres {
         for side in [-1.0, 1.0] {
             let ([c0, ..], [g0, g1, ..]) = self.g(z.m + side * d, x);
             add(0, 0.5, g0, (x - c0) * 2.0, g1, 0.0);
-            for ([a, w], k) in GAUSS.iter().flat_map(|g| (0..parts).map(move |k| (g, k))) {
+            // the positive nodes: `side` gives the others
+            let half = GAUSS_LEGENDRE_8.iter().skip(4);
+            for ((a, w), k) in half.flat_map(|g| (0..parts).map(move |k| (g, k))) {
                 let (a, w) = ((f64::from(2 * k + 1) + side * a) * each - 1.0, w * each);
                 let ([_, c1, c2, c3, ..], [_, g1, g2, g3, g4, g5]) = self.g(z.m + a * d, x);
                 let b = 1.0 - a * a;
@@ -797,9 +793,10 @@ impl Centres {
     /// `g(u, X) / (u - s)^2` for a point `x` the ball at `s` touches: the mean of `g''` between,
     /// weighted by `1 - y`.
     fn curl(&self, x: Vec3, s: f64, u: f64) -> f64 {
-        GAUSS
+        GAUSS_LEGENDRE_8
             .iter()
-            .flat_map(|[y, w]| [[0.5 - 0.5 * y, 0.5 * w], [0.5 + 0.5 * y, 0.5 * w]])
+            .skip(4)
+            .flat_map(|(y, w)| [[0.5 - 0.5 * y, 0.5 * w], [0.5 + 0.5 * y, 0.5 * w]])
             .map(|[y, w]| {
                 let (_, [_, _, g2, ..]) = self.g(s + y * (u - s), x);
                 w * (1.0 - y) * g2

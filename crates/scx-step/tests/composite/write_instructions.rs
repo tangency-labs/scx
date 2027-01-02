@@ -79,7 +79,7 @@ fn plate<'a>(b: &'a [Brep], instructions: Vec<Instruction<'static>>) -> Composit
     c
 }
 
-fn three() -> Vec<Instruction<'static>> {
+pub(super) fn three() -> Vec<Instruction<'static>> {
     let kinds = [
         InstructionKind::NoSpliceArea,
         InstructionKind::GuideCurve,

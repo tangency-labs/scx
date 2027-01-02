@@ -524,9 +524,16 @@ fn list<T>(
 /// AP242 editions 2–4 allow any combination of the three subtypes. A single leaf
 /// inherits the name and coordinates in order. With several leaves each declaring
 /// type supplies its own attributes once (Part 21 external mapping).
-fn dataset(cloud: Samples<'_>, stopped: &dyn Fn() -> bool) -> Result<Instance, WriteError> {
+/// The points are in the length unit of `w`. The normals are ratios, and have none.
+fn dataset(
+    w: &Writer,
+    cloud: Samples<'_>,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Instance, WriteError> {
     let triple = |xyz: [f64; 3]| Param::List(xyz.map(Param::Real).to_vec());
-    let points = list(cloud.points, stopped, |p| triple(p.to_array()))?;
+    let points = list(cloud.points, stopped, |p| {
+        triple(p.to_array().map(|mm| w.length(mm)))
+    })?;
     let mut channels = Vec::new();
     if let Some(rgb) = cloud.colours {
         let values = list(rgb, stopped, |c| {
@@ -583,7 +590,9 @@ fn model(
                 s(&scanner.name),
                 s(&scanner.identification),
                 r(location),
-                scanner.uncertainty.map_or(Param::Unset, Param::Real),
+                scanner
+                    .uncertainty
+                    .map_or(Param::Unset, |mm| Param::Real(w.length(mm))),
             ],
         ))?);
     }
@@ -593,8 +602,8 @@ fn model(
     ))?)
 }
 
-/// Write distinct datasets, even for two equal lists. Their context gives millimetres. Hears a
-/// stop before each dataset and in each block of samples.
+/// Write distinct datasets, even for two equal lists. Their context gives the file's length
+/// unit. Hears a stop before each dataset and in each block of samples.
 pub(super) fn write(
     w: &mut Writer,
     scans: &[Scan],
@@ -609,7 +618,7 @@ pub(super) fn write(
         let mut ids = Vec::new();
         for cloud in scan.clouds() {
             go_on(stopped)?;
-            ids.push(w.add_distinct_with(dataset(cloud, stopped)?, stopped)?);
+            ids.push(w.add_distinct_with(dataset(w, cloud, stopped)?, stopped)?);
         }
         datasets.push((k, scan, ids));
     }
@@ -752,7 +761,7 @@ mod tests {
         // first instance, the scan and its three point blocks through.
         let first = Instance::simple("A", vec![]);
         assert_eq!(w.add_distinct(first.clone()).unwrap(), 1);
-        let last = dataset(scan.own(), &|| false).unwrap();
+        let last = dataset(&Writer::new(), scan.own(), &|| false).unwrap();
         let data = DataSection::new(None, vec![(1, first), (2, last)]).0;
         let ex = Exchange::new(Header::default(), data);
         let (got, _) = stopping(5, |stop| File::from_exchange(ex.clone(), true, stop));

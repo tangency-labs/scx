@@ -36,8 +36,10 @@ impl Hom {
 }
 
 /// Only tests 12 and 14. The ordinary scan retains its end, corner,
-/// conic, minimum-speed stop and internal-pole decisions. Use at most
-/// 1/256 of the available work across *all* spans and subdivisions.
+/// conic, minimum-speed stop and internal-pole decisions. It runs on the
+/// caller's budget: where that ends here, nothing is cleared, and the
+/// first charge of the search after it says so. Its work is bounded by
+/// the halvings of a span.
 pub(super) fn clear(
     curve: &crate::Curve,
     speed: f64,
@@ -60,19 +62,12 @@ pub(super) fn clear(
     {
         return false;
     }
-    let mut trial = Budget::new(budget.remaining() / 256);
-    let fee = crate::enclosure_units(curve);
-    if trial.remaining() < fee || stop.check().is_err() {
-        return false;
-    }
     let mut work = Refinement {
-        fee,
-        budget: &mut trial,
+        fee: crate::enclosure_units(curve),
+        budget,
         stop,
     };
-    let done = work.spans(c, speed, radius).is_some();
-    budget.record(trial.used().min(trial.limit()));
-    done
+    work.spans(c, speed, radius).is_some()
 }
 
 struct Refinement<'a> {
@@ -430,8 +425,8 @@ mod polys {
 #[cfg(test)]
 mod curvature {
     use super::*;
-    use crate::{EndSupport, ShapeCheck, ShapeTest, ShapeVerdict};
-    use scx_num::Resolution;
+    use crate::{EndSupport, PropertyError, ShapeCheck, ShapeTest, ShapeVerdict};
+    use scx_num::{Resolution, budget::Exhausted};
     use scx_nurbs::{KnotVector, NurbsCurve};
     use std::sync::Arc;
     // (h t, h t^2/2), t in [0,1], followed by a tangent of length sqrt(2).
@@ -504,6 +499,37 @@ mod curvature {
                     let cancel = Stop::new();
                     cancel.set();
                     assert!(!cleared(&check, &mut Budget::unlimited(), &cancel));
+                }
+            }
+        }
+    }
+
+    /// A rational rail is cleared as a whole for less than its runs' own searches take. It is so on
+    /// every limit: the work the check tells without one is enough for it, and a unit less is not.
+    #[test]
+    fn the_work_of_the_whole_span_proof_is_enough_for_the_check() {
+        let stop = Stop::new();
+        for d in [4, 5, 7, 9] {
+            for k in [0.5, 1., 2.] {
+                for h in [0.00015, 0.0005, 0.02] {
+                    let check = rail(d, h, k, false);
+                    let ask = |limit: u64| {
+                        let mut budget = Budget::new(limit);
+                        (check.run(&mut budget, &stop), budget.used())
+                    };
+                    let (passes, whole) = ask(u64::MAX);
+                    assert_eq!(passes, Ok(ShapeVerdict::Passes), "{d} {k} {h}");
+                    for limit in [0, whole / 2, whole - 1] {
+                        let (short, _) = ask(limit);
+                        assert_eq!(
+                            short,
+                            Err(PropertyError::Exhausted(Exhausted { limit })),
+                            "{d} {k} {h}"
+                        );
+                    }
+                    for limit in [whole, whole + 1, 2 * whole, 64 * whole, 1 << 20] {
+                        assert_eq!(ask(limit), (passes, whole), "{d} {k} {h} {limit}");
+                    }
                 }
             }
         }

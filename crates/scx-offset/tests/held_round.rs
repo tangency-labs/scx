@@ -20,7 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_offset::{Join, Thicken, thicken};
-use scx_surface::blend::{Blend, BlendNet, HoldLine, Section, Side, Size, Support};
+use scx_surface::blend::{Blend, BlendNet, HoldLine, HoldSection, Section, Side, Size, Support};
 use scx_surface::{BlendSurface, Definition, Plane, Procedural, Surface};
 
 /// The ball between the floor z = 0, touched at y = 1.5, and the edge y = 0, z = 2.
@@ -65,6 +65,7 @@ fn held() -> Surface {
                 cliff_curve: edge,
                 cliff_span: [0.0, 10.0],
                 min_effective_r: Length::from_mm(R),
+                section: HoldSection::Envelope,
             },
             budget,
             stop,

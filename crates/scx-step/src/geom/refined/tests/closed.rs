@@ -169,6 +169,7 @@ fn a_closed_patch_keeps_its_flag_and_its_points() {
         accuracy: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
         kind: crate::geom::KIND,
         rims: Vec::new(),
+        ends: crate::geom::Ends::EACH,
         hull: None,
         budget: &mut Budget::unlimited(),
         stop: &Stop::new(),

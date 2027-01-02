@@ -100,15 +100,25 @@
 //!
 //! **It runs on.** A surface can meet every curve and still turn back on itself between them: that
 //! one is [`PatchRefusal::SurfaceTurnsBack`] (issue #4531), on every way here to a network's
-//! surface. It is no proof of a sound sheet: one that runs through itself without turning back is
-//! returned, as is one that turns exactly on a knot line where it may have a crease. And a smooth
-//! bend that isn't told from a turn within 1/4096 of a patch may be refused too.
+//! surface. One that is proved to run through itself without turning back is
+//! [`PatchRefusal::SurfaceCrossesItself`], on the same ways. Neither is a proof of a sound sheet: the
+//! search for a crossing is by samples ([`NurbsSurface::crosses_itself_anywhere`]), and one it doesn't
+//! find, or finds and can't prove, is returned without a word, as is a surface that turns exactly on a
+//! knot line where it may have a crease. And a smooth bend that isn't told from a turn within 1/4096
+//! of a patch may be refused too.
 //! [`gordon_or_flat`] and [`gordon_across_or_flat`] leave a flat surface to a caller that unfolds
 //! it.
+//! A network that turns back with its sections at their places by length is placed again ([`again`],
+//! issue #4531), unless it is held or a tube, and refused where it turns back from every place. A
+//! surface placed again is also passed over where it bends by more than a right angle from one 1/256 of
+//! it to the next ([`open`]): no curve asked for such a sheet. Placing again is
+//! a second fitting, proved against every curve as the first is, and a budget that ends in it is
+//! [`PatchError::Exhausted`].
 
 use scx_brep::Document;
 use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Hull3d;
 use scx_num::interval::Ivl;
@@ -118,12 +128,20 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{self, End};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
-use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate, interpolate_rows};
-use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::fit::{
+    Edge, SurfaceFitError, interpolate_on, interpolate_rows, interpolate_rows_on,
+};
+use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 use std::sync::Arc;
 
+mod again;
+mod beside;
+mod open;
 pub(super) mod rings;
+
+use beside::on_their_knots;
+pub(super) use beside::{BesideKnots, knots_beside};
 
 use super::across::{
     AcrossFace, BREAK_GAP, Fields, MAX_SPANS, Mesh, Place, SAMPLES, creased_corner, held_edges,
@@ -172,6 +190,9 @@ const CLOSEST_HALVINGS: usize = 40;
 pub enum GordonFit {
     /// From the curves' own forms, their knots joined where they are a rounding apart: each is the
     /// surface's iso-curve within its reported bound, and not the same at every parameter.
+    ///
+    /// It speaks of the given curves alone. Whether a knot of the surfaces it is summed from was
+    /// moved to another's, or a first way of joining them failed, is not told.
     Exact,
     /// From the curves refitted through `points` samples a span between crossings.
     Refitted {
@@ -214,11 +235,14 @@ pub struct GordonFaces {
 /// within the zone (or running together), crossings out of order, a curve
 /// whose ends meet or an interval not finite or past its curve, and a surface not proved
 /// within the zone after the refit's most points ([`PatchRefusal::PastTolerance`]), or one that
-/// turns back on itself ([`PatchRefusal::SurfaceTurnsBack`]);
+/// turns back on itself from every place of its sections that is tried
+/// ([`PatchRefusal::SurfaceTurnsBack`]) or is proved to run through itself
+/// ([`PatchRefusal::SurfaceCrossesItself`]);
 /// [`PatchError::Unsupported`] for a curve with no exact NURBS form, or rational curves whose
 /// net's weights are not all positive; [`PatchError::Compatible`] where the forms cannot be
 /// made compatible exactly; [`PatchError::Exhausted`] and [`PatchError::Stopped`] from the
-/// crossing search, the certificates and the look for a turn; [`PatchError::Make`] where the
+/// crossing search, the certificates, the looks for a turn and a crossing and the placing again;
+/// [`PatchError::Make`] where the
 /// face's constructor refuses. Per-curve refusals count the u-curves first, then the v-curves.
 pub fn gordon(
     us: &[PatchSide],
@@ -238,7 +262,8 @@ pub fn gordon(
 ///
 /// # Errors
 ///
-/// [`gordon`]'s, [`PatchRefusal::SurfaceTurnsBack`] only for a surface that is not planar.
+/// [`gordon`]'s, [`PatchRefusal::SurfaceTurnsBack`] and [`PatchRefusal::SurfaceCrossesItself`] only for a
+/// surface that is not planar.
 pub fn gordon_or_flat(
     us: &[PatchSide],
     vs: &[PatchSide],
@@ -442,81 +467,153 @@ fn lone(
         .collect::<Result<Vec<bool>, PatchError>>()?
         .into_iter()
         .all(|x| x);
-    let mut per_span = REFIT_FIRST;
-    let mut reached = SpanBound::Unbounded;
     let maps = strands
         .iter()
         .map(|c| Monotone::new(&at, &ends_at(c.own.first().copied().unwrap_or(u0))))
         .collect::<Result<Vec<_>, _>>();
-    let (surface, bounds, fit) = loop {
-        let (rows, sites) = if exact {
-            let rows: Vec<NurbsCurve<4>> = strands.iter().map(|c| c.work.clone()).collect();
-            (rows, None)
-        } else {
-            if !refit_room(per_span, at.len()) {
-                return Err(PatchError::Refused(PatchRefusal::PastTolerance {
-                    bound: reached,
-                }));
-            }
-            let maps = maps.as_ref().map_err(Clone::clone)?;
-            let sites = samples(&at, per_span);
-            let mut rows = Vec::with_capacity(m);
-            for ((c, map), &v) in strands.iter().zip(maps).zip(&v_at) {
-                let [start, end] = super::ends(&c.rail)?;
-                let crossing = c.point(c.own.first().copied().unwrap_or(u0))?;
-                let middle = crossing.lerp(across.point(v)?, 0.5);
-                let points = if at.len() == 3 {
-                    vec![start, middle, end]
-                } else {
-                    vec![start, end]
-                };
-                let placed = Placed::new(c, map, &at, |i: usize| points.get(i).copied())?;
-                rows.push(refitted(&placed, [None, None], &sites, ParamAxis::U)?);
-            }
-            (rows, Some(sites))
-        };
-        // A side the curve across leaves uncrossed, where every section ends at one point, is
-        // that point, as in a loft (#27655, solidcraft#17053: two sections that meet at one
-        // end and the curve across their other ends). Left so, `V - T` carries the curve's sag
-        // along the patch to it, and sections met only to rounding leave a side that long.
-        let surface = met_ends(
-            across_one(&rows, &across.work, &v_at, u0, budget, stop)?,
-            &strands,
-            [u0 != 0.0, u0 != 1.0],
-            zone,
-        )?;
-        let mut bounds = Vec::with_capacity(m + 1);
-        reached = SpanBound::Bounded(Length::from_mm(0.0));
-        for (k, (c, &v)) in strands.iter().zip(&v_at).enumerate() {
-            let nodes = match (&sites, &maps) {
-                (Some(sites), Ok(maps)) => {
-                    let map = maps.get(k).ok_or(defect("a section's map"))?;
-                    mapped(map, sites, &surface, ParamAxis::U, c, budget, stop)?
+    // The surface with the sections at `v_at`, the curve across on its `way` there: its own
+    // parameter, where that is none.
+    let placed = |v_at: &[f64], way: Option<&Monotone>, budget: &mut Budget| {
+        on_their_knots(budget, stop, |beside, budget| {
+            let mut per_span = REFIT_FIRST;
+            let mut reached = SpanBound::Unbounded;
+            // the curve across on its way is refitted on a mesh of its own, as in [`refit`]
+            let mut mesh = Mesh::new(v_at, REFIT_FIRST)?;
+            loop {
+                if !exact && !refit_room(per_span, at.len()) {
+                    return Err(PatchError::Refused(PatchRefusal::PastTolerance {
+                        bound: reached,
+                    }));
                 }
-                _ => alongside(c, &at, surface.knots(ParamAxis::U), budget, stop)?,
-            };
-            let b = bound(&surface, c, &nodes, |x| [x, v], accuracy, budget, stop)?;
-            reached = worse(reached, b);
-            bounds.push(b);
+                let mut crossed = Vec::with_capacity(m);
+                let (rows, sites) = if exact {
+                    for c in &strands {
+                        crossed.push(c.point(u0)?);
+                    }
+                    let rows: Vec<NurbsCurve<4>> = strands.iter().map(|c| c.work.clone()).collect();
+                    (rows, None)
+                } else {
+                    let maps = maps.as_ref().map_err(Clone::clone)?;
+                    let sites = samples(&at, per_span);
+                    let mut rows = Vec::with_capacity(m);
+                    for ((c, map), &v) in strands.iter().zip(maps).zip(&across.own) {
+                        let [start, end] = super::ends(&c.rail)?;
+                        let crossing = c.point(c.own.first().copied().unwrap_or(u0))?;
+                        let middle = crossing.lerp(across.point(v)?, 0.5);
+                        let points = if at.len() == 3 {
+                            vec![start, middle, end]
+                        } else {
+                            vec![start, end]
+                        };
+                        let placed = Placed::new(c, map, &at, |i: usize| points.get(i).copied())?;
+                        crossed.push(placed.point(u0)?);
+                        rows.push(refitted(&placed, [None, None], &sites, ParamAxis::U)?);
+                    }
+                    (rows, Some(sites))
+                };
+                let one = match way {
+                    None => None,
+                    Some(map) => {
+                        let placed = Placed::new(&across, map, v_at, |k| crossed.get(k).copied())?;
+                        Some(loop {
+                            // a point fitted and three looked at for each span
+                            pace::pay(budget, stop, 4 * mesh.len())?;
+                            let sites = mesh.breaks()?;
+                            let c = refitted(&placed, [None, None], &sites, ParamAxis::V)?;
+                            let mut cut = vec![false; mesh.len()];
+                            placed.misses(&c, &sites, accuracy.length().mm(), &mut cut)?;
+                            if !cut.contains(&true) {
+                                break (map, sites, c);
+                            }
+                            refine(&mut mesh, &cut, reached)?;
+                        })
+                    }
+                };
+                let work = one.as_ref().map_or(&across.work, |(.., c)| c);
+                // A side the curve across leaves uncrossed, where every section ends at one point, is
+                // that point, as in a loft (#27655, solidcraft#17053: two sections that meet at one
+                // end and the curve across their other ends). Left so, `V - T` carries the curve's sag
+                // along the patch to it, and sections met only to rounding leave a side that long.
+                let surface = met_ends(
+                    across_one(&rows, work, v_at, u0, beside, budget, stop)?,
+                    &strands,
+                    [u0 != 0.0, u0 != 1.0],
+                    zone,
+                )?;
+                let mut bounds = Vec::with_capacity(m + 1);
+                reached = SpanBound::Bounded(Length::from_mm(0.0));
+                for (k, (c, &v)) in strands.iter().zip(v_at).enumerate() {
+                    let nodes = match (&sites, &maps) {
+                        (Some(sites), Ok(maps)) => {
+                            let map = maps.get(k).ok_or(defect("a section's map"))?;
+                            mapped(map, sites, &surface, ParamAxis::U, c, budget, stop)?
+                        }
+                        _ => alongside(c, &at, surface.knots(ParamAxis::U), budget, stop)?,
+                    };
+                    let b = bound(&surface, c, &nodes, |x| [x, v], accuracy, budget, stop)?;
+                    reached = worse(reached, b);
+                    bounds.push(b);
+                }
+                let on = match &one {
+                    Some((map, sites, _)) => {
+                        mapped(map, sites, &surface, ParamAxis::V, &across, budget, stop)?
+                    }
+                    None => alongside(&across, v_at, surface.knots(ParamAxis::V), budget, stop)?,
+                };
+                let sections_met = within(&bounds, accuracy.length().mm());
+                let b = bound(&surface, &across, &on, |x| [u0, x], accuracy, budget, stop)?;
+                reached = worse(reached, b);
+                bounds.push(b);
+                if within(&bounds, accuracy.length().mm()) {
+                    let points = if way.is_some() {
+                        usize::try_from(mesh.finest()?).map_err(|_| defect("a span count"))?
+                    } else {
+                        0
+                    };
+                    let fit = if exact && way.is_none() {
+                        GordonFit::Exact
+                    } else {
+                        GordonFit::Refitted {
+                            points: points.max(if exact { 0 } else { per_span }),
+                        }
+                    };
+                    return Ok((surface, (bounds, fit)));
+                }
+                if way.is_some() && sections_met {
+                    let all = vec![true; mesh.len()];
+                    refine(&mut mesh, &all, reached)?;
+                } else if exact {
+                    return Err(PatchError::Refused(PatchRefusal::PastTolerance {
+                        bound: reached,
+                    }));
+                } else {
+                    per_span *= 2;
+                }
+            }
+        })
+    };
+    let (surface, (bounds, fit)) = placed(&v_at, None, budget)?;
+    let (surface, (bounds, fit)) = match runs_on(&surface, turned, zone, budget, stop) {
+        Err(e) if turns_back(&e) => {
+            // perf: a network that turns back is fitted up to twice more
+            let mut found = None;
+            for way in again::Way::ALL {
+                let one = core::slice::from_ref(&across);
+                let made = way.place(one, &v_at, budget, stop).and_then(|placing| {
+                    let Some(placing) = placing else {
+                        return Ok(None);
+                    };
+                    let made = placed(&placing.at, placing.maps.first(), budget)?;
+                    runs_on_open(&made.0, turned, zone, budget, stop).map(|()| Some(made))
+                });
+                found = or_next(made)?;
+                if found.is_some() {
+                    break;
+                }
+            }
+            found.ok_or(e)?
         }
-        let on = alongside(&across, &v_at, surface.knots(ParamAxis::V), budget, stop)?;
-        let b = bound(&surface, &across, &on, |x| [u0, x], accuracy, budget, stop)?;
-        reached = worse(reached, b);
-        bounds.push(b);
-        if within(&bounds, accuracy.length().mm()) {
-            let fit = if exact {
-                GordonFit::Exact
-            } else {
-                GordonFit::Refitted { points: per_span }
-            };
-            break (surface, bounds, fit);
-        }
-        if exact {
-            return Err(PatchError::Refused(PatchRefusal::PastTolerance {
-                bound: reached,
-            }));
-        }
-        per_span *= 2;
+        other => other.map(|()| (surface, (bounds, fit)))?,
     };
     let one_bound = bounds
         .last()
@@ -524,7 +621,6 @@ fn lone(
         .ok_or(defect("the one curve's bound"))?;
     let section_bounds = bounds.get(..m).ok_or(defect("the sections' bounds"))?;
     let section_bounds = as_given(section_bounds, &order);
-    runs_on(&surface, turned, zone, budget, stop)?;
     let domain = surface.domain();
     let made = face(&held(surface), &Bound::Box(domain), cx)?;
     let (us, vs) = if swapped {
@@ -552,6 +648,7 @@ fn across_one(
     across: &NurbsCurve<4>,
     v_at: &[f64],
     u0: f64,
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<NurbsSurface<3>, PatchError> {
@@ -566,7 +663,8 @@ fn across_one(
     }
     let q = CROSS_DEGREE.min(rows.len() - 1);
     let compatible = CompatibleCurves::from_curves(&scaled_rows).map_err(PatchError::Compatible)?;
-    let l1 = interpolate_rows(&compatible, v_at, q, &Edge::Point, &Edge::Point)
+    let kv = knots_beside(v_at, q, [0, 0], [across], beside, budget, stop)?;
+    let l1 = interpolate_rows_on(&compatible, &kv, v_at, &Edge::Point, &Edge::Point)
         .map_err(PatchError::Fit)?;
     let t = l1.iso(ParamAxis::U, u0).map_err(PatchError::Surface)?;
     let flat = |c: &NurbsCurve<4>| -> Result<NurbsSurface<4>, PatchError> {
@@ -629,7 +727,8 @@ pub fn gordon_across(
 ///
 /// # Errors
 ///
-/// [`gordon_across`]'s, [`PatchRefusal::SurfaceTurnsBack`] only for a surface that is not planar.
+/// [`gordon_across`]'s, [`PatchRefusal::SurfaceTurnsBack`] and [`PatchRefusal::SurfaceCrossesItself`] only for a
+/// surface that is not planar.
 pub fn gordon_across_or_flat(
     us: &[PatchSide],
     vs: &[PatchSide],
@@ -802,6 +901,7 @@ fn as_numbered(e: PatchError, order: &[Vec<usize>; 2]) -> PatchError {
             | PatchRefusal::Neighbour(_)
             | PatchRefusal::StrengthOutOfRange { .. }
             | PatchRefusal::SurfaceTurnsBack { .. }
+            | PatchRefusal::SurfaceCrossesItself { .. }
             | PatchRefusal::PastTolerance { .. }
             | PatchRefusal::Domain(_)
             | PatchRefusal::CornerDerivative { .. }
@@ -1138,7 +1238,12 @@ fn surface_face(
         }
     }
     let zone = cx.doc.resolution().zone().mm();
-    runs_on(&surface, turned, zone, budget, stop)?;
+    let (surface, bounds, fit) = match runs_on(&surface, turned, zone, budget, stop) {
+        Err(e) if turns_back(&e) && holds.is_none() && net.round.is_none() => {
+            placed_again(net, accuracy, turned, zone, budget, stop)?.ok_or(e)?
+        }
+        other => other.map(|()| (surface, bounds, fit))?,
+    };
     let [u_order, v_order] = &net.order;
     let vs_bounds = bounds.get(m..).ok_or(defect("the v-curves' bounds"))?;
     let vs_bounds = as_given(vs_bounds, v_order);
@@ -1155,9 +1260,9 @@ fn surface_face(
     ))
 }
 
-/// Refuses a surface that turns back on itself ([`surface_turns_back`]): it runs through every curve and
-/// is no sheet a part can have. A flat one is not asked where the caller unfolds it
-/// ([`Turned::FlatKept`]).
+/// Refuses a surface that turns back on itself ([`surface_turns_back`]) or is proved to run through
+/// itself ([`NurbsSurface::crosses_itself_anywhere`]): it runs through every curve and is no sheet a
+/// part can have. A flat one is not asked where the caller unfolds it ([`Turned::FlatKept`]).
 fn runs_on(
     surface: &NurbsSurface<3>,
     turned: Turned,
@@ -1165,22 +1270,141 @@ fn runs_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), PatchError> {
-    if turned == Turned::FlatKept {
-        // its weights, its points twice and its thickness over them, and its knots' ends
-        pace::pay(budget, stop, 4 * surface.points().points().len())?;
-        if surface.is_planar(zone) {
-            return Ok(());
-        }
+    if flat_kept(surface, turned, zone, budget, stop)? {
+        return Ok(());
     }
-    match surface_turns_back(surface, budget, stop)? {
+    clear_of_itself(surface, zone, budget, stop)
+}
+
+/// [`runs_on`] for a surface placed again, which no curve asked for: one that bends sharply back is
+/// refused too ([`open::bends`]).
+fn runs_on_open(
+    surface: &NurbsSurface<3>,
+    turned: Turned,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
+    if flat_kept(surface, turned, zone, budget, stop)? {
+        return Ok(());
+    }
+    clear_of_itself(surface, zone, budget, stop)?;
+    match open::bends(surface, budget, stop)? {
         Some(uv) => Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv })),
         None => Ok(()),
     }
 }
 
+/// Whether `surface` is flat and the caller unfolds it.
+fn flat_kept(
+    surface: &NurbsSurface<3>,
+    turned: Turned,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PatchError> {
+    if turned != Turned::FlatKept {
+        return Ok(false);
+    }
+    // its weights, its points twice and its thickness over them, and its knots' ends
+    pace::pay(budget, stop, 4 * surface.points().points().len())?;
+    Ok(surface.is_planar(zone))
+}
+
+/// The two questions of [`runs_on`].
+fn clear_of_itself(
+    surface: &NurbsSurface<3>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
+    if let Some(uv) = surface_turns_back(surface, budget, stop)? {
+        return Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv }));
+    }
+    // perf: 3 to 4 % of the op over whole sets of networks, 43 % at most (#4531): the search's mesh has
+    // up to 512 lines each way, whatever the op took
+    let crossing = surface
+        .crosses_itself_anywhere(zone, budget, stop)
+        .map_err(|e| match e {
+            NurbsSurfaceError::Exhausted(e) => PatchError::Exhausted(e),
+            NurbsSurfaceError::Stopped(_) => PatchError::Stopped,
+            e => PatchError::Surface(e),
+        })?;
+    match crossing {
+        Some(found) => Err(PatchError::Refused(PatchRefusal::SurfaceCrossesItself {
+            at: found.at,
+            by: found.by,
+        })),
+        None => Ok(()),
+    }
+}
+
+/// Whether `e` is [`runs_on`]'s refusal.
+const fn turns_back(e: &PatchError) -> bool {
+    matches!(
+        e,
+        PatchError::Refused(PatchRefusal::SurfaceTurnsBack { .. })
+    )
+}
+
+/// What a place of [`again`] gave: `None` where no surface can be made from it, and the network then
+/// stays what it was, one that turns back on itself. The stop, a budget that ended and a defect are no
+/// answer about the place and come out as themselves.
+fn or_next<T>(made: Result<Option<T>, PatchError>) -> Result<Option<T>, PatchError> {
+    match made {
+        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => Ok(None),
+        other => other,
+    }
+}
+
+/// The surface of `net`, whose own place turns it back on itself, from the first place of
+/// [`again`] that does not: each way for the curves of `v`, then for those of `u`. `None` where
+/// every one turns back or can't be built within the accuracy.
+fn placed_again(
+    net: &Network,
+    accuracy: Accuracy,
+    turned: Turned,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(NurbsSurface<3>, Vec<SpanBound>, GordonFit)>, PatchError> {
+    for way in again::Way::ALL {
+        for family in [1, 0] {
+            // perf: a network that turns back is fitted up to four times more
+            pace::pay(budget, stop, net.numbers())?;
+            let mut next = net.clone();
+            let (strands, at) = if family == 1 {
+                (&mut next.vs, &mut next.v_at)
+            } else {
+                (&mut next.us, &mut next.u_at)
+            };
+            let Some(placing) = or_next(way.place(strands, at, budget, stop))? else {
+                continue;
+            };
+            // a point has no crossings of its own: it takes the common ones
+            for s in strands.iter_mut().filter(|s| s.point) {
+                s.own.clone_from(&placing.at);
+            }
+            *at = placing.at;
+            if let Some(maps) = next.maps.get_mut(family) {
+                *maps = Some(placing.maps);
+            }
+            let made =
+                build(&next, accuracy, None, budget, stop).and_then(|(s, bounds, fit, _)| {
+                    runs_on_open(&s, turned, zone, budget, stop).map(|()| Some((s, bounds, fit)))
+                });
+            if let Some(made) = or_next(made)? {
+                return Ok(Some(made));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The network's surface, exact where the crossings allow and no strength is other than 1
 /// (a strength moves the cross curves off their own parameters), refitted otherwise: the
-/// surface, each curve's bound, the fit and the tolerances the held fields were fitted to.
+/// surface, each curve's bound, the fit and the tolerances the held fields were fitted to. On the
+/// curves' knots where that is nearly the same surface ([`on_their_knots`]).
 #[allow(clippy::type_complexity)]
 fn build(
     net: &Network,
@@ -1189,8 +1413,26 @@ fn build(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit, Tols), PatchError> {
+    let (surface, (bounds, fit, tols)) = on_their_knots(budget, stop, |beside, budget| {
+        let (surface, bounds, fit, tols) = build_on(net, accuracy, holds, beside, budget, stop)?;
+        Ok((surface, (bounds, fit, tols)))
+    })?;
+    Ok((surface, bounds, fit, tols))
+}
+
+/// [`build`] with the operators' knots where `beside` says.
+#[allow(clippy::type_complexity)]
+fn build_on(
+    net: &Network,
+    accuracy: Accuracy,
+    holds: Option<&Holds<'_>>,
+    beside: &mut BesideKnots,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit, Tols), PatchError> {
     let zone = accuracy.length().mm();
-    let uneven = net.round.as_ref().is_some_and(|r| !r.paced);
+    let uneven =
+        net.round.as_ref().is_some_and(|r| !r.paced) || net.maps.iter().any(Option::is_some);
     let exact_surface = if uneven || holds.is_some_and(Holds::strengthened) {
         None
     } else {
@@ -1203,6 +1445,7 @@ fn build(
                 &net.v_at,
                 net.round.is_some(),
                 holds,
+                beside,
                 budget,
                 stop,
             )?),
@@ -1215,10 +1458,10 @@ fn build(
             if within(&bounds, zone) {
                 Ok((surface, bounds, GordonFit::Exact, tols))
             } else {
-                refit(net, accuracy, holds, budget, stop)
+                refit(net, accuracy, holds, beside, budget, stop)
             }
         }
-        None => refit(net, accuracy, holds, budget, stop),
+        None => refit(net, accuracy, holds, beside, budget, stop),
     }
 }
 
@@ -1682,6 +1925,7 @@ fn crossed_at(at: &[f64]) -> Vec<Option<usize>> {
 }
 
 /// The network: both families turned, their crossings and common parameters.
+#[derive(Clone)]
 struct Network {
     us: Vec<Strand>,
     vs: Vec<Strand>,
@@ -1696,6 +1940,8 @@ struct Network {
     order: [Vec<usize>; 2],
     /// The u-curves are rings round a tube ([`rings`]).
     round: Option<rings::Round>,
+    /// How the curves of a family run where the network is placed again ([`again`]): `[u, v]`.
+    maps: [Option<Vec<Monotone>>; 2],
 }
 
 /// The network of the forms: crossings found, curves turned, ends checked (module docs).
@@ -1911,6 +2157,7 @@ fn network(
         cross,
         order: [u_order, v_order],
         round: None,
+        maps: [None, None],
     })
 }
 
@@ -2480,27 +2727,33 @@ fn blend(
     v_at: &[f64],
     round: bool,
     holds: Option<&Holds<'_>>,
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, Tols), PatchError> {
     let (m, n) = (us.len(), vs.len());
     let mut tols = [[None; 2]; 2];
     if round {
-        return Ok((blend_round(us, vs, grid, u_at, v_at, budget, stop)?, tols));
+        return Ok((
+            blend_round(us, vs, grid, u_at, v_at, beside, budget, stop)?,
+            tols,
+        ));
     }
     let (l1, l2, t, e) = if let Some(h) = holds {
-        let (parts, held) = held_parts(us, vs, grid, u_at, v_at, h, budget, stop)?;
+        let (parts, held) = held_parts(us, vs, grid, u_at, v_at, h, beside, budget, stop)?;
         tols = held;
         parts
     } else {
         let p = CROSS_DEGREE.min(n - 1);
         let cols = CompatibleCurves::from_curves(vs).map_err(PatchError::Compatible)?;
-        let l2 = interpolate_rows(&cols, u_at, p, &Edge::Point, &Edge::Point)
+        let ku = knots_beside(u_at, p, [0, 0], us, beside, budget, stop)?;
+        let l2 = interpolate_rows_on(&cols, &ku, u_at, &Edge::Point, &Edge::Point)
             .map_err(PatchError::Fit)?
             .swapped();
         let q = CROSS_DEGREE.min(m - 1);
         let rows = CompatibleCurves::from_curves(us).map_err(PatchError::Compatible)?;
-        let l1 = interpolate_rows(&rows, v_at, q, &Edge::Point, &Edge::Point)
+        let kv = knots_beside(v_at, q, [0, 0], vs, beside, budget, stop)?;
+        let l1 = interpolate_rows_on(&rows, &kv, v_at, &Edge::Point, &Edge::Point)
             .map_err(PatchError::Fit)?;
         // The tensor grid: row l along u, column k along v.
         let mut tensor = Vec::with_capacity(m * n);
@@ -2514,7 +2767,7 @@ fn blend(
             }
         }
         let tensor = Net::new(n, m, tensor).map_err(PatchError::Surface)?;
-        let t = interpolate(&tensor, u_at, v_at, (p, q)).map_err(PatchError::Fit)?;
+        let t = interpolate_on(&tensor, &ku, &kv, u_at, v_at).map_err(PatchError::Fit)?;
         (l1, l2, t, None)
     };
     // L1 + L2 - T (+ E, the weighted residuals held both ways), in one space.
@@ -2532,14 +2785,16 @@ fn blend_round(
     grid: &[H],
     u_at: &[f64],
     v_at: &[f64],
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<NurbsSurface<3>, PatchError> {
     let (m, n) = (us.len(), vs.len());
     let q = CROSS_DEGREE.min(m - 1);
     let rows = CompatibleCurves::from_curves(us).map_err(PatchError::Compatible)?;
-    let l1 =
-        interpolate_rows(&rows, v_at, q, &Edge::Point, &Edge::Point).map_err(PatchError::Fit)?;
+    let kv = knots_beside(v_at, q, [0, 0], vs, beside, budget, stop)?;
+    let l1 = interpolate_rows_on(&rows, &kv, v_at, &Edge::Point, &Edge::Point)
+        .map_err(PatchError::Fit)?;
     let mut parts = vec![l1];
     if n > 0 {
         let cols = CompatibleCurves::from_curves(vs).map_err(PatchError::Compatible)?;
@@ -2552,7 +2807,7 @@ fn blend_round(
                 .map(|k| grid.get(k * n + l).copied())
                 .collect::<Option<_>>()
                 .ok_or(defect("a crossing of the grid"))?;
-            let c = fit::interpolate(&column, v_at, q, &End::Point, &End::Point)
+            let c = fit::interpolate_on(&kv, &column, v_at, &End::Point, &End::Point)
                 .map_err(|cause| {
                     PatchError::Fit(SurfaceFitError::Fit {
                         axis: ParamAxis::V,
@@ -2775,13 +3030,18 @@ fn across_knots(at: &[f64], degree: usize, ends: [usize; 2]) -> Result<KnotVecto
     })
 }
 
-/// `curves` skinned across `at` at `degree`, the derivative curves `fields[e]` held at end `e`
-/// (all made compatible with the curves first).
+/// The derivative curves of both ends.
+fn derivatives(f: &Fields) -> impl Iterator<Item = &NurbsCurve<4>> {
+    f.iter().flatten().flat_map(|(f, _)| f)
+}
+
+/// `curves` skinned across `at` on the operator's knots `kv`, the derivative curves `fields[e]`
+/// held at end `e` (all made compatible with the curves first).
 fn skin(
     curves: &[NurbsCurve<4>],
     fields: &[Option<Vec<NurbsCurve<4>>>; 2],
     at: &[f64],
-    degree: usize,
+    kv: &KnotVector,
 ) -> Result<NurbsSurface<4>, PatchError> {
     let count = curves.len();
     let mut all = curves.to_vec();
@@ -2807,11 +3067,11 @@ fn skin(
     .map_err(PatchError::Compatible)?;
     let (edges, _) = held_edges(&points, per, held)?;
     let [start, end] = &edges;
-    rows_across(&rows, at, degree, start, end)
+    rows_across(&rows, at, kv, start, end)
 }
 
-/// `rows` interpolated across `at` at `degree` with the `start` and `end` edges held
-/// (`interpolate_rows`). Across one held curve (`at` is `[0]`, the pin's `Across::new` of one
+/// `rows` interpolated across `at` on `kv` with the `start` and `end` edges held
+/// (`interpolate_rows_on`). Across one held curve (`at` is `[0]`, the pin's `Across::new` of one
 /// curve and its derivatives, whose lowest interpolant is their Taylor polynomial) it is the
 /// polynomial of `degree` on `[0, 1]` with each control point's value and held derivatives at
 /// 0: one Bezier span with `P1 = P0 + d1` (G1), or `P1 = P0 + d1 / 2`, `P2 = P0 + d1 + d2 / 2`
@@ -2819,13 +3079,14 @@ fn skin(
 fn rows_across(
     rows: &CompatibleCurves<4>,
     at: &[f64],
-    degree: usize,
+    kv: &KnotVector,
     start: &Edge<4>,
     end: &Edge<4>,
 ) -> Result<NurbsSurface<4>, PatchError> {
     let [_] = at else {
-        return interpolate_rows(rows, at, degree, start, end).map_err(PatchError::Fit);
+        return interpolate_rows_on(rows, kv, at, start, end).map_err(PatchError::Fit);
     };
+    let degree = kv.degree();
     let per = rows.knot_vector().point_count();
     // One curve held nowhere (a family of one curve across one held curve): the curve,
     // constant across, at degree 1.
@@ -2914,6 +3175,7 @@ fn held_parts(
     u_at: &[f64],
     v_at: &[f64],
     h: &Holds<'_>,
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<
@@ -2961,6 +3223,7 @@ fn held_parts(
         [0, m],
         h.size,
         h.zone,
+        beside,
         budget,
         stop,
     )?;
@@ -2974,6 +3237,7 @@ fn held_parts(
         [m, 0],
         h.size,
         h.zone,
+        beside,
         budget,
         stop,
     )?;
@@ -2986,8 +3250,24 @@ fn held_parts(
     // across one curve held nowhere, constant: degree 1 with its two rows the same
     let p = CROSS_DEGREE.min(n - 1 + ov.iter().sum::<usize>()).max(1);
     let q = CROSS_DEGREE.min(m - 1 + ou.iter().sum::<usize>());
-    let ku = across_knots(u_at, p, ov)?;
-    let kv = across_knots(v_at, q, ou)?;
+    let ku = knots_beside(
+        u_at,
+        p,
+        ov,
+        us.iter().chain(derivatives(&fu)),
+        beside,
+        budget,
+        stop,
+    )?;
+    let kv = knots_beside(
+        v_at,
+        q,
+        ou,
+        vs.iter().chain(derivatives(&fv)),
+        beside,
+        budget,
+        stop,
+    )?;
     // The twist at each corner both ways: the mean of the two fields' derivatives there.
     let mut twist = [[None::<H>; 2]; 2];
     if both {
@@ -3043,8 +3323,8 @@ fn held_parts(
     };
     let cu = coarse(&fu, &ku, u_at, true)?;
     let cv = coarse(&fv, &kv, v_at, false)?;
-    let l1 = skin(us, &cu, v_at, q)?;
-    let l2 = skin(vs, &cv, u_at, p)?.swapped();
+    let l1 = skin(us, &cu, v_at, &kv)?;
+    let l2 = skin(vs, &cv, u_at, &ku)?.swapped();
     // T: Pi_u of each grid row with the v-fields' derivatives at its v held, then of each
     // u-field's values at the crossings with the twists held.
     let ends_at = |y: f64| -> Result<[Vec<H>; 2], PatchError> {
@@ -3088,7 +3368,7 @@ fn held_parts(
     .map_err(PatchError::Compatible)?;
     let (t_edges, _) = held_edges(&points, per, held)?;
     let [start, end] = &t_edges;
-    let t = rows_across(&t_rows, v_at, q, start, end)?;
+    let t = rows_across(&t_rows, v_at, &kv, start, end)?;
     if !both {
         return Ok(((l1, l2, t, None), tols));
     }
@@ -3231,6 +3511,15 @@ fn within(bounds: &[SpanBound], zone: f64) -> bool {
 }
 
 impl Network {
+    /// How many numbers a copy of it reads, about: each strand's points twice and its crossings.
+    fn numbers(&self) -> usize {
+        let strands = self.us.iter().chain(&self.vs);
+        strands
+            .map(|s| 2 * s.work.points().len() + s.own.len())
+            .sum::<usize>()
+            + self.cross.iter().map(Vec::len).sum::<usize>()
+    }
+
     /// The network's size: the diagonal of the box of its curves' points at 17 samples each
     /// (the pin's `size`, which `CURVATURE_TOL` is a share of for flat faces).
     fn size(&self) -> Result<f64, PatchError> {
@@ -3369,6 +3658,7 @@ fn refit(
     net: &Network,
     accuracy: Accuracy,
     holds: Option<&Holds<'_>>,
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit, Tols), PatchError> {
@@ -3386,11 +3676,16 @@ fn refit(
             .map(|s| Monotone::with_end_factors(&at, &s.nodes(at.len()), factors(family)))
             .collect::<Result<Vec<_>, _>>()
     };
-    let u_maps = match &net.round {
-        Some(r) => r.maps.clone(),
-        None => maps(&net.us, &net.u_at, 0)?,
+    let [u_again, v_again] = &net.maps;
+    let u_maps = match (&net.round, u_again) {
+        (Some(r), _) => r.maps.clone(),
+        (None, Some(maps)) => maps.clone(),
+        (None, None) => maps(&net.us, &net.u_at, 0)?,
     };
-    let v_maps = maps(&net.vs, &net.v_at, 1)?;
+    let v_maps = match v_again {
+        Some(maps) => maps.clone(),
+        None => maps(&net.vs, &net.v_at, 1)?,
+    };
     let (u_crossed, v_crossed) = (crossed_at(&net.u_at), crossed_at(&net.v_at));
     let bases = [nodes(&net.u_at), nodes(&net.v_at)];
     let mut u_placed = Vec::with_capacity(net.us.len());
@@ -3464,6 +3759,7 @@ fn refit(
             &net.v_at,
             net.round.is_some(),
             holds,
+            beside,
             budget,
             stop,
         )?;

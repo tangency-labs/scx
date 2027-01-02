@@ -38,7 +38,7 @@ use std::collections::BTreeSet;
 use scx_bodyq::{BodyqError, BodyqRefusal};
 use scx_boolean::stop::{MetFirst, Stop, StopError, faces_met_first, stop_extension};
 use scx_boolean::{BooleanError, BooleanRefusal, Tool, TrimRefusal, split_faces, trim_to};
-use scx_brep::op::{Cx, Done, Event, OwedMark, Report, settle};
+use scx_brep::op::{Cx, Done, Event, OwedMark, Report, Warning, WarningKind, settle};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Operand, Origin, VertexId};
 use scx_make::{MakeError, Refusal};
 use scx_num::budget::{Budget, Exhausted};
@@ -317,8 +317,11 @@ pub fn law_extend(
     let ruled = picked(body, edges, angle)?;
     let mark = cx.scratch.owed_mark();
     cx.own_budget(|budget, cx| {
-        let strip = strip(body, edges, ruled, distance, budget, cx)?;
-        sewn_to(body, &strip, edges.len(), mark, budget, cx)
+        let (strip, tight) = strip(body, edges, ruled, distance, budget, cx)?;
+        let mut done = sewn_to(body, &strip, edges.len(), mark, budget, cx)?;
+        done.report.warnings.extend(tight);
+        done.report.warnings.sort();
+        Ok(done)
     })
 }
 
@@ -353,7 +356,9 @@ fn picked(body: &Brep, edges: &[EdgeId], angle: f64) -> Result<f64, LawError> {
 }
 
 /// The law strip alone off `edges` at the ruled angle `ruled`, `length` long (the pin's
-/// `law_strip`), charged to `budget`.
+/// `law_strip`), charged to `budget`. With it the warnings of a far edge that bends too tightly for the
+/// full check ([`WarningKind::FarEdgeBendsTightly`]): a caller that cuts the strip off before that edge
+/// has no use for them.
 fn strip(
     body: &Brep,
     edges: &[EdgeId],
@@ -361,7 +366,7 @@ fn strip(
     length: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Brep, LawError> {
+) -> Result<(Brep, Vec<Warning>), LawError> {
     let r = RuledStrip::new(
         length,
         Rulings::Angle {
@@ -376,7 +381,9 @@ fn strip(
         |cx| ruled_strip_close(body, edges, &r, tol, cx),
         |made| made.done.report.work,
     )?;
-    Ok(made.done.body)
+    let mut tight = made.done.report.warnings;
+    tight.retain(|w| matches!(w.kind, WarningKind::FarEdgeBendsTightly { .. }));
+    Ok((made.done.body, tight))
 }
 
 /// `strip` stitched to `body` along the `count` edges it stands on (the pin's `sewn_to`), the
@@ -439,6 +446,7 @@ const fn folds(e: &LawError) -> bool {
             StripError::Refused(
                 StripRefusal::Folds { .. }
                     | StripRefusal::CrossesItself { .. }
+                    | StripRefusal::BendsTooTightly { .. }
                     | StripRefusal::CutAway { .. },
             ) | StripError::Make(MakeError::Refused(Refusal::Profile(
                 PlanarError::Degenerate {
@@ -535,7 +543,7 @@ fn up_to_tools(
     let mut tries = 0_usize;
     let attempt = |length: f64| -> Result<Option<Brep>, LawError> {
         tries += 1;
-        let long = strip(body, edges, ruled, length, budget, cx)?;
+        let (long, _) = strip(body, edges, ruled, length, budget, cx)?;
         // The cuts so far, their changes against `long`.
         let mut cut: Option<Done<scx_boolean::NoItems>> = None;
         for &tool in tools {
@@ -807,7 +815,7 @@ fn up_to_body(
         tries += 1;
         cx.trace.event(Event::Phase("law.strip"));
         let long = strip(body, edges, ruled, length, budget, cx)
-            .and_then(|s| {
+            .and_then(|(s, _)| {
                 let m = cx.scratch.owed_mark();
                 sewn_to(body, &s, edges.len(), m, budget, cx)
             })
@@ -915,7 +923,7 @@ fn law_past_the_body(
     cx.trace.event(Event::Phase("law.past_the_body"));
     let mark = cx.scratch.owed_mark();
     let long = match strip(body, edges, ruled, reach, budget, cx)
-        .and_then(|s| sewn_to(body, &s, edges.len(), mark, budget, cx))
+        .and_then(|(s, _)| sewn_to(body, &s, edges.len(), mark, budget, cx))
     {
         Ok(long) => long,
         // Stopped, out of budget or a defect: told as it is.

@@ -511,19 +511,21 @@ impl<const D: usize> NurbsSurface<D> {
         let at = uv.map(Ivl::mid);
         let key = BoxKey::new::<N>(span, at, point_at(uv, at), uv, about);
         let middles = self.middles();
-        if let Some(kept) = middles.enclosure::<N>(&key) {
-            return Ok(kept);
-        }
+        let screen = match middles.enclosure::<N>(&key) {
+            Kept::Jet(jet) => return Ok(jet),
+            Kept::Unproved(weight) => return Err(unproved(weight)),
+            Kept::Not { screen } => screen,
+        };
         let (p, q) = (
             self.knot_vector(ParamAxis::U).degree(),
             self.knot_vector(ParamAxis::V).degree(),
         );
         let lay = Layout::new(p, q, D);
         let jet = scratch(lay.total, |buf| {
-            self.piece_in::<N>(span, uv, about, lay, buf)
-        })?;
-        middles.keep_enclosure(key, &jet);
-        Ok(jet)
+            self.piece_in::<N>(span, uv, about, lay, buf, screen)
+        });
+        middles.keep_answer(key, &jet);
+        jet
     }
 
     /// The expansion of the piece on the spans `span` at the middle `m` of the box `uv`
@@ -544,6 +546,33 @@ impl<const D: usize> NurbsSurface<D> {
         uv: [Ivl; 2],
         about: About<D>,
     ) -> Result<Expansion<'_, D, N>> {
+        self.expansion_by::<N>(span, uv, about, false)
+    }
+
+    /// [`NurbsSurface::expansion`] for a caller that reads it over `uv` first and has no use for
+    /// it where the weight is not proved positive there. Where that is found before the net's
+    /// points are summed, it is the error at once that [`Expansion::partials_over`] would give
+    /// over `uv`; else the expansion, whose weight over `uv` is still to be proved.
+    ///
+    /// Errors as [`NurbsSurface::expansion`], and with
+    /// [`EnclosureCause::WeightsNotPositive`].
+    pub fn expansion_over<const N: usize>(
+        &self,
+        span: [usize; 2],
+        uv: [Ivl; 2],
+        about: About<D>,
+    ) -> Result<Expansion<'_, D, N>> {
+        self.expansion_by::<N>(span, uv, about, true)
+    }
+
+    /// [`NurbsSurface::expansion`], or with `over` [`NurbsSurface::expansion_over`].
+    fn expansion_by<const N: usize>(
+        &self,
+        span: [usize; 2],
+        uv: [Ivl; 2],
+        about: About<D>,
+        over: bool,
+    ) -> Result<Expansion<'_, D, N>> {
         check_order::<N>()?;
         for (axis, k) in AXES.into_iter().zip(span) {
             check_piece(axis, self.knot_vector(axis), k)?;
@@ -558,8 +587,14 @@ impl<const D: usize> NurbsSurface<D> {
         );
         let at = uv.map(Ivl::mid);
         let flat = point_at(uv, at);
+        let screen = over
+            && match (self.middles()).unproved::<N>(&BoxKey::new::<N>(span, at, flat, uv, about)) {
+                Kept::Unproved(weight) => return Err(unproved(weight)),
+                Kept::Not { screen } => screen,
+                Kept::Jet(_) => false,
+            };
         let mut hm = Table::zeros(lay.hm);
-        let (o, add_back) = scratch(lay.bases(), |bases| {
+        let made = scratch(lay.bases(), |bases| {
             self.homogeneous::<N>(
                 span,
                 at,
@@ -569,8 +604,17 @@ impl<const D: usize> NurbsSurface<D> {
                 bases,
                 hm.slice_mut(lay.hm),
                 true,
+                screen.then_some(uv),
             )
         });
+        let (o, add_back) = match made {
+            Ok(made) => made,
+            Err(e) => {
+                let key = BoxKey::new::<N>(span, at, flat, uv, about);
+                self.middles().keep_answer::<N>(key, &Err(e));
+                return Err(e);
+            }
+        };
         Ok(Expansion {
             surface: self,
             lay,
@@ -674,6 +718,7 @@ impl<const D: usize> NurbsSurface<D> {
         about: About<D>,
         lay: Layout,
         buf: &mut [Ivl],
+        screen: bool,
     ) -> Result<SurfaceJet<[Ivl; D], N>> {
         let (bases, rest) = buf.split_at_mut(lay.bases());
         let (hm, pows) = rest.split_at_mut(lay.hm);
@@ -688,8 +733,12 @@ impl<const D: usize> NurbsSurface<D> {
         // whole blend of nets, whose peak memory falls from 7.4 to 4.3 GiB; eight widths
         // about one middle, this call alone, take 3.0 to 4.3 times as many. Keeping a table
         // from the second time its middle is asked for is row PF10418.
-        let keep = N != 0 || !matches!(about, About::Middle);
-        let (o, add_back) = self.homogeneous::<N>(span, at, flat, about, lay, bases, hm, keep);
+        // Where weights are not proved positive the same halves are asked again with their
+        // partials, and only the boxes that are proved come this far.
+        let keep = N != 0 || !matches!(about, About::Middle) || screen;
+        let screen = screen.then_some(uv);
+        let (o, add_back) =
+            self.homogeneous::<N>(span, at, flat, about, lay, bases, hm, keep, screen)?;
         self.taylor::<N>(lay, hm, at, flat, uv, (o, add_back), bases, pows)
     }
 
@@ -698,6 +747,10 @@ impl<const D: usize> NurbsSurface<D> {
     /// polynomial surface sums its weight at `(0, 0)` only for `middle`. With `near`, a point by
     /// the piece, it is `H` less `near w`, each net entry taken from there before it is summed
     /// ([`NurbsSurface::near`]).
+    ///
+    /// `lanes` is what is summed of them. No lane reads another, so the weight's sums and the
+    /// points' apart are the bits of both at once; `bases` holds the bases from the one to the
+    /// other.
     #[allow(
         clippy::too_many_arguments,
         reason = "the two halves of one enclosure share its scratch"
@@ -712,6 +765,7 @@ impl<const D: usize> NurbsSurface<D> {
         lay: Layout,
         bases: &mut [Ivl],
         hm: &mut [Ivl],
+        lanes: Lanes,
     ) {
         let (p, q) = (lay.p, lay.q);
         let (nu, rest) = bases.split_at_mut(lay.nu);
@@ -722,14 +776,20 @@ impl<const D: usize> NurbsSurface<D> {
 
         // The bases to those orders only: the rows past them are never read. `work` is not
         // cleared between the two: `ders_basis` writes every slot it reads.
-        ders_basis(self.knots(ParamAxis::U), ku, p, ou, Ivl::from(um), nu, work);
-        ders_basis(self.knots(ParamAxis::V), kv, q, ov, Ivl::from(vm), nv, work);
+        if lanes != Lanes::Points {
+            ders_basis(self.knots(ParamAxis::U), ku, p, ou, Ivl::from(um), nu, work);
+            ders_basis(self.knots(ParamAxis::V), kv, q, ov, Ivl::from(vm), nv, work);
+        }
+        // How many of a point's coordinates are summed.
+        let coords = if lanes == Lanes::Weight { 0 } else { D };
 
         // H^(a,b)(m), a <= ou, b <= ov, each coordinate then the weight: `hm[(a (q + 1) + b)
         // (D + 1) + e]`, summed one direction at a time (`work` is free after the bases).
         let st = D + 1;
         let rational = self.weighted_points().zip(self.weights());
-        let want_w = |a: usize, b: usize| rational.is_some() || (middle && a == 0 && b == 0);
+        let want_w = |a: usize, b: usize| {
+            lanes != Lanes::Points && (rational.is_some() || (middle && a == 0 && b == 0))
+        };
         let net = |i: usize, j: usize| {
             let (row, col) = (ku + i - p, kv + j - q);
             let (point, w) = match rational {
@@ -811,7 +871,7 @@ impl<const D: usize> NurbsSurface<D> {
                     for (fa, ta) in t.chunks_exact_mut(st).enumerate() {
                         let n = get(first.n, fa * (first.deg + 1) + f);
                         let (tx, tw) = ta.split_at_mut(D);
-                        for ((te, &x), &x0) in tx.iter_mut().zip(&x).zip(&x0) {
+                        for ((te, &x), &x0) in tx.iter_mut().zip(&x).zip(&x0).take(coords) {
                             *te = *te + n * (x - x0);
                         }
                         if let Some(te) = tw.first_mut() {
@@ -831,13 +891,15 @@ impl<const D: usize> NurbsSurface<D> {
                     let w_too = want_w(fa, 0) || want_w(0, fa);
                     let n = get(first.n, fa * (first.deg + 1) + f);
                     let (tx, tw) = ta.split_at_mut(D);
-                    for (te, &x) in tx.iter_mut().zip(&point) {
-                        *te = *te
-                            + if x.lo == x.hi {
-                                n.times_point(x.lo)
-                            } else {
-                                n * x
-                            };
+                    if coords == D
+                        && let Some(tx) = tx.first_chunk_mut::<D>()
+                    {
+                        // (an entry less a point by the piece is no number but an interval)
+                        if near.is_none() {
+                            Ivl::add_times_points(tx, n, &point.map(|x| x.lo));
+                        } else {
+                            Ivl::add_products(tx, n, &point);
+                        }
                     }
                     if w_too && let Some(te) = tw.first_mut() {
                         *te = *te + n.times_point(w);
@@ -868,8 +930,11 @@ impl<const D: usize> NurbsSurface<D> {
                         continue;
                     };
                     let (hx, hw) = h.split_at_mut(D);
-                    for (he, &x) in hx.iter_mut().zip(ta) {
-                        *he = *he + n * x;
+                    if coords == D
+                        && let (Some(hx), Some(x)) =
+                            (hx.first_chunk_mut::<D>(), ta.first_chunk::<D>())
+                    {
+                        Ivl::add_products(hx, n, x);
                     }
                     if want_w(a, b)
                         && let (Some(he), Some(&x)) = (hw.first_mut(), ta.get(D))
@@ -966,6 +1031,10 @@ impl<const D: usize> NurbsSurface<D> {
     /// direction summed first and whether
     /// a polynomial's weight is summed, all in the key, so a table kept is the one summed
     /// afresh, bit for bit.
+    ///
+    /// With `screen`, a box, the weight is summed first where nothing is kept, and where it is
+    /// not proved positive over the box the sums end there, with the error
+    /// [`NurbsSurface::taylor`] gives over that box. It is the only error.
     #[allow(
         clippy::too_many_arguments,
         reason = "the two halves of one enclosure share its scratch"
@@ -980,7 +1049,8 @@ impl<const D: usize> NurbsSurface<D> {
         bases: &mut [Ivl],
         hm: &mut [Ivl],
         keep: bool,
-    ) -> (Option<[f64; D]>, bool) {
+        screen: Option<[Ivl; 2]>,
+    ) -> Result<(Option<[f64; D]>, bool)> {
         let (p, q) = (lay.p, lay.q);
         let [flat_u, flat_v] = flat;
         // The orders of `H` the Taylor sum reads: every one across a box, `N` along a point.
@@ -1004,7 +1074,19 @@ impl<const D: usize> NurbsSurface<D> {
         };
         let middles = self.middles();
         if !middles.read(&key, hm) {
-            self.sums::<N>(span, at, flat, middle, near, lay, bases, hm);
+            let mut sum = |hm: &mut [Ivl], lanes| {
+                self.sums::<N>(span, at, flat, middle, near, lay, bases, hm, lanes);
+            };
+            if let Some(uv) = screen.filter(|_| rational.is_some()) {
+                sum(hm, Lanes::Weight);
+                let weight = weight_over(lay, hm, at, [ou, ov], uv);
+                if !is_proved(weight) {
+                    return Err(unproved(weight));
+                }
+                sum(hm, Lanes::Points);
+            } else {
+                sum(hm, Lanes::All);
+            }
             if keep {
                 middles.keep(key, hm);
             }
@@ -1053,7 +1135,7 @@ impl<const D: usize> NurbsSurface<D> {
             }
         }
 
-        (o, add_back)
+        Ok((o, add_back))
     }
 
     /// The partials over the box `[u, v]` from `hm`, the expansion at `[um, vm]` that
@@ -1098,36 +1180,40 @@ impl<const D: usize> NurbsSurface<D> {
         // dv^(j-b)/(j-b)! (in `work`), then Σ_i du^(i-a)/(i-a)! R_b,i. Past a degree, 0.
         let mut av: SurfaceJet<[Ivl; D], N> = SurfaceJet::from_fn(|_, _| [IZ; D]);
         let mut wv: SurfaceJet<Ivl, N> = SurfaceJet::from_fn(|_, _| IZ);
-        let lanes = if rational { st } else { D };
         let r = work.get_mut(..(ou + 1) * st).unwrap_or_default();
         for b in 0..=N.min(ov) {
             for i in 0..=ou {
                 let row = (i * (q + 1)) * st;
-                for e in 0..lanes {
-                    let mut x = get(hm, row + b * st + e);
-                    if !point_v {
-                        for j in b + 1..=q {
-                            x = x + get(hm, row + j * st + e) * get(pv, j - b);
+                let (mut x, mut w) = lanes_at::<D>(hm, row + b * st);
+                if !point_v {
+                    for j in b + 1..=q {
+                        let (term, wj) = lanes_at::<D>(hm, row + j * st);
+                        let by = get(pv, j - b);
+                        Ivl::add_products(&mut x, by, &term);
+                        if rational {
+                            w = w + wj * by;
                         }
                     }
-                    if let Some(y) = r.get_mut(i * st + e) {
-                        *y = x;
+                }
+                if let Some((to, tw)) =
+                    (r.get_mut(i * st..)).and_then(<[Ivl]>::split_first_chunk_mut)
+                {
+                    *to = x;
+                    if let Some(tw) = tw.first_mut() {
+                        *tw = w;
                     }
                 }
             }
             for a in 0..=(N - b).min(ou) {
-                let mut h = [IZ; D];
-                let mut hw = IZ;
-                for e in 0..lanes {
-                    let mut x = get(r, a * st + e);
-                    if !point_u {
-                        for i in a + 1..=p {
-                            x = x + get(r, i * st + e) * get(pu, i - a);
+                let (mut h, mut hw) = lanes_at::<D>(r, a * st);
+                if !point_u {
+                    for i in a + 1..=p {
+                        let (term, wi) = lanes_at::<D>(r, i * st);
+                        let by = get(pu, i - a);
+                        Ivl::add_products(&mut h, by, &term);
+                        if rational {
+                            hw = hw + wi * by;
                         }
-                    }
-                    match h.get_mut(e) {
-                        Some(y) => *y = x,
-                        None => hw = x,
                     }
                 }
                 if let (Some(e), Some(ew)) = (av.get_mut(a, b), wv.get_mut(a, b)) {
@@ -1230,8 +1316,10 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
         self.check_box(uv)?;
         let key = BoxKey::new::<N>(self.span, self.at, self.flat, uv, self.about);
         let middles = self.surface.middles();
-        if let Some(kept) = middles.enclosure::<N>(&key) {
-            return Ok(kept);
+        match middles.enclosure::<N>(&key) {
+            Kept::Jet(jet) => return Ok(jet),
+            Kept::Unproved(weight) => return Err(unproved(weight)),
+            Kept::Not { .. } => {}
         }
         let lay = self.lay;
         let jet = scratch(lay.work + lay.p + lay.q + 2, |buf| {
@@ -1246,9 +1334,9 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
                 work,
                 pows,
             )
-        })?;
-        middles.keep_enclosure(key, &jet);
-        Ok(jet)
+        });
+        middles.keep_answer(key, &jet);
+        jet
     }
 
     /// Whether the expansion serves the box `uv`: its ranges finite and in order, and the
@@ -1455,6 +1543,33 @@ struct Held<const D: usize> {
     old_tables: Vec<Ivl>,
     boxes: HashMap<BoxKey<D>, usize, FixedState>,
     jets: Vec<Ivl>,
+    /// The weight over each box where it is not proved positive, by [`BoxKey::weight`]. A caller
+    /// halves such a box, and the next caller the same box again (issue #1855: on a round that
+    /// matches curvature, whose weights vary sevenfold over one span, the boxes given up were
+    /// half of all that were summed).
+    unproved: HashMap<BoxKey<D>, Ivl, FixedState>,
+}
+
+/// What a [`Middles`] holds of a box.
+enum Kept<const D: usize, const N: usize> {
+    /// Its enclosure.
+    Jet(SurfaceJet<[Ivl; D], N>),
+    /// Its weight, not proved positive.
+    Unproved(Ivl),
+    /// Nothing. `screen` where some box of the surface has a weight not proved positive: only
+    /// there is it worth summing the weight before the rest.
+    Not { screen: bool },
+}
+
+/// What [`NurbsSurface::sums`] sums.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lanes {
+    /// The points and the weight.
+    All,
+    /// The weight alone.
+    Weight,
+    /// The points alone, over the bases the weight's sums left.
+    Points,
 }
 
 /// What [`NurbsSurface::taylor`] and the quotient read besides the net, for one box: the
@@ -1520,6 +1635,16 @@ impl<const D: usize> BoxKey<D> {
             uv: [u.lo, u.hi, v.lo, v.hi].map(f64::to_bits),
             order: N,
             about,
+        }
+    }
+
+    /// The key of the box's weight: the same whatever the order enclosed and the point taken
+    /// about, for neither is read by `w^(0,0)`.
+    const fn weight(self) -> Self {
+        Self {
+            order: 0,
+            about: (0, [0; D]),
+            ..self
         }
     }
 }
@@ -1619,11 +1744,15 @@ impl<const D: usize> Middles<D> {
 
     /// The enclosure kept for `key`, a box's of order `N`; `None` when none is kept (or the
     /// lock is held).
-    fn enclosure<const N: usize>(&self, key: &BoxKey<D>) -> Option<SurfaceJet<[Ivl; D], N>> {
-        let held = self.held.try_lock().ok()?;
-        let at = *held.boxes.get(key)?;
-        let kept = held.jets.get(at..at + partials(N) * D)?;
-        // Laid out a by a, each b from 0 ([`Middles::keep_enclosure`]). The slots past `N`
+    fn enclosure<const N: usize>(&self, key: &BoxKey<D>) -> Kept<D, N> {
+        let Ok(held) = self.held.try_lock() else {
+            return Kept::Not { screen: false };
+        };
+        let at = held.boxes.get(key);
+        let Some(kept) = at.and_then(|&at| held.jets.get(at..at + partials(N) * D)) else {
+            return held.unproved(key);
+        };
+        // Laid out a by a, each b from 0 ([`Middles::keep_answer`]). The slots past `N`
         // are 0, as [`NurbsSurface::taylor`] and [`quotient`] leave them, so the jet is the
         // one kept in every bit it holds.
         let mut jet: SurfaceJet<[Ivl; D], N> = SurfaceJet::from_fn(|_, _| [IZ; D]);
@@ -1636,11 +1765,31 @@ impl<const D: usize> Middles<D> {
                 k += D;
             }
         }
-        Some(jet)
+        Kept::Jet(jet)
     }
 
-    /// Keeps `jet` for `key`, the enclosures emptied first when they number [`BOXES_CAP`].
-    fn keep_enclosure<const N: usize>(&self, key: BoxKey<D>, jet: &SurfaceJet<[Ivl; D], N>) {
+    /// The weight kept for `key`'s box, where it is not proved positive.
+    fn unproved<const N: usize>(&self, key: &BoxKey<D>) -> Kept<D, N> {
+        (self.held.try_lock()).map_or(Kept::Not { screen: false }, |held| held.unproved(key))
+    }
+
+    /// Keeps what was found over `key`'s box: its enclosure, or its weight where that is what
+    /// refused it. The enclosures, and the weights, are emptied first when they number
+    /// [`BOXES_CAP`].
+    fn keep_answer<const N: usize>(&self, key: BoxKey<D>, found: &Result<SurfaceJet<[Ivl; D], N>>) {
+        let jet = match found {
+            Ok(jet) => jet,
+            Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { weight })) => {
+                if let Ok(mut held) = self.held.try_lock() {
+                    if held.unproved.len() >= BOXES_CAP {
+                        held.unproved.clear();
+                    }
+                    held.unproved.insert(key.weight(), *weight);
+                }
+                return;
+            }
+            Err(_) => return,
+        };
         if let Ok(mut held) = self.held.try_lock() {
             if held.boxes.len() >= BOXES_CAP {
                 held.boxes.clear();
@@ -1659,6 +1808,15 @@ impl<const D: usize> Middles<D> {
 }
 
 impl<const D: usize> Held<D> {
+    /// [`Middles::unproved`].
+    fn unproved<const N: usize>(&self, key: &BoxKey<D>) -> Kept<D, N> {
+        let screen = !self.unproved.is_empty();
+        match screen.then(|| self.unproved.get(&key.weight())).flatten() {
+            Some(&weight) => Kept::Unproved(weight),
+            None => Kept::Not { screen },
+        }
+    }
+
     /// Keeps `hm` for `key` in the current generation; one that holds [`MIDDLES_CAP`] tables
     /// becomes the previous generation first, and the one before it is dropped.
     fn put(&mut self, key: MiddleKey, hm: &[Ivl]) {
@@ -1931,11 +2089,8 @@ fn quotient<const D: usize, const N: usize>(
     [ou, ov]: [usize; 2],
 ) -> Result<SurfaceJet<[Ivl; D], N>> {
     let w00 = wv.point();
-    // NaN is not proved positive either.
-    if w00.lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
-        return Err(NurbsSurfaceError::Enclosure(
-            EnclosureCause::WeightsNotPositive { weight: w00 },
-        ));
+    if !is_proved(w00) {
+        return Err(unproved(w00));
     }
     // `x / w00` is `x * [1 / w00.hi, 1 / w00.lo]` rounded outward (`Ivl`'s division), the
     // same bits with the reciprocal taken once.
@@ -1984,6 +2139,40 @@ fn powers(out: &mut [Ivl], d: Ivl) {
     }
 }
 
+/// Whether the weight `w` is proved positive. NaN is not.
+fn is_proved(w: Ivl) -> bool {
+    w.lo.partial_cmp(&0.0) == Some(core::cmp::Ordering::Greater)
+}
+
+/// The error of a box whose weight is not proved positive.
+const fn unproved(weight: Ivl) -> NurbsSurfaceError {
+    NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { weight })
+}
+
+/// `w^(0,0)` over the box `uv` from the weight's sums in `hm` at `at`, `[ou, ov]` the orders
+/// held: [`NurbsSurface::taylor`]'s sums for that one entry in its order, so its bits.
+fn weight_over(lay: Layout, hm: &[Ivl], at: [f64; 2], [ou, ov]: [usize; 2], uv: [Ivl; 2]) -> Ivl {
+    let st = lay.hm / ((lay.p + 1) * (lay.q + 1));
+    // `(x - m)^i / i!` as [`powers`] gives them, from `i = 1`; none along a point.
+    let terms = |flat: bool, t: Ivl, m: f64, most: usize| {
+        let (d, mut prev) = (t - Ivl::from(m), Ivl::from(1.0));
+        (1..=if flat { 0 } else { most }).map(move |i| {
+            prev = prev * d * (Ivl::from(1.0) / Ivl::from(i as f64));
+            prev
+        })
+    };
+    let ([u, v], [um, vm], [point_u, point_v]) = (uv, at, point_at(uv, at));
+    let row = |i: usize| {
+        let w = |j: usize| get(hm, (i * (lay.q + 1) + j) * st + st - 1);
+        (1..)
+            .zip(terms(point_v, v, vm, ov))
+            .fold(w(0), |x, (j, t)| x + w(j) * t)
+    };
+    (1..)
+        .zip(terms(point_u, u, um, ou))
+        .fold(row(0), |x, (i, t)| x + row(i) * t)
+}
+
 /// Whether each range of `uv` is the one point `at` of its direction.
 fn point_at(uv: [Ivl; 2], at: [f64; 2]) -> [bool; 2] {
     let [u, v] = uv;
@@ -1995,6 +2184,15 @@ fn point_at(uv: [Ivl; 2], at: [f64; 2]) -> [bool; 2] {
 #[inline]
 fn get(s: &[Ivl], i: usize) -> Ivl {
     s.get(i).copied().unwrap_or(IZ)
+}
+
+/// The `D` coordinates from `s[at]` and the weight after them, 0 outside.
+#[inline]
+fn lanes_at<const D: usize>(s: &[Ivl], at: usize) -> ([Ivl; D], Ivl) {
+    match s.get(at..).and_then(<[Ivl]>::split_first_chunk) {
+        Some((x, rest)) => (*x, rest.first().copied().unwrap_or(IZ)),
+        None => ([IZ; D], IZ),
+    }
 }
 
 /// Where the tables lie in the scratch, by the degrees.

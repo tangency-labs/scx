@@ -183396,3 +183396,147 @@ was refused (`TouchesBlend`); on a net it could cut the round instead, which was
 - Refused by name: a wall no longer than the radius, a round that reaches another feature on the way, a wall that is a
   ball, a cone on nets that are to stay nets.
 - Chamfers are not touched.
+
+## PF14310 as built (01-02): a sweep that starts along an arc the profile stands aslant to
+
+- **Was.** A region aslant to the path was swept along lines, and along smooth open paths, but refused (`Placement`) on every path with a corner
+  beside an arc: only a chain was carried tilted there. An open chain and a region along lines stand as they are drawn, and so now does the region.
+- **Now** (`sweep/cornered.rs`). `Cornered::new` takes a tilted region as it took a tilted chain. Each run starts in the section as it is carried
+  there, and so does a lead swept alone (`Cornered::carried`): that one was set square to the path, which made a D 9.6 % too large.
+- **Where it holds** (`Cornered::leans_clear`, decided before anything is swept). Outside a corner a point of the profile goes straight on past the
+  joint from both sides, whatever its lean, and the runs meet on the plane that halves the corner. Inside a corner beside an arc it does not: `d` in
+  and `s` ahead, it goes round the arc at `hypot(r - d, s)` and along the line at `d`. A profile reaching in by more than the zone is refused
+  `CornerCurved` with the corner's number, as is one beside an arc that bends out of the corner's plane. Cut on the square profile's curve such
+  bodies came out up to 4.5 % off without a word. Where the profile reaches past a bend's axis, or outruns a line, a leaning one stays `Placement`: those routes read it as square.
+- **Pipes.** A leaning disc turned about the arc is a spline wall, and the Boolean that cuts it does not always decide. Of 36 rows (a pipe and two rods, the D
+  and an open path, three leans, both modes) 23 build at the volume by hand and 13 are refused by name (`not intersected`), none is wrong. Four of the 23 leave the full
+  check with pairs or loops it does not decide.
+- **Splines.** A path stored as a spline whose spans are lines and arcs is read as those, and builds the same. A free-form path with a corner, or a closed
+  one, stays refused for a leaning profile. Tried: its mitre section slid along the path onto the plane. The D came out 1370.724 for 1372.724; a
+  square bar on the same free-form D is 1578.498 for 1576.958 before this change too.
+- sampled: none new. retries: none. slow-downs: a leaning region's outline is read once more for each corner beside an arc; a square one's is not.
+- Tests: `scx-make/tests/sweep_aslant_arc.rs` (the volumes from the plan alone), `scx-paths/tests/path_sweep.rs` (the D as one spline).
+
+## PF14067 as built (01-02): no spans of a rounding's length beside a joint of a strip's far edge (#4796)
+
+A strip 6 wide off a horseshoe had a far edge of 466 spans, 74 of them under 1e-5, and the full check
+read a radius of 0.0003 where the rulings' ends bend with 0.25.
+
+- **Cause** (`ruled/follow.rs`). Each round halved the parts beside every joint of the edge three more times towards it, down to 6e-8 of a span,
+  whether the error was there or not. The horseshoe's joints are held as often as the degree, and the edge runs smoothly through them: the far
+  curve could follow there without one more knot. In spans 4e-7 long the rounding of the fitted control points is as large as their bend.
+- **Now.** A round cuts the spans evenly and sees to each joint as it needs (`Need`). Held seldom, it is held once more. Where edge and face run
+  smoothly through, however often it is held, nothing. Where the bend or the turning of the face's normal jumps (`turns`), it depends on whether
+  the rulings' ends go straight on (`straight_on`, read at three places on either side). If they do, the joint is held once more, which is as often
+  as the degree, and one control point is moved, by no more than the tolerance, to keep the curve straight through it (`straightened`). If they
+  turn a corner, the parts beside the joint are halved towards it, but to no less than 1e-4 mm in the first six rounds; each round after halves that.
+- **Handles.** Lists saved with the old knots are still found by their length (`Way::Closing`). Near a joint held as often as the degree, a handle
+  that is moved can now make a corner.
+- **The bend** (`tightest`, `over`). A far curve within the tolerance of the rulings' ends can turn far more tightly than they do. Near the width at which
+  they come to a point, rounds within the tolerance turned with radii of 5.08e-6, 1.81e-6 and 5.98e-10 mm, and the caller heard only the usual fit
+  debt. The radius is now read at both ends of each span and at 15 places between. A round under the resolution is not taken, and more knots follow.
+  Between the places it is bounded (`over`, on `NurbsCurve::piece_bounds`): speed above 0 and a radius of the resolution or more over each whole
+  span, which is halved, up to 20 times, where the bounds leave it open. A round left open is not taken either. So a fitted far edge has no radius
+  under the resolution along any of its spans. A corner at a joint held as often as the degree has no radius and is not looked for.
+  Where no round is better, the one that bends the least tightly is asked whether it folds or crosses itself, which is said first; if it does
+  neither, the strip is refused (`StripRefusal::BendsTooTightly`, with the radius and the place).
+- **The warning** (`WarningKind::FarEdgeBendsTightly`). A strip whose far edge bends over the resolution but under the full check's own limit
+  (`scx_curve::curve_radius_tol`, a share of the curve's size) is built, and its report names the edge it is ruled off, the smallest radius read
+  and its place. So does `law_extend`'s. An extension that is cut off at a target has no such far edge left and says nothing. Handles given by the
+  caller are never refused for it, and warned of the same way: they have no such floor. The radius in the warning is the smallest one read.
+- **Exact strips** have their edge's image for a far edge, and neither this floor nor the warning. Off an arc of radius 1, tried with 1e-3 to
+  1e-7 of it left: with 1.1e-5 or more they are built. Flat ones are refused with 1e-5 or less, by the profile's own rule. At 45 degrees they are
+  refused with 1e-5 left, and end in a point with 9e-6 or less.
+- **Measured** against f8248331d6 on 1,914 strips (four edges, as drawn, 12,345 from the origin, 50 times and a twentieth the size, turned
+  round; two bent nets; five kinds of rulings; widths to 2e-6 short of the edge's radius), each with the full check: 89 findings are gone, and every
+  strip without one (1,167) stays so. 102 are reported both times. 14 that were built and reported are refused by the new name. 13 that were refused
+  are built, all within 1e-3 of the width at which the rulings meet, where the bend is really tight. All 115 the check reports carry the warning,
+  and none of the 1,256 it passes does. The check's tests are the radius in 78 of them and the speed in 37, at the same bend. Areas agree to 2e-5
+  of themselves.
+- **The 14.** Eight are 2e-6 to 1e-4 short of the width at which the rulings meet, on the edges at 50 times and a twentieth the size. Six are on
+  the bent nets, where the face's normal jumps at a joint: the rulings turn a corner there (0.63 and 1.13 degrees in the two of ordinary
+  width, 6 and 9), and the far edge that rounds it off gets under the resolution in every round.
+- **The review's four strips** (1449F): the two small walls (0.31128163624 wide) and the leaning net at 8.05783783642 are built, with radii over
+  the resolution, and warn. The leaning net at 8.05873783642 is refused by the new name.
+- **The review's five widths** (1451B): the small wall at 0.311306636 to 0.311310636 had 1.01e-5 to 1.12e-5 at the places read and down to 8.9e-6
+  between them. They take the next round now, with 2.3e-5 to 2.5e-5. Three of the 1,914 strips had the same (the wavy edge, 1e-4 short of
+  its radius: 8.5e-6, now 2.8e-5). The other 1,911 came out the same with the bound and without it. Read at 256 places a span, none has less than 1.02e-5.
+- **Cost of the bound**: 1.4 to 2.5 % of the instructions of a whole strip, on five ordinary ones.
+- **Left.** Where the rulings' ends turn a corner (a slanted reference off an edge whose bend jumps), the far edge rounds it off in the short parts,
+  and the check reports the radius there in most rows, as before. The strip is not divided there.
+- **Tried.** Every joint held as often as the degree: the far edge then has those corners (`a_far_curve_is_smooth_where_its_edge_repeats_a_knot`
+  forbids it). Parts down to 2e-5 mm in the place of 1e-4: the curve turns tighter in them, and 8 strips more are reported.
+
+- sampled: as before (`RuledFarCurve`, `SurfaceHealth`); the bend is bounded, not sampled. retries: none. slow-downs: a strip whose bend is too tight takes more rounds, up to all ten. splits: none. solidcore bugs: none.
+- Tests: `ruled_width.rs` (`a_far_edge_has_no_false_corner_at_a_joint`, `a_far_edge_that_bends_too_tightly_is_reported`, `no_far_edge_turns_more_tightly_than_the_resolution`), `ruled/follow/tests.rs`.
+
+## PF14318 as built (2027-01-02): a line that touches an arc at its start
+
+- **What was wrong.** `TrimmedFace::v_spans` and the iso lines halve a pcurve where its piece neither misses the line, runs along it, nor goes
+  one way across it. At a touch that goes on until no float is left between the piece's ends. At the parameter 0 there are over 2^52 floats
+  below 1e-300, where the derivative's enclosure still holds zero, so it did not end. On a large face the piece counted as running along the
+  line before that: its limit goes by the face's largest coordinate, and a circle's enclosure is wider than it where that coordinate is under
+  about 2.1 radii.
+- **Now.** A piece no longer than the rounding of its range's largest parameter, over which the curve runs no farther along the line than the
+  rounding of the face's largest coordinate, is not halved; it is cut once, as a touch is, at the range's own end if it starts or stops there. No
+  meeting is lost: every piece ended so gets a cut, and a meeting in it is within that rounding of the cut. The run is bounded
+  by the curve's speed or by the box of its points, whichever is less. None is invented: a cut adds no span, the side of each stretch's middle
+  is still asked.
+- **A spline with a very short knot span** can run far over a piece that short, and cross the line twice in it. Such a piece is divided at a knot
+  inside it, or halved, until the run is that small. Two cases are not answered (`BodyqUnsupported::LineUndecided`): a spline that runs over
+  1.5e-8 of the face's largest coordinate between two neighbouring floats at a touch, and a curve whose speed has no bound (an angle round a
+  pole) that leaves over 4096 short pieces. Neither came up in the tables.
+- **The face of such an outline** was not read either, on main: the side of a point stayed `Near` where a span was shorter than about 2^-48 of the
+  range, and for shorter ones still the loop's area had no sign (`NoUvBox`). `boundary.rs` now divides a last piece at a knot inside it
+  before it says `Near`, and from the 24th round of the area does the same. Without a knot inside the piece nothing changes.
+- **Measured against the old rule of main f8248331d6**, work capped at 20,000. Curves alone (circles, ellipses, rational and plain splines, one
+  with a short span, a section on a cylinder's chart; touch at the start, the end and between; radii 0.01 to 1000, at 0 and at 9e6; 0, 1, 2
+  and 1000 floats beside): 5880 rows, 585 that did not end now do, in at most 223 pieces; in 678 others the inner cuts differ and the first and
+  last by at most 5e-16 of the size. Ring parts of 90, 143 and 229 degrees, turned six ways, both caps, along `u` and along `v`: 120,960 reads,
+  672 that did not end now do, in at most 130 units, and the other 120,288 are bit for bit the same. Splines out and back over a
+  first span of 2^-1 to 2^-1000, polynomial and rational, against crossings worked by hand: 21,735 rows, none that ended before is lost,
+  73 end now, each crossing is cut within rounding, and 300 end neither before nor now (the first listed have spans under 2^-960).
+- **Left.** A span that starts at a touch starts up to about `sqrt(16 r e)` beside it, `e` the rounding at the radius (6e-5 at radius 1000):
+  there the boundary's enclosures cannot tell the sides apart, as on main.
+- sampled: none. retries: none. slow-downs: none seen in the rows above.
+- Tests: `trimmed_face.rs` (`a_line_that_touches_an_arc_at_its_start_is_one_span`,
+  `a_line_across_a_short_knot_span_is_inside_between_its_two_crossings`),
+  `a_touch_is_read_in_a_few_hundred_pieces_wherever_it_lies`, `two_crossings_in_a_short_knot_span_are_both_cut`,
+  `a_span_with_no_float_inside_is_not_answered`.
+
+## PF14218 as built (01-02): the distance from a rational curve (#4939)
+
+- `curve_contact` boxed the probe and each listed edge by interval arithmetic only. Over a long range the interval of a rational curve's weight sum reaches 0, and the
+  contact was refused (`NotFinite`). Both now fall back to the box of the control points, as the halves of a piece did already.
+- The spans read for that box are charged, and the stop asked, before they are read.
+- sampled: none. retries: none. slow-downs: none known.
+- Tests: `scx-bodyq` `curve_contact.rs`.
+
+## PF12059 as built (2027-01-01), issue #2637: a blend's border follows a rim where a line runs into an arc
+
+- **Was.** `blend_between` fitted one cubic through even stations. Where a line runs smoothly into an arc the curvature jumps, and a cubic without a knot there smooths the jump over, so its border strays as the square of the spacing. A 14 x 6 slot was still 7.5e-5 mm off at the most stations (401), and `stitch_blend` refused it, rightly by its rule. A tenth of that size came within 1e-5. The distance in the message, 1.99 mm, was the loose upper bound of a search that stops once the gap is decided past the zone.
+- **Ruled out.** `rows_gap` reading one edge at a time was the row's lead. It is not the cause: the measure was right that the border misses.
+- **Now.** `ChainLine::jumps` finds the places where a chain runs on smoothly and its curvature jumps, at joints of its edges and at knots inside a spline edge. `section_blend_held` holds each section to its exact tangent there and gives the surface a double knot. It stays one face with continuous first derivatives. Each stretch between two such places has its own even stations, and only stretches still past the zone are refined. Round a ring the seam is one of the places. What an end holds (direction, bend) takes the mean of the slopes its stations have on both sides.
+- **What the public entries ask.** `section_blend_held` refuses by name (`BlendRefusal::Held`) held stations that are no stations of the sections, and stations that are not even within a stretch (to 1e-9 of the spacing and the rounding of a place), since the slopes of what an end holds are read by weights for even ones. A ring whose slopes differ on the two sides of its seam, or whose end leaves, bends or changes its bend another way there as far as its order holds them, is refused as `BlendRefusal::Seam`; values that differ by rounding are taken as the first station's. The control points are then read back: where the slope of any row at a held station, or the direction an end holds at any station, lies further than 1e-5 of itself from what was asked, it was rounded away or turned (`BlendRefusal::Rounded`), as with stations 1e-13 apart 10,000 from the origin, where a ring had a corner of 45 degrees. A bend or a change of bend has 1e-7 of the tangent handle beside its 1e-5: a straight spline wall asks for a bend of 1e-31 of the handle, which by itself no stored number keeps, and a slot between such walls must build. So a bend of less than 1e-7 over the handle's length can be lost unsaid (3e-3 per mm at a handle of 3e-5, 3e-7 at 0.3); in the slots looked at (G2 and G3, sizes 0.1 to 10, gaps 0.05 to 50, up to 10,000 from the origin) the slip was 3.1e-8 at most. Round a ring the two slopes at the seam are also compared all along it, as the rows' slopes can cancel between the rows; where the slope comes so near to nothing that this can't be shown, as with a section turned by half a turn, the ring is refused by the same name. `blend_between` gives a ring the mean of its two slopes at the seam. `ChainLine::frames_at` and `slopes` refuse shares that do not rise from 0 to 1 (`SheetBlendRefusal::Shares`). `jumps` pays and polls before each joint and before each 64 distinct knots, also where none can jump.
+- **Stations on a spline edge.** An edge's arc length was summed over 16 even pieces, and a spline's knots fell inside them: at a slot drawn as one spline edge the speed turns sharply at the joints, the lengths beside them were misread and the stations stood unevenly, so the border strayed. A blend between two such slots, with ends of radius 50 and 30, stayed 1.4e-4 mm off at the most stations (401) and was not sewn, while the same slots in four edges took 127. The pieces are now cut at the knots too (`frames.rs` `pieces_of`), each 64 knots and each 16 pieces past the first paid for before they are read, and that blend is met within the zone at 151 stations. The counts are not the same as with four edges (73 to 127 there, 73 to 189 with one or both rims in one spline edge, at sizes 1 to 10): a rim of one edge is refined all round, as the search for the gap names no stretch of it. This moves the stations of every chain along a spline edge with knots, by what the old sum misread, so a design made with 0.13.0 or before that blends such an edge recomputes to a slightly other surface, the better one. An example: two quadratic sheets, a straight edge of each 10 long with unevenly set knots, blended at G0 with seven stations. The edge measured 10.0175 and now measures 10, and a point in the middle of the blend that lay 0.00066 off the ruled surface between the two edges lies on it. The five-point sum stays an estimate on each piece. An open edge blend (`blend_edges`) measures each side once, where it did three times, and the walk, the stations and the seam readings are paid from its own budget and ask its stop; before, they ran on a grant of their own without limit.
+- **The stated distance.** A blend that stays past the zone is measured again, to a width of the gap's lower bound, before it is given back: a slot with ends of radius 3000 states 1.1e-5 to 2.1e-5 mm, where the first search stood at 182 mm.
+- **Unchanged:** a run without a jump keeps its stations and its fit. A circle, a circle in two halves and a rectangle over a round post have the same volume to every printed digit before and after.
+- **Changed:** blends with a jump that were built already have fewer stations. A slot at a tenth of the size has 40 (was 241) and its volume moves by 2.7e-6 of 3.45 mm3; at a twentieth 40 (was 321), 3.4e-7 of 0.43; a half circle with a flat back at a tenth 52 in two faces (was 382), 8.0e-7 of 3.16.
+- Pin: `bridge.rs` `blend_between` has the same misfit and sews within 1.05 times the gap it samples. That is not ported; docs/12 `blend-between-cuts-across-where-a-line-meets-an-arc`.
+- sampled: none added. retries: none. slow-downs: a blend that is refused for its gap is measured twice (that slot: 7.4 s after 4.4 s of searches, in a CI test build). A jump-free blend does the same work but for the look for jumps.
+- Not covered: a corner inside one spline edge is read as smooth, as before. Where the support faces' own curvature jumps along the leave direction, a G2 or G3 end takes one side's at the joint, as before; the tests have upright walls only. Offsetting such a blend was not tried.
+- Tests: `scx-surfacing/tests/blend_to_slot.rs`, `bridge::tests::stretches_share_their_spans_and_refine_where_asked`; scx-make `held_stations_that_do_not_describe_the_sections_are_refused`, `a_held_ring_runs_on_across_its_seam_or_is_refused`, `a_slope_lost_in_rounding_is_refused`, `what_an_end_holds_lost_in_rounding_is_refused`, `a_seam_lost_where_the_slopes_cancel_is_refused`, `two_slopes_are_compared_along_the_whole_seam`, `a_bend_lost_in_rounding_is_refused`, `a_bend_that_is_only_rounding_is_none`, `a_look_over_many_knots_is_paid_and_stopped_in_blocks`, `shares_of_a_way_rise_from_0_to_1`, `an_edge_of_many_knots_is_measured_in_paid_blocks`, `a_straight_edge_of_uneven_knots_has_its_length`, `an_open_blend_pays_for_the_knots_of_its_edges`, `frames_that_leave_outward_stop_on_the_way`, `a_closed_edge_with_an_open_one_is_measured_within_the_grant`; `a_rim_of_tangent_lines_and_arcs_stays_one_face` asserted the refusal and now asserts the closed body.
+
+## PF12183 as built (2027-01-02): a round opening with a slightly tilted rim (#2670)
+
+- **What was wrong.** A round opening whose rim is arcs in two planes tilted a little against each other, filled at G0 with nothing else asked. On a radius of 10 it was refused from a rise of 0.01 to 0.1 on, by how the rim is cut: two arcs as `Count` (too few for the n-sided patch), more as `FlatCorner` (the loop runs straight through a vertex). At steeper tilts of uneven arcs (90 and 270 degrees at a slope of 0.3) it was built wrong without a word: one smooth field that bulges to four times the rim's mean height.
+- **Why.** At such a corner the rim runs on in plan and turns up. One smooth sheet would have to stand upright there, however small the turn. The height field meets the rim only by waving, and the n-sided patch was a stand-in for the pin's general fill, whose ring lays such a loop out.
+- **What changed.** (1) A plain G0 loop of fewer than three corners takes `iso_fill`'s ring: at once where it is creased out of its plane (`creases`: the tangents part and the plane they span climbs by more than 45 degrees and over four times as steeply as either; without the 45 degrees a slot's level side and its end over a hollow top, which span the hollow's own slope of 0.17, were taken for a crease, and a slot that is built was refused), else after its height field misses. The tangents part by more than 0.05 degrees; or, in a rim creased at two joints with no side shorter than a 128th of it, by any turn that lifts the rim by a 16th of its own rise out of its plane and by more than 64 roundings of its points. (2) In such a ring, asked for its rim alone, the joints of a side's edges lie on the breaks of its refinement (`on_breaks`, paid and polled before it reads); beside a break a joint leaves a sliver of a span and a near singular solve. (3) A rational spline side is cut at its full knots for that (`add_joints`), so a conic's spline is filled as the conic. (4) A plain ring that faces down over its rim's plan counts as folded, and `rim_plan` pays for its chords. (5) A plain ring's feet are free at a crease above 64 roundings of the rim's points; held up to the fill's tolerance, as with points or faces, the sheet over a rise below it dipped by up to 233 rises (0.047 on a radius of 100). (6) The ring pays for each side's knots and polls before it forms it, and before each reading of a side; and `NurbsCurve::trimmed` copies only the spans it keeps and one past each cut, to the same bits, where it copied the whole curve. Two half rims in 1,024 pieces each reach the first reading in 3 ms, 4,096 in 12 ms.
+- **Against the truth.** Rims with two corners, cut in 2 to 31 arcs, radius 1, 10 and 100, slopes 0.001 to 0.5, arcs and splines: where built by the ring, in the full check clean, nowhere face down, at 0.79 to 1.21 times the height of the harmonic sheet over the disc, with less area than the two flat halves folded along their chord.
+- **What is refused, by name.** Three joints 1.1 degrees apart inside one half, at slopes of 0.01 (`IsoSingular`) and 0.1 (`IsoStrays`); thirteen arcs at a slope of 0.5 (`IsoShort`, folded). The join tip refuses these three too. Of 280 fills run on join tip 9e9bbeb1379 and here, 238 of them G0: 166 refused ones are built, 12 of the 16 splines among them, no built one is refused, and one that checked unclean (four uneven arcs that all tilt, slope 0.01) is clean. The 42 at G1 and G2 are the same.
+- **G1 and G2 against the tube's wall.** From a slope of 0.01 on refused as before (`IsoRimCorner`). Below it untouched. The joints' new places were tried for them too: of 28 fills two refused ones were built, and one that folds over itself to 24 above its rim, on a body that checks clean, rose 4.6 as its neighbours do; but the three arcs with one corner of `round_rim.rs`, which are built, were refused (`IsoSingular`). Not taken.
+- **Small turns.** On a radius of 10 and a slope of tan(0.025 degrees), at 5/6 of the radius on the corners' chord, the join tip's field stands 4.85 rises below the rim's lowest point, and 0.86 above it with two more joints. Now it stands at 0.315 and 0.331 of the rise, from the first rim the resolution does not close by a plane (slope 0.000001) to 0.01; the harmonic height is 0.280. 392 fills at 14 slopes from 0 to 0.01: no built one is refused, 57 refused ones are built, every rim closed by a plane has the same bits, and every ring over a rim with two corners stays between its lowest and its highest point on the 60 by 60 points read on each face. 50 ends of a tube cut by a crossing cylinder are the same.
+- **Left as it is.** At a turn under 0.05 degrees a rim of three or four arcs that ALL tilt keeps its height field, up to 13 rises past the rim: tried there, the ring refused three arcs and four uneven ones that the field builds (`IsoStrays`). So does a rim with a side shorter than a 128th of it, up to 7 rises past: with three joints a 330th apart the ring's equations can be singular. For both the fill changes at 0.05 degrees. From a slope of 0.05 on rims of three or four arcs that all tilt keep the n-sided and the Coons patch, and four of the table's fail the full check as before. At 0.001 to 0.01 they take the ring; with four even arcs it stands half a rise above the rim's highest point (1.4 to 5.3 rises on the join tip), so it is nearer and not right.
+- sampled: a plain ring that folds over its rim's plan is found at samples of its faces (`turned_over`, the screen a freed ring had before), so a fold between them is not excluded.
+- retries: the pin's own after a missed field, as before (`Owed::PinRetry`); none at a creased rim. slow-downs: none measured; the ring is new work where the loop was refused.
+- Tests: crates/scx-repair/tests/tilted_rim.rs; `a_slot_in_a_hollow_top_is_not_creased_and_a_tilted_rim_is` and `a_small_turn_counts_where_it_is_what_lifts_the_rim` in patch.rs; `a_stop_in_the_middle_of_a_creased_ring_is_heard` and `a_rim_in_many_pieces_is_paid_before_it_is_read` in scx-make's iso_fill.rs; `a_trim_is_two_splits_of_the_whole_to_the_bit` in scx-nurbs's trim.rs; scx-surfacing's slot_fill.rs holds the slots.

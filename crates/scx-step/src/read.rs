@@ -40,6 +40,9 @@ pub struct ReadOptions {
     /// allowance (its stated uncertainty, never below the document's zone). Only
     /// [`import`](crate::import), [`build_body`](crate::build_body) and
     /// [`build_closing_gaps`](crate::build_closing_gaps) act on it; a body that closes as written is built as written.
+    /// Faces of a surface model of several shells that close then are a solid, unless
+    /// [`ClosedModels::Surfaces`] asks for the surface. Those that don't stay a sheet, and so do the
+    /// faces of a model of one shell, closed or not.
     /// The voids of a solid so closed do not get the check of the others ([`Note::VoidsNotHeld`](crate::Note)).
     pub close_gaps: bool,
     /// Heal a built body the import check faults (PT29, the pin's import-time heal):
@@ -72,8 +75,8 @@ pub struct ReadOptions {
     pub numbering: Numbering,
 }
 
-/// What a `SHELL_BASED_SURFACE_MODEL` whose shells are all `CLOSED_SHELL`s is read as, where
-/// they close.
+/// What a `SHELL_BASED_SURFACE_MODEL` whose shells are all `CLOSED_SHELL`s, or several
+/// `OPEN_SHELL`s that close together, is read as, where they close.
 ///
 /// By ISO 10303-42 such a model states no material, but many systems write their solids that
 /// way, and nothing in the file says which was meant. The caller may know: this crate's

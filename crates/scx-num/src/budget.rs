@@ -176,6 +176,24 @@ impl Budget {
         self.limit.saturating_sub(self.used)
     }
 
+    /// Whether `units` more fit: in the limit, and in what the payer has ([`within`](Budget::within)).
+    /// For a step that takes `units` whole or not at all; nothing is charged.
+    #[must_use]
+    pub const fn pays(&self, units: u64) -> bool {
+        self.used.saturating_add(units) <= self.limit
+            && self.asked.saturating_add(units) <= self.payer
+    }
+
+    /// This budget as it stands, ending at `limit` used units where its own limit is past that. The
+    /// payer and what was charged stay as they are.
+    #[must_use]
+    pub const fn ending_at(mut self, limit: u64) -> Self {
+        if limit < self.limit {
+            self.limit = limit;
+        }
+        self
+    }
+
     /// Charges `work` units. The work is recorded even when it runs out, so [`charged`] is the
     /// work done (saturating at `u64::MAX`), and [`used`] that with what was set aside.
     ///
@@ -576,6 +594,22 @@ mod tests {
         let mut b = Budget::new(10);
         assert_eq!(b.hold(10), Ok(()));
         assert_eq!(b.part(4), Budget::within(4, 0));
+    }
+
+    #[test]
+    fn a_payer_is_kept_where_a_limit_is_lowered() {
+        let mut b = Budget::within(10, 4);
+        assert_eq!(b.charge(3), Ok(()));
+        assert!(b.pays(1) && !b.pays(2));
+        let mut less = b.ending_at(6);
+        assert_eq!((less.limit(), less.used(), less.charged()), (6, 3, 3));
+        assert_eq!(less.charge(1), Ok(()));
+        assert_eq!(less.charge(1), Err(Exhausted { limit: 6 }));
+        assert_eq!(b.ending_at(20), b);
+        let mut plain = Budget::new(10).ending_at(2);
+        assert!(plain.pays(2) && !plain.pays(3));
+        assert_eq!(plain.charge(2), Ok(()));
+        assert_eq!(plain.charge(1), Err(Exhausted { limit: 2 }));
     }
 
     /// Only a charge tells whether a budget ran out: not what remains of its limit, nor a charge of more

@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use scx_curve::{Circle, Circle2, Curve2, Line, Line2};
+use scx_curve::{Circle, Circle2, Line, Line2};
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::vector2d::Vec2;
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -57,15 +57,20 @@ impl Case {
     }
 
     fn line(&self, kept: usize) -> Result<HoldLine, HoldLineError> {
+        self.line_with(kept, HoldSection::Envelope)
+    }
+
+    fn line_with(&self, kept: usize, section: HoldSection) -> Result<HoldLine, HoldLineError> {
         let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
         let least = self
             .blend(kept)
-            .least_hold_radius(kept, &self.edge, self.span, budget, stop)?;
+            .least_hold_radius_for(kept, &self.edge, self.span, section, budget, stop)?;
         Ok(HoldLine {
             kept_support: kept,
             cliff_curve: self.edge.clone(),
             cliff_span: self.span,
             min_effective_r: least,
+            section,
         })
     }
 
@@ -146,18 +151,18 @@ fn cases() -> [Case; 5] {
     ]
 }
 
-/// The controls of the section at `t` as one rational quadratic arc, from the first support's side:
-/// each `[w x, w y, w z, w]`.
+/// The controls of the section at `t` as one rational quadratic arc on the section circle,
+/// from the first support's side: each `[w x, w y, w z, w]`.
 fn section(blend: &Blend, t: f64) -> [[f64; 4]; 3] {
     let s = blend.hold_line_station(t).unwrap();
-    let [k, p] = [s.kept_point, s.cliff_point].map(|p| p - s.center);
-    let r = s.effective_r;
+    let [k, p] = [s.kept_point, s.cliff_point].map(|p| p - s.section_center);
+    let r = s.section_radius;
     let half = k + p;
     let w = half.length() / (2.0 * r);
     // where the tangents at the two contacts meet
     let apex = half * (2.0 * r * r / half.dot(half));
     let mut out = [(k, 1.0), (apex, w), (p, 1.0)].map(|(d, w)| {
-        let q = s.center + d;
+        let q = s.section_center + d;
         [q.x * w, q.y * w, q.z * w, w]
     });
     if blend.hold_line().unwrap().kept_support == 1 {
@@ -707,5 +712,1037 @@ fn a_net_of_another_shape_is_refused() {
             s.proof(),
             SpanProof::Unproven { sampled, why: Undecided::Sampled } if sampled <= TOL
         ));
+    }
+}
+
+/// Varying-radius characteristic circle `(X - C) . C' + r r' = 0` on both a strongly tapering
+/// planar strip (axis-aligned and double-turned) and a curved `Cylinder` kept support (`m' != 0`
+/// and `r' != 0`): verifies exact analytic `r'(t)` and `C'(t)` against finite differences,
+/// verifies both contacts and all `point_at(v)` points lie on both the sphere and envelope plane,
+/// and verifies `section_radius == r sqrt(1 - (r'/|C'|)^2) < r`.
+#[test]
+fn varying_radius_characteristic_circle_plane_and_cylinder() {
+    use scx_num::math::Affine;
+
+    // Helper: check every kinematic and envelope invariant on `blend` at interior `ts`.
+    let check_blend = |label: &str, blend: &Blend, ts: &[f64]| {
+        let eps = 1e-6;
+        for &t in ts {
+            let s = blend.hold_line_station(t).unwrap();
+            let s_lo = blend.hold_line_station(t - eps).unwrap();
+            let s_hi = blend.hold_line_station(t + eps).unwrap();
+
+            // 1. Exact analytic r'(t) and C'(t) vs central finite difference (< 1e-9).
+            let r_d = s.effective_r_deriv.unwrap();
+            let c_d = s.center_deriv.unwrap();
+            let r_fd = (s_hi.effective_r - s_lo.effective_r) / (2.0 * eps);
+            let c_fd = (s_hi.center - s_lo.center) * (1.0 / (2.0 * eps));
+            assert!(
+                (r_d - r_fd).abs() < 1e-9,
+                "{label} t={t}: r' analytic={r_d} fd={r_fd}"
+            );
+            assert!(
+                (c_d - c_fd).length() < 1e-9,
+                "{label} t={t}: C' analytic={c_d:?} fd={c_fd:?}"
+            );
+
+            // 2. Varying radius shrinks section circle: rho = r sqrt(1 - (r'/|C'|)^2) < r.
+            let vc = c_d.length();
+            let ratio = r_d / vc;
+            assert!(
+                ratio.abs() > 0.05,
+                "{label} t={t}: expected strong taper, ratio={ratio}"
+            );
+            let expected_rho = s.effective_r * (1.0 - ratio * ratio).sqrt();
+            assert!(
+                (s.section_radius - expected_rho).abs() < 1e-12 && s.section_radius < s.effective_r,
+                "{label} t={t}: section_radius={} expected={expected_rho} r={}",
+                s.section_radius,
+                s.effective_r
+            );
+            assert!((s.section_normal.length() - 1.0).abs() < 1e-12);
+
+            // 3. Both contacts lie on `(X - C) . C' + r r' = 0` and on the section circle.
+            for (name, pt) in [("kept", s.kept_point), ("cliff", s.cliff_point)] {
+                let env = (pt - s.center).dot(c_d) + s.effective_r * r_d;
+                assert!(
+                    env.abs() < 1e-11,
+                    "{label} t={t} {name}: envelope residual {env:e}"
+                );
+                let d_sec = pt.distance(s.section_center);
+                assert!(
+                    (d_sec - s.section_radius).abs() < 1e-11,
+                    "{label} t={t} {name}: section radius residual {:e}",
+                    d_sec - s.section_radius
+                );
+            }
+
+            // 4. Every point on `point_at(v)` for v in [0, 1] lies on BOTH the sphere and the
+            //    envelope plane to < 1e-11, with exact endpoints and None outside [0, 1].
+            assert!(s.point_at(0.0).unwrap().distance(s.kept_point) < 1e-12);
+            assert!(s.point_at(1.0).unwrap().distance(s.cliff_point) < 1e-12);
+            assert!(s.point_at(-1e-6).is_none());
+            assert!(s.point_at(1.0 + 1e-6).is_none());
+            assert!(s.point_at(f64::NAN).is_none());
+            for k in 0..=10 {
+                let v = f64::from(k) / 10.0;
+                let x = s.point_at(v).unwrap();
+                let sphere_err = (x.distance(s.center) - s.effective_r).abs();
+                let env_err = ((x - s.center).dot(c_d) + s.effective_r * r_d).abs();
+                assert!(
+                    sphere_err < 1e-11 && env_err < 1e-11,
+                    "{label} t={t} v={v}: sphere={sphere_err:e} env={env_err:e}"
+                );
+            }
+        }
+    };
+
+    // (a) Axis-aligned strongly tapering planar strip: k(t) = 2 + 0.4 t, t in [0, 5].
+    let mut taper = straight(0.4, 0.0, 2.0, 0.4);
+    taper.span = [0.0, 5.0];
+    check_blend("plane_axis_kept0", &taper.held(0), &[0.5, 2.5, 4.5]);
+    check_blend("plane_axis_kept1", &taper.held(1), &[0.5, 2.5, 4.5]);
+
+    // (b) Double-turned + translated copy of the same planar taper (frame-invariance check).
+    let r1 = Affine::rotation(Point3::new(3.0, -2.0, 5.0), Vec3::new(0.6, 0.8, 0.0), 0.53).unwrap();
+    let r2 = Affine::rotation(Point3::new(-1.0, 4.0, 2.0), Vec3::new(0.0, 0.6, 0.8), 0.71).unwrap();
+    let xf = r2 * r1;
+    let turned_floor = plane(
+        xf.apply(Point3::ORIGIN),
+        xf.apply_vec(Vec3::X),
+        xf.apply_vec(Vec3::Z),
+    );
+    let wall_top = xf.apply(Point3::new(0.0, 0.0, 2.0));
+    let wall_n = xf.apply_vec(Vec3::new(0.0, fmath::cos(0.4), fmath::sin(0.4)));
+    let turned_wall = plane(wall_top, xf.apply_vec(Vec3::X), wall_n);
+    let turned_case = Case {
+        sides: [
+            Support::new(turned_floor, Side::Front, line2([0.0, 2.0], [1.0, 0.4])),
+            Support::new(turned_wall, Side::Front, line2([0.0, 0.0], [1.0, 0.0])),
+        ],
+        edge: Curve::Line(Line::new(wall_top, xf.apply_vec(Vec3::X)).unwrap()),
+        span: [0.0, 5.0],
+    };
+    check_blend("plane_turned", &turned_case.held(0), &[0.5, 2.5, 4.5]);
+
+    // (c) Curved Cylinder kept support (`R = 5` about X through `(0, 0, 5)`, `Side::Back` so
+    //     inward normal m(theta) = (0, -sin theta, cos theta) varies continuously along the rail).
+    let cyl_frame = Frame::new(
+        Point3::new(0.0, 0.0, 5.0),
+        Vec3::X,
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    let cyl = Arc::new(Surface::Cylinder(
+        crate::Cylinder::new(cyl_frame, mm(5.0), Sense::Forward).unwrap(),
+    ));
+    let edge_pt = Point3::new(0.0, 0.0, 2.0);
+    let cyl_case = Case {
+        sides: [
+            // u = 5 * theta = 1.5 + 0.5 t (theta in [0.3, 0.9] rad), v = t along X
+            Support::new(cyl, Side::Back, line2([1.5, 0.0], [0.5, 1.0])),
+            Support::new(
+                plane(edge_pt, Vec3::X, Vec3::Y),
+                Side::Front,
+                line2([0.0, 0.0], [1.0, 0.0]),
+            ),
+        ],
+        edge: Curve::Line(Line::new(edge_pt, Vec3::X).unwrap()),
+        span: [0.0, 6.0],
+    };
+    check_blend("cylinder_kept0", &cyl_case.held(0), &[1.0, 3.0, 5.0]);
+}
+
+/// When `|r'(t)| >= |C'(t)|` (e.g. a curved support at its focal radius `r = R` with `r' != 0`
+/// so `K' + r m' = 0` and `C' = r' m`), no real envelope section circle exists and the station is
+/// refused with [`HoldLineError::NoSection`].
+#[test]
+fn no_section_is_refused_by_name() {
+    let cyl = Arc::new(Surface::Cylinder(
+        crate::Cylinder::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap(),
+    ));
+    // Rail K(t) = (5 cos t, 5 sin t, 0) on R=5 cylinder (u = 5 t, v = 0), inward normal m = (-cos t, -sin t, 0).
+    // At t = 0: K(0) = (5, 0, 0), P(0) = (0, 5, 0), r(0) = 5 = R so K'(0) + r m'(0) = 0 identically.
+    // Degree-1 NURBS edge with P'(0) = (1000, 1e-3, 0) passes NotSquare (5e-6 <= 1e-5) and EdgeInside,
+    // yielding r'(0) = 1e-3 and C'(0) = (-1e-3, 0, 0) so |r'| == |C'| -> NoSection.
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1e-4, 1e-4]).unwrap();
+    let edge = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, vec![[0.0, 5.0, 0.0], [0.1, 5.0 + 1e-7, 0.0]], None).unwrap(),
+    ));
+    let top_knots = KnotVector::new(1, vec![0.0, 0.0, 1e-4, 1e-4]).unwrap();
+    let other_rail = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(top_knots, vec![[0.0, 5.0], [0.1, 5.0 + 1e-7]], None).unwrap(),
+    ));
+    let fold_case = Case {
+        sides: [
+            Support::new(cyl, Side::Back, line2([0.0, 0.0], [5.0, 0.0])),
+            Support::new(
+                plane(Point3::ORIGIN, Vec3::X, Vec3::Z),
+                Side::Front,
+                other_rail,
+            ),
+        ],
+        edge,
+        span: [0.0, 1e-4],
+    };
+    let err = fold_case.why();
+    assert_eq!(err, HoldLineError::NoSection { t: 0.0 });
+    assert_eq!(err.name(), "hold_line_no_section");
+    assert_eq!(err.kind(), ErrorKind::Refused);
+    assert!(err.to_string().contains("section"));
+}
+
+/// On a strongly tapering hold line (`|r'/|C'|| ~ 0.35..0.60`), a NURBS net lofted through the
+/// true envelope section circles passes [`BlendNet::from_hold_line`] well within `TOL`, whereas a
+/// net lofted through the old constant-radius great circles is rejected with
+/// [`HoldLineError::NetOff`].
+#[test]
+fn characteristic_net_passes_and_great_circle_net_is_rejected_on_taper() {
+    let mut taper = straight(0.4, 0.0, 2.0, 0.4);
+    taper.span = [0.0, 5.0];
+    let b = taper.held(0);
+
+    // 1. Characteristic-circle NURBS net passes cleanly within TOL.
+    let char_net = net_of(&b, taper.span, fitted(&b, taper.span, 8, None)).unwrap();
+    assert!(char_net.sampled().unwrap() <= TOL);
+
+    // 2. Old great-circle NURBS net (centred at `s.center` with `s.effective_r`) is rejected.
+    let n = 8_usize;
+    let [a, end] = taper.span;
+    let at = |i: usize| {
+        if i == n {
+            end
+        } else {
+            a + (end - a) * (i as f64 / n as f64)
+        }
+    };
+    let (mut pts, mut wts) = (Vec::new(), Vec::new());
+    for i in 0..=n {
+        let s = b.hold_line_station(at(i)).unwrap();
+        let [k, p] = [s.kept_point, s.cliff_point].map(|q| q - s.center);
+        let half = k + p;
+        let apex = half * (2.0 * s.effective_r * s.effective_r / half.dot(half));
+        for (d, w) in [
+            (k, 1.0),
+            (apex, half.length() / (2.0 * s.effective_r)),
+            (p, 1.0),
+        ] {
+            let q = s.center + d;
+            pts.push([q.x, q.y, q.z]);
+            wts.push(w);
+        }
+    }
+    let mut u_knots = vec![a];
+    u_knots.extend((0..=n).map(at));
+    u_knots.push(end);
+    let great_net = NurbsSurface::new(
+        KnotVector::new(1, u_knots).unwrap(),
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        Net::new(n + 1, 3, pts).unwrap(),
+        Some(Net::new(n + 1, 3, wts).unwrap()),
+    )
+    .unwrap();
+    let err = net_of(&b, taper.span, great_net).unwrap_err();
+    assert!(
+        matches!(err, NetError::HoldLine(HoldLineError::NetOff { by, .. }) if by > 0.1),
+        "expected great-circle net to be rejected by > 0.1 mm on strong taper, got {err:?}"
+    );
+}
+
+/// Constant-radius hold lines (`r' == 0`) reduce identically to the great circle:
+/// `section_center == center` and `section_radius == effective_r`.
+#[test]
+fn constant_radius_characteristic_matches_great_circle() {
+    for case in [
+        straight(0.0, 0.0, 1.5, 0.0),
+        straight(0.4, 0.3, 1.5, 0.0),
+        curved(8.5, false),
+        curved(11.5, false),
+    ] {
+        let b = case.held(0);
+        let t = 0.5 * (case.span[0] + case.span[1]);
+        let s = b.hold_line_station(t).unwrap();
+        assert!(s.effective_r_deriv.unwrap().abs() < 1e-14, "{s:?}");
+        assert!(s.center_deriv.is_some(), "{s:?}");
+        assert!(s.section_center.distance(s.center) < 1e-14, "{s:?}");
+        assert!((s.section_radius - s.effective_r).abs() < 1e-14, "{s:?}");
+        let mid = s.point_at(0.5).unwrap();
+        assert!((mid.distance(s.center) - s.effective_r).abs() < 1e-14);
+    }
+}
+
+/// PR #4848 Review Must-Fix #2: when the turn on the section circle crosses 180 degrees between
+/// stations (here from ~170 to ~190 degrees over `t in [0, 1]`, crossing at `t = 0.497` strictly
+/// between the 65 grid stations while the ball-centre angle stays near 136 degrees), the shorter
+/// arc would jump sides and must be refused with [`HoldLineError::NoArc`]. Staying strictly below
+/// 180 degrees over `[0, 0.45]` succeeds cleanly.
+#[test]
+fn arc_jumping_sides_past_180_is_refused() {
+    let inv116 = 1.0 / 1.16_f64;
+    let s116 = 1.16_f64.sqrt();
+    let u_k = Vec3::new(0.4 / s116, 0.0, -1.0 / s116);
+    let eval_homog = |t: f64| -> [f64; 4] {
+        let r = 1.0 + 0.4 * t;
+        let u = 0.18 * (t - 0.497);
+        let w = 1.0 + u * u;
+        let o = Vec3::new(t - 0.4 * r * inv116, 0.0, r * inv116);
+        let rho = r / s116;
+        let wp = o * w + (u_k * (-(1.0 - u * u)) + Vec3::Y * (-2.0 * u)) * rho;
+        [wp.x, wp.y, wp.z, w]
+    };
+    let ts = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+    let vals = ts.map(eval_homog);
+    let bez_weights = [
+        [1.0, 0.0, 0.0, 0.0],
+        [-5.0 / 6.0, 3.0, -3.0 / 2.0, 1.0 / 3.0],
+        [1.0 / 3.0, -3.0 / 2.0, 3.0, -5.0 / 6.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let mut pts = Vec::with_capacity(4);
+    let mut wts = Vec::with_capacity(4);
+    for row in bez_weights {
+        let mut h = [0.0_f64; 4];
+        for k in 0..4 {
+            for j in 0..4 {
+                h[j] += row[k] * vals[k][j];
+            }
+        }
+        pts.push([h[0] / h[3], h[1] / h[3], h[2] / h[3]]);
+        wts.push(h[3]);
+    }
+    let u_knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let edge = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(u_knots.clone(), pts.clone(), Some(wts.clone())).unwrap(),
+    ));
+    let mut surf_pts = Vec::with_capacity(8);
+    let mut surf_wts = Vec::with_capacity(8);
+    for (p, &w) in pts.iter().zip(&wts) {
+        surf_pts.push(*p);
+        surf_wts.push(w);
+        surf_pts.push([p[0], p[1], p[2] + 1.0]);
+        surf_wts.push(w);
+    }
+    let across_surf = Arc::new(Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            u_knots,
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(4, 2, surf_pts).unwrap(),
+            Some(Net::new(4, 2, surf_wts).unwrap()),
+        )
+        .unwrap(),
+    )));
+    let make_case = |span: [f64; 2]| Case {
+        sides: [
+            Support::new(
+                plane(Point3::ORIGIN, Vec3::X, Vec3::Z),
+                Side::Front,
+                line2([0.0, 0.0], [1.0, 0.0]),
+            ),
+            Support::new(
+                Arc::clone(&across_surf),
+                Side::Front,
+                line2([0.0, 0.0], [1.0, 0.0]),
+            ),
+        ],
+        edge: edge.clone(),
+        span,
+    };
+
+    // Full span [0, 1] crosses 180 degrees at t = 0.497 -> refused as NoArc!
+    let err = make_case([0.0, 1.0]).why();
+    assert!(
+        matches!(err, HoldLineError::NoArc { t } if (0.48..=0.52).contains(&t)),
+        "expected NoArc near 180-deg side flip, got {err:?}"
+    );
+    // Staying strictly on one side ([0.0, 0.45], turn 170..179 deg) succeeds cleanly.
+    let one_side = make_case([0.0, 0.45]).held(0);
+    assert!(
+        one_side
+            .hold_line_station(0.25)
+            .unwrap()
+            .point_at(0.5)
+            .unwrap()
+            .y
+            > 0.5
+    );
+}
+
+/// PR #4848 Review Must-Fix #3 + dimensionless cross-product scaling:
+/// 1. Slow edge parametrization (`speed = 1e-7`) produces the exact same section circle as
+///    unit-speed parametrization (never silently degrades to the great circle).
+/// 2. Small-radius constant contact (`r ~ 1e-5`, unscaled cross product `~2e-13 < 1e-12`) stays
+///    valid with a unit section normal.
+#[test]
+fn slow_parameterization_and_small_radius_scale_invariance() {
+    let a = 1e-7_f64;
+    let top = Point3::new(0.0, 0.0, 2.0);
+    let floor = plane(Point3::ORIGIN, Vec3::X, Vec3::Z);
+    let wall = plane(
+        top,
+        Vec3::X,
+        Vec3::new(0.0, fmath::cos(0.4), fmath::sin(0.4)),
+    );
+    let make_edge = |speed: f64, len: f64| {
+        let t_end = len / speed;
+        let knots = KnotVector::new(1, vec![0.0, 0.0, t_end, t_end]).unwrap();
+        let edge = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots, vec![[0.0, 0.0, 2.0], [len, 0.0, 2.0]], None).unwrap(),
+        ));
+        let k_rail = Curve2::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, t_end, t_end]).unwrap(),
+                vec![[0.0, 2.0], [len, 2.0 + 0.4 * len]],
+                None,
+            )
+            .unwrap(),
+        ));
+        let w_rail = Curve2::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, t_end, t_end]).unwrap(),
+                vec![[0.0, 0.0], [len, 0.0]],
+                None,
+            )
+            .unwrap(),
+        ));
+        Case {
+            sides: [
+                Support::new(Arc::clone(&floor), Side::Front, k_rail),
+                Support::new(Arc::clone(&wall), Side::Front, w_rail),
+            ],
+            edge,
+            span: [0.0, t_end],
+        }
+    };
+    let fast = make_edge(1.0, 5.0).held(0);
+    let slow = make_edge(a, 5.0).held(0);
+    for x in [0.5, 2.5, 4.5] {
+        let sf = fast.hold_line_station(x).unwrap();
+        let ss = slow.hold_line_station(x / a).unwrap();
+        assert!(sf.section_center.distance(ss.section_center) < 1e-11);
+        assert!((sf.section_radius - ss.section_radius).abs() < 1e-11);
+        assert!(
+            sf.point_at(0.5)
+                .unwrap()
+                .distance(ss.point_at(0.5).unwrap())
+                < 1e-11
+        );
+    }
+
+    // Small-radius constant-radius repro (unscaled cross product ~2e-13 < 1e-12).
+    let tiny_top = Point3::new(0.0, 0.0, 2e-5);
+    let tiny_wall = plane(tiny_top, Vec3::X, Vec3::Y);
+    let tiny_case = Case {
+        sides: [
+            Support::new(
+                Arc::clone(&floor),
+                Side::Front,
+                Curve2::Nurbs(Arc::new(
+                    NurbsCurve::new(
+                        KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap(),
+                        vec![[0.0, 2e-8], [1e-6, 2e-8]],
+                        None,
+                    )
+                    .unwrap(),
+                )),
+            ),
+            Support::new(
+                tiny_wall,
+                Side::Front,
+                Curve2::Nurbs(Arc::new(
+                    NurbsCurve::new(
+                        KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap(),
+                        vec![[0.0, 0.0], [1e-6, 0.0]],
+                        None,
+                    )
+                    .unwrap(),
+                )),
+            ),
+        ],
+        edge: Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap(),
+                vec![[0.0, 0.0, 2e-5], [1e-6, 0.0, 2e-5]],
+                None,
+            )
+            .unwrap(),
+        )),
+        span: [0.0, 10.0],
+    };
+    let tiny_held = tiny_case.held(0);
+    let st = tiny_held.hold_line_station(5.0).unwrap();
+    assert!((st.section_normal.length() - 1.0).abs() < 1e-12);
+    assert!(st.point_at(0.5).is_some());
+}
+
+/// PR #4848 Review Point 4: a corner in the ball's path (here a two-piece floor contact line with
+/// different growth rates meeting at `t = 5.0`) is refused with [`HoldLineError::PathCorner`]
+/// under [`HoldSection::Envelope`], while still accepted under legacy [`HoldSection::GreatCircle`].
+#[test]
+fn path_corner_is_refused_by_name_and_legacy_great_circle_still_reads() {
+    let mut corner = straight(0.4, 0.0, 1.0, 0.1);
+    let two_piece_rail = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 5.0, 10.0, 10.0]).unwrap(),
+            vec![[0.0, 1.0], [5.0, 1.5], [10.0, 3.0]],
+            None,
+        )
+        .unwrap(),
+    ));
+    corner.sides[0] = corner.sides[0].with_rail(two_piece_rail);
+
+    let err = corner.why();
+    assert_eq!(err, HoldLineError::PathCorner { t: 5.0 });
+    assert_eq!(err.name(), "hold_line_path_corner");
+    assert_eq!(err.kind(), ErrorKind::Refused);
+    assert!(err.to_string().contains("corner"));
+
+    // Legacy GreatCircle (v41-42 compatibility) accepts the same piecewise rail without error
+    // and leaves envelope derivatives as None.
+    let legacy = corner.line_with(0, HoldSection::GreatCircle).unwrap();
+    let held_legacy = attach(corner.blend(0), legacy).unwrap();
+    let st = held_legacy.hold_line_station(5.0).unwrap();
+    assert_eq!(st.section_center, st.center);
+    assert_eq!(st.section_radius, st.effective_r);
+    assert!(st.effective_r_deriv.is_none());
+    assert!(st.center_deriv.is_none());
+}
+
+/// PR #4848 Review Pass-2 Point 1: a ball of radius 1 rolling along x on the floor `z = 0` and
+/// then back (`x = sin(pi (t - 0.003))`) while the edge climbs from 60 to 80 degrees never nears
+/// 180 degrees. `HoldSection::GreatCircle` must accept it just like `main` (v41/v42 compatibility),
+/// and `HoldSection::Envelope` must not misclassify the reversing centre velocity as `NoArc`.
+#[test]
+fn reversing_ball_great_circle_accepted_and_envelope_not_no_arc() {
+    use scx_nurbs::fit::{End, interpolate};
+
+    let n = 64_usize;
+    let pi = core::f64::consts::PI;
+    let ts: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
+    let x_at = |t: f64| fmath::sin(pi * (t - 0.003));
+    let dx_at = |t: f64| pi * fmath::cos(pi * (t - 0.003));
+    let theta_at = |t: f64| (60.0 + 20.0 * t).to_radians();
+    let dtheta = 20.0_f64.to_radians();
+
+    let rail_pts: Vec<[f64; 2]> = ts.iter().map(|&t| [x_at(t), 0.0]).collect();
+    let rail_curve = interpolate(
+        &rail_pts,
+        &ts,
+        3,
+        &End::Tangent {
+            d1: [dx_at(0.0), 0.0],
+        },
+        &End::Tangent {
+            d1: [dx_at(1.0), 0.0],
+        },
+    )
+    .unwrap()
+    .into_curve()
+    .unwrap();
+
+    let edge_pt = |t: f64| {
+        let th = theta_at(t);
+        [x_at(t), fmath::sin(th), 1.0 - fmath::cos(th)]
+    };
+    let edge_vel = |t: f64| {
+        let th = theta_at(t);
+        [dx_at(t), fmath::cos(th) * dtheta, fmath::sin(th) * dtheta]
+    };
+    let edge_pts: Vec<[f64; 3]> = ts.iter().map(|&t| edge_pt(t)).collect();
+    let edge_nurbs = interpolate(
+        &edge_pts,
+        &ts,
+        3,
+        &End::Tangent { d1: edge_vel(0.0) },
+        &End::Tangent { d1: edge_vel(1.0) },
+    )
+    .unwrap()
+    .into_curve()
+    .unwrap();
+
+    // Ruled surface along +Z through the edge curve so across_rail(t) = (t, 0) lies on the edge.
+    let e_pts = edge_nurbs.points();
+    let mut surf_pts = Vec::with_capacity(e_pts.len() * 2);
+    for p in e_pts {
+        surf_pts.push(*p);
+        surf_pts.push([p[0], p[1], p[2] + 1.0]);
+    }
+    let across_surf = Arc::new(Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            edge_nurbs.knot_vector().clone(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(e_pts.len(), 2, surf_pts).unwrap(),
+            None,
+        )
+        .unwrap(),
+    )));
+
+    let case = Case {
+        sides: [
+            Support::new(
+                plane(Point3::ORIGIN, Vec3::X, Vec3::Z),
+                Side::Front,
+                Curve2::Nurbs(Arc::new(rail_curve)),
+            ),
+            Support::new(across_surf, Side::Front, line2([0.0, 0.0], [1.0, 0.0])),
+        ],
+        edge: Curve::Nurbs(Arc::new(edge_nurbs)),
+        span: [0.0, 1.0],
+    };
+
+    // GreatCircle must accept it cleanly (matching `main` / v41-42 saved files).
+    let gc_line = case.line_with(0, HoldSection::GreatCircle).unwrap();
+    let gc_held = attach(case.blend(0), gc_line).unwrap();
+    let st_gc = gc_held.hold_line_station(0.53125).unwrap();
+    assert!((st_gc.effective_r - 1.0).abs() < 1e-6);
+    assert!(st_gc.effective_r_deriv.is_none());
+    assert!(st_gc.center_deriv.is_none());
+
+    // Envelope compares consecutive section normals directly (not against C'/P'), so a reversing
+    // path whose arc stays on the same side (60..80 deg) is NOT refused as NoArc.
+    let env_res = case.line_with(0, HoldSection::Envelope);
+    assert!(
+        !matches!(env_res, Err(HoldLineError::NoArc { .. })),
+        "reversing 60..80 deg ball must not fail with NoArc, got {env_res:?}"
+    );
+    let env_held = attach(case.blend(0), env_res.unwrap()).unwrap();
+    let st_env = env_held.hold_line_station(0.53125).unwrap();
+    assert!((st_env.effective_r - 1.0).abs() < 1e-6);
+    assert!(st_env.effective_r_deriv.is_some());
+    assert!(st_env.center_deriv.is_some());
+}
+
+/// The rim at z = 2 of a slot, two straight legs and the half circle of radius `end` between them
+/// as one curve, held by a ball outside it: the floor's contact is 1.5 further out all along.
+fn slot(leg: f64, end: f64) -> Case {
+    let quarter = core::f64::consts::FRAC_PI_2 * end;
+    let [a, b, c, d] = [
+        leg,
+        leg + quarter,
+        leg + 2.0 * quarter,
+        2.0 * (leg + quarter),
+    ];
+    let knots = vec![0.0, 0.0, 0.0, a, a, b, b, c, c, d, d, d];
+    let rim = |r: f64| {
+        let half = 0.5 * leg;
+        [
+            [0.0, -r],
+            [half, -r],
+            [leg, -r],
+            [leg + r, -r],
+            [leg + r, 0.0],
+            [leg + r, r],
+            [leg, r],
+            [half, r],
+            [0.0, r],
+        ]
+    };
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let weights = || Some(vec![1.0, 1.0, 1.0, w, 1.0, w, 1.0, 1.0, 1.0]);
+    let on = || KnotVector::new(2, knots.clone()).unwrap();
+    let flat = |r: f64| {
+        let c = NurbsCurve::new(on(), rim(r).to_vec(), weights()).unwrap();
+        Curve2::Nurbs(Arc::new(c))
+    };
+    let edge = rim(end).map(|[x, y]| [x, y, 2.0]).to_vec();
+    let edge = NurbsCurve::new(on(), edge, weights()).unwrap();
+    let at = |z: f64| plane(Point3::new(0.0, 0.0, z), Vec3::X, Vec3::Z);
+    Case {
+        sides: [
+            Support::new(at(0.0), Side::Front, flat(end + 1.5)),
+            Support::new(at(2.0), Side::Front, flat(end)),
+        ],
+        edge: Curve::Nurbs(Arc::new(edge)),
+        span: [0.0, d],
+    }
+}
+
+/// Round the end of a long slot the section turns by more than a right angle from one of the 65
+/// stations to the next. The centre's path turns with it, so the arc has not changed sides.
+#[test]
+fn a_hairpin_between_two_stations_is_held() {
+    for (leg, end) in [(10.0, 5.0), (100.0, 2.0), (100.0, 1.0), (200.0, 3.0)] {
+        let case = slot(leg, end);
+        for section in [HoldSection::Envelope, HoldSection::GreatCircle] {
+            let line = case
+                .line_with(0, section)
+                .unwrap_or_else(|e| panic!("leg {leg}, end {end}, {section:?}: {e}"));
+            assert!((line.min_effective_r.mm() - 1.5625).abs() < 1e-12);
+            attach(case.blend(0), line).unwrap();
+        }
+    }
+}
+
+/// An edge that climbs by 37 degrees over a ball of radius `1 + grow t`, whose centre moves along
+/// the floor by `slow t`.
+fn climbing(slow: f64, grow: f64) -> Case {
+    climbing_sized(1.0, slow, grow)
+}
+
+/// [`climbing`] with the ball, the edge and the centre's way `size` times as large.
+fn climbing_sized(size: f64, slow: f64, grow: f64) -> Case {
+    climbing_at(size, slow, grow, Point3::ORIGIN, LEVEL)
+}
+
+/// The axes of the whole part as it is drawn, and turned so that each goes into every coordinate.
+const LEVEL: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
+const TURNED: [Vec3; 3] = [
+    Vec3::new(2.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0),
+    Vec3::new(-2.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0),
+    Vec3::new(1.0 / 3.0, -2.0 / 3.0, 2.0 / 3.0),
+];
+
+/// [`climbing_sized`] with its origin at `at` and its axes along `axes`.
+fn climbing_at(size: f64, slow: f64, grow: f64, at: Point3, axes: [Vec3; 3]) -> Case {
+    // with `u = 1 + t` and `r = 1 + grow t`: x = slow t, y = 2 r u / (1 + u^2),
+    // z = 2 r u^2 / (1 + u^2), as sums of powers of t over the weight 1 + u^2
+    let powers = [
+        [0.0, 2.0 * slow, 2.0 * slow, slow],
+        [2.0, 2.0 + 2.0 * grow, 2.0 * grow, 0.0],
+        [2.0, 4.0 + 2.0 * grow, 2.0 + 4.0 * grow, 2.0 * grow],
+        [2.0, 2.0, 1.0, 0.0],
+    ];
+    let rail = spline2(
+        1,
+        vec![0.0, 0.0, 1.0, 1.0],
+        vec![[0.0, 0.0], [size * slow, 0.0]],
+    );
+    over_powers(size, &powers.map(|p| p.to_vec()), rail, at, axes)
+}
+
+/// An edge `[x, y, z] / w` over 0 to 1, each given by its powers of the parameter, with the floor's
+/// contact on `rail`; `size` times as large, the rail as it is. The part's origin is at `at`, its axes
+/// are `axes`.
+fn over_powers(
+    size: f64,
+    powers: &[Vec<f64>; 4],
+    rail: Curve2,
+    at: Point3,
+    axes: [Vec3; 3],
+) -> Case {
+    let n = powers[3].len() - 1;
+    let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    let bernstein = powers.each_ref().map(|p| {
+        (0..=n)
+            .map(|i| {
+                (0..=i)
+                    .map(|k| p[k] * choose(i, k) / choose(n, k))
+                    .sum::<f64>()
+            })
+            .collect::<Vec<_>>()
+    });
+    let weights = &bernstein[3];
+    let points: Vec<[f64; 3]> = (0..=n)
+        .map(|i| {
+            let [x, y, z] = [0, 1, 2].map(|k| size * bernstein[k][i] / weights[i]);
+            (at + (axes[0] * x + axes[1] * y + axes[2] * z)).to_array()
+        })
+        .collect();
+    let knots = || KnotVector::new(n, [vec![0.0; n + 1], vec![1.0; n + 1]].concat()).unwrap();
+    let wall = points
+        .iter()
+        .flat_map(|&p| [p, (Point3::from_array(p) + axes[0]).to_array()])
+        .collect();
+    let wall = NurbsSurface::new(
+        knots(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(n + 1, 2, wall).unwrap(),
+        Some(Net::new(n + 1, 2, weights.iter().flat_map(|&w| [w, w]).collect()).unwrap()),
+    )
+    .unwrap();
+    let edge = NurbsCurve::new(knots(), points, Some(weights.clone())).unwrap();
+    Case {
+        sides: [
+            Support::new(plane(at, axes[0], axes[2]), Side::Front, rail),
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(wall))),
+                Side::Front,
+                line2([0.0, 0.0], [1.0, 0.0]),
+            ),
+        ],
+        edge: Curve::Nurbs(Arc::new(edge)),
+        span: [0.0, 1.0],
+    }
+}
+
+fn spline2(degree: usize, knots: Vec<f64>, points: Vec<[f64; 2]>) -> Curve2 {
+    let knots = KnotVector::new(degree, knots).unwrap();
+    Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// The edge is no more than 1e-5 mm off square, yet where the centre hardly moves the section's
+/// plane would miss it by far more: by 0.16 mm in the first row, by 0.43 mm at the start of the
+/// second. Refused, however slow the centre is. The great arc ends on the edge.
+#[test]
+fn a_section_that_misses_the_edge_is_refused() {
+    for (size, slow, grow) in [
+        (1.0, 1e-5, 1e-6),
+        (1.0, 0.25e-6, 0.12e-6),
+        (1.0, 0.8e-6, 0.4e-6),
+        (1.0, 0.25e-8, 0.12e-8),
+        (1.0, 1e-10, 0.5e-10),
+        // 0.13 mm off, and 500 m where the ball has a radius of 4 km
+        (1.0, 3e-12, 4e-13),
+        (4e6, 3e-12, 4e-13),
+        (1.0, 4.2e-12, 4e-13),
+        (4e6, 4.2e-12, 4e-13),
+        // the radius stays, and the contact drifts by next to nothing: not at rest, and its own
+        // section cannot be told from rounding
+        (1.0, 1e-14, 0.0),
+    ] {
+        let case = climbing_sized(size, slow, grow);
+        let got = case.line_with(0, HoldSection::Envelope);
+        assert!(
+            matches!(got, Err(HoldLineError::NoSection { .. })),
+            "{size} {slow} {grow}: {got:?}"
+        );
+        let great = case.line_with(0, HoldSection::GreatCircle).unwrap();
+        let held = attach(case.blend(0), great).unwrap();
+        let s = held.hold_line_station(1.0).unwrap();
+        assert!(s.point_at(1.0).unwrap().distance(s.cliff_point) < 1e-12 * size);
+    }
+}
+
+/// A large coordinate hides no motion, across it, along it or in a part that is turned as a whole:
+/// with the great arc the section's plane would miss the edge by 0.15 mm in the unshifted rows.
+#[test]
+fn a_shift_or_a_turn_of_the_part_hides_no_motion() {
+    for slow in [3e-12, 3e-11] {
+        for b in [0.0, 1e3, 1e4] {
+            for to in [Vec3::Y, Vec3::X, Vec3::Z, Vec3::new(1.0, -1.0, 1.0)] {
+                for axes in [LEVEL, TURNED] {
+                    let at = Point3::ORIGIN + to * b;
+                    let case = climbing_at(1.0, slow, slow * 0.4 / 3.0, at, axes);
+                    let got = case.line_with(0, HoldSection::Envelope);
+                    assert!(
+                        matches!(got, Err(HoldLineError::NoSection { .. })),
+                        "{slow} {at:?} {axes:?}: {got:?}"
+                    );
+                    case.line_with(0, HoldSection::GreatCircle).unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// A ball that stands still has no characteristic plane: its section is the great arc, whether its
+/// contact stands still too or runs round it in a seat of its own radius, away from the origin.
+#[test]
+fn a_ball_that_stands_still_has_the_great_arc() {
+    // a seat of radius `r` about `at`, its axes along `axes`
+    let seated = |r: f64, at: Point3, [x, _, z]: [Vec3; 3]| {
+        let seat = Surface::Sphere(
+            crate::Sphere::new(Frame::new(at, z, x).unwrap(), mm(r), Sense::Forward).unwrap(),
+        );
+        let top = at + z * (0.6 * r);
+        let rim = Circle::new(Frame::new(top, z, x).unwrap(), mm(0.8 * r), Sense::Forward);
+        Case {
+            sides: [
+                Support::new(Arc::new(seat), Side::Back, line2([0.0, 0.35], [0.15, 0.0])),
+                Support::new(
+                    plane(top, x, z),
+                    Side::Front,
+                    circle2(Vec2::new(1.0, 0.0), 0.8 * r),
+                ),
+            ],
+            edge: Curve::Circle(rim.unwrap()),
+            span: [0.0, 1.5],
+        }
+    };
+    let far = |b: f64| Point3::new(b, -b, b);
+    let all = [
+        climbing(0.0, 0.0),
+        climbing_at(1.0, 0.0, 0.0, far(1e3), LEVEL),
+        climbing_at(1.0, 0.0, 0.0, Point3::ORIGIN, TURNED),
+        climbing_at(1.0, 0.0, 0.0, far(1e3), TURNED),
+        seated(2.0, Point3::ORIGIN, LEVEL),
+        seated(2.0, Point3::ORIGIN, TURNED),
+        seated(2.0, Point3::new(300.0, -400.0, 500.0), LEVEL),
+        seated(2.0, Point3::new(300.0, -400.0, 500.0), TURNED),
+        seated(0.001, far(300.0), LEVEL),
+        seated(0.02, far(1e4), LEVEL),
+        seated(2.0, far(1e6), LEVEL),
+    ];
+    for (i, case) in all.into_iter().enumerate() {
+        let [new, old] = [HoldSection::Envelope, HoldSection::GreatCircle].map(|s| {
+            let line = case.line_with(0, s);
+            attach(
+                case.blend(0),
+                line.unwrap_or_else(|e| panic!("{i} {s:?}: {e:?}")),
+            )
+            .unwrap()
+        });
+        for part in [0.0, 0.3, 1.0] {
+            let t = part * case.span[1];
+            let [a, b] = [&new, &old].map(|h| h.hold_line_station(t).unwrap());
+            assert!(a.section_center == a.center && a.section_radius == a.effective_r);
+            let [a, b] = [a, b].map(|s| s.point_at(0.5).unwrap());
+            assert!(a.distance(b) < 1e-12);
+        }
+    }
+
+    // to show it, the stations are read once more: each is paid, and the stop asked
+    let case = climbing(0.0, 0.0);
+    let blend = case.blend(0);
+    let read = |budget: &mut Budget, stop: &Stop| {
+        blend.least_hold_radius(0, &case.edge, case.span, budget, stop)
+    };
+    let mut exact = Budget::new(130);
+    assert!(read(&mut exact, &Stop::new()).is_ok() && exact.used() == 130);
+    for grant in [129, 65, 1] {
+        let got = read(&mut Budget::new(grant), &Stop::new());
+        assert!(matches!(got, Err(HoldLineError::Exhausted(_))), "{got:?}");
+    }
+}
+
+/// A ball that starts from rest, `x = t^2`, does not stand still: its centre has no direction at the
+/// start, so no section is known there. The great arc is.
+#[test]
+fn a_ball_at_rest_for_an_instant_has_no_section_there() {
+    let rail = spline2(
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        vec![[0.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+    );
+    let powers = [
+        vec![0.0, 0.0, 2.0, 2.0, 1.0],
+        vec![2.0, 2.0, 0.0, 0.0, 0.0],
+        vec![2.0, 4.0, 2.0, 0.0, 0.0],
+        vec![2.0, 2.0, 1.0, 0.0, 0.0],
+    ];
+    let case = over_powers(1.0, &powers, rail, Point3::ORIGIN, LEVEL);
+    assert_eq!(case.why(), HoldLineError::NoSection { t: 0.0 });
+    case.line_with(0, HoldSection::GreatCircle).unwrap();
+    // from a little later on it rolls
+    let later = Case {
+        span: [0.125, 1.0],
+        ..case
+    };
+    later.held(0);
+}
+
+/// Knots of a curve of degree 5 in three pieces, its run `long`, that meet once differentiable.
+fn quick_knots(long: f64, [a, b]: [f64; 2]) -> Vec<f64> {
+    let mut knots = vec![0.0; 6];
+    knots.extend([a; 5]);
+    knots.extend([b; 5]);
+    knots.extend([long; 6]);
+    knots
+}
+
+/// The controls of such a curve: the first coordinate the parameter, the second `side` at the ends
+/// and, on the middle piece, `side` with its two middle controls at `turn`.
+fn quick(long: f64, [a, b]: [f64; 2], side: f64, turn: f64) -> Vec<[f64; 2]> {
+    let mut out = vec![[0.0, side]];
+    for (from, to) in [(0.0, a), (a, b), (b, long)] {
+        out.extend((1..=5).map(|i| {
+            let y = if from == a && (i == 2 || i == 3) {
+                turn
+            } else {
+                side
+            };
+            [from + (to - from) * f64::from(i) / 5.0, y]
+        }));
+    }
+    out
+}
+
+/// The edge at z = 2 over the curve `flat`, on the level plane there.
+fn level_edge(knots: &[f64], flat: &[[f64; 2]]) -> (Curve, Support) {
+    let up = flat.iter().map(|&[x, y]| [x, y, 2.0]).collect();
+    let on = KnotVector::new(5, knots.to_vec()).unwrap();
+    let top = plane(Point3::new(0.0, 0.0, 2.0), Vec3::X, Vec3::Z);
+    (
+        Curve::Nurbs(Arc::new(NurbsCurve::new(on, up, None).unwrap())),
+        Support::new(top, Side::Front, spline2(5, knots.to_vec(), flat.to_vec())),
+    )
+}
+
+/// The arc changes sides and back within a span of the edge that lies between the first two of the
+/// 65 stations. It is seen on the edge's own span, and each of those stations is paid for. The
+/// great arc is asked at the 65 alone, as in the versions that saved it.
+#[test]
+fn a_quick_change_of_side_on_a_span_of_the_edge_is_refused() {
+    let at = [0.004, 0.012];
+    let knots = quick_knots(1.0, at);
+    let case = |turn: f64| {
+        let (edge, across) = level_edge(&knots, &quick(1.0, at, 4e-6, turn));
+        let floor = plane(Point3::ORIGIN, Vec3::X, Vec3::Z);
+        Case {
+            sides: [
+                Support::new(floor, Side::Front, line2([0.0, 0.0], [1.0, 0.0])),
+                across,
+            ],
+            edge,
+            span: [0.0, 1.0],
+        }
+    };
+    let turns = case(-12e-6);
+    assert!(
+        matches!(turns.why(), HoldLineError::NoArc { t } if t > at[0] && t < at[1]),
+        "{:?}",
+        turns.why()
+    );
+    turns.line_with(0, HoldSection::GreatCircle).unwrap();
+
+    // without the turn: three pieces of the first part, four stations on each in place of one
+    let stays = case(4e-6);
+    let paid = |section, grant: u64| {
+        let (mut budget, stop) = (Budget::new(grant), Stop::new());
+        let (edge, span) = (&stays.edge, stays.span);
+        let blend = stays.blend(0);
+        let got = blend.least_hold_radius_for(0, edge, span, section, &mut budget, &stop);
+        (got, budget.used())
+    };
+    let (got, used) = paid(HoldSection::Envelope, 76);
+    assert!(got.is_ok() && used == 76, "{got:?} {used}");
+    let (got, _) = paid(HoldSection::Envelope, 75);
+    assert!(matches!(got, Err(HoldLineError::Exhausted(_))));
+    let (got, used) = paid(HoldSection::GreatCircle, 65);
+    assert!(got.is_ok() && used == 65);
+}
+
+/// A net of one span over an edge that swerves within a short span of its own: the samples of the
+/// net's span alone all lie where the edge is straight. The ball touches the edge at its own top,
+/// so it stays square to it however the edge swerves in the level plane.
+#[test]
+fn a_net_that_misses_a_swerve_of_the_edge_is_refused() {
+    let (at, tilt) = ([0.04, 0.12], 0.3);
+    let (sin, cos) = (fmath::sin(tilt), fmath::cos(tilt));
+    let knots = quick_knots(10.0, at);
+    let case = |by: f64| {
+        let flat = quick(10.0, at, 0.0, by);
+        let (edge, across) = level_edge(&knots, &flat);
+        // the ball under the edge's point, tangent to the floor: both linear in y
+        let rail = flat.iter().map(|&[x, y]| {
+            let r = (2.0 * cos - sin * y) / (1.0 + cos);
+            [x, cos * y + sin * (2.0 - r)]
+        });
+        let floor = plane(Point3::ORIGIN, Vec3::X, Vec3::new(0.0, -sin, cos));
+        Case {
+            sides: [
+                Support::new(
+                    floor,
+                    Side::Front,
+                    spline2(5, knots.clone(), rail.collect()),
+                ),
+                across,
+            ],
+            edge,
+            span: [0.0, 10.0],
+        }
+    };
+    let run = [0.0, 10.0];
+    let straight = case(0.0).held(0);
+    net_of(&straight, run, fitted(&straight, run, 1, None)).unwrap();
+    // either way: the radius grows on one side and shrinks on the other, and the least one read
+    // is that of the swerve
+    for by in [-0.05, 0.05] {
+        let held = case(by).held(0);
+        let got = net_of(&held, run, fitted(&held, run, 1, None));
+        assert!(
+            matches!(got, Err(NetError::HoldLine(HoldLineError::NetOff { at: [t, _], by }))
+                if t > at[0] && t < at[1] && by > 1e-3),
+            "{got:?}"
+        );
     }
 }

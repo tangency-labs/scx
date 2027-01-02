@@ -319,7 +319,8 @@ pub enum LoftRefusal {
         end: End,
     },
     /// The walls of a loft with an angle or a strength at an end are not proved free of
-    /// zero normals: they may fold.
+    /// zero normals, or, where the free wall is one made again by the planes' heights, not proved to
+    /// rise from the first section to the last. They may fold; that they do is not said.
     LeaveFolds {
         /// Whether the first end's leave is not the default.
         first: bool,

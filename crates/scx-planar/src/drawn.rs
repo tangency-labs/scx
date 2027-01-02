@@ -26,7 +26,8 @@
 //! - **Loops that touch part way along their segments** (PF10442: a hole against the side of a
 //!   slot, two holes side by side, a hole's corner on the outline, an outline that comes back to
 //!   its own side). Each gets a vertex at the touch ([`crate::drawn_touches`]), and the region a
-//!   pinch there, as where the loops were drawn with that vertex. Only a touch to rounding is one:
+//!   pinch there, as where the loops were drawn with that vertex. Joints at the touch, or beside it
+//!   on the same line or circle, change nothing (PF13361). Only a touch to rounding is one:
 //!   loops nearer each other than the resolution that do not meet are refused as before
 //!   ([`PlanarError::Touching`]), as closing the gap would move a side. The pin's profile takes
 //!   such loops as they are and puts no edge at the touch in the solid, which its own full check
@@ -51,7 +52,7 @@ use scx_num::vector2d::{Point2, Vec2};
 
 use crate::error::{LoopId, PlanarError, SegmentRef};
 use crate::own_crossing::crosses_itself;
-use crate::region::{Pending, Region, check_numbers, close};
+use crate::region::{Meet, Pending, Region, check_numbers, close};
 use crate::segment::Segment;
 
 /// A region built from loops as drawn ([`Region::drawn`]): the region, and for each of its
@@ -207,7 +208,7 @@ impl Region {
         let read = Reading { tol: r, near: r };
         let given = numbered(outer, holes)?;
         let Some(met) = crate::drawn_touches::met(&given, r) else {
-            return Self::drawn_loops(given, read, res, |at| at);
+            return Self::drawn_loops(given, read, res, Meet::Drawn, |at| at);
         };
         let name = |at: SegmentRef| {
             let of = match at.in_loop {
@@ -220,30 +221,33 @@ impl Region {
                 ..at
             }
         };
-        Self::drawn_loops(met.loops, read, res, name).map_err(|e| e.renamed(name))
+        Self::drawn_loops(met.loops, read, res, Meet::Drawn, name).map_err(|e| e.renamed(name))
     }
 
     /// [`Region::drawn`] with the loops read at `read` ([`Reading`]): each loop closed within
     /// `read.near` and split where it passes a point twice by `read`'s rule; the region's
     /// checks are at `res`. A touch part way along a segment is not looked for: `read` says which
     /// points of such loops are one, past the resolution too, and two corners it reads as one can
-    /// each lie nearer than the resolution to the side at the other.
+    /// each lie nearer than the resolution to the side at the other. For the same reason two sides at a
+    /// pinch are not asked whether they meet again beside it ([`Meet::Made`]).
     pub(crate) fn drawn_reading(
         outer: Vec<Segment>,
         holes: Vec<Vec<Segment>>,
         read: Reading,
         res: Resolution,
     ) -> Result<Drawn, PlanarError> {
-        Self::drawn_loops(numbered(outer, holes)?, read, res, |at| at)
+        Self::drawn_loops(numbered(outer, holes)?, read, res, Meet::Made, |at| at)
     }
 
     /// The region of [`Region::drawn`] and [`Region::drawn_reading`], of loops whose numbers are
     /// checked ([`numbered`]). `name` gives the segment given that one of `given` is or is a piece
-    /// of; what the region records is by it, and an error names the segments of `given`.
+    /// of; what the region records is by it, and an error names the segments of `given`. `meet` is
+    /// how the region's loops may meet where they do.
     fn drawn_loops(
         given: Vec<Pending>,
         read: Reading,
         res: Resolution,
+        meet: Meet,
         name: impl Fn(SegmentRef) -> SegmentRef,
     ) -> Result<Drawn, PlanarError> {
         let r = res.zone().mm();
@@ -345,7 +349,7 @@ impl Region {
         let built = if seams.is_empty() {
             Region::new(outer, holes, res).map(|region| (region, Vec::new(), Vec::new()))
         } else {
-            Region::parts(outer, holes, res, true, &may_lobe).and_then(|parts| {
+            Region::parts(outer, holes, res, meet, &may_lobe).and_then(|parts| {
                 // a pinch away from a circle's seam is a touch the loops as given do not
                 // draw: refused as Region::new refuses it
                 let pinches = parts.region.pinches().iter();

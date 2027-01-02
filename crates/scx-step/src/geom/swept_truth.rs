@@ -206,6 +206,7 @@ fn made_at(
         accuracy: Accuracy::new(Length::from_mm(acc)).unwrap(),
         kind: crate::geom::KIND,
         rims: Vec::new(),
+        ends: crate::geom::Ends::EACH,
         hull: None,
         budget: &mut budget,
         stop: &stop,

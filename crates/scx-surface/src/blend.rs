@@ -49,7 +49,7 @@ use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 
@@ -58,7 +58,7 @@ use crate::{SpindleView, StandIn, Surface};
 pub use arc_length::{ArcLengthMap, LAW_RUN_ON, Unmapped};
 pub use close::TangentClose;
 pub use exact::{ExactRound, SectionMotion, SpindleRound, Still, linear, sections_exact};
-pub use hold_line::{HoldLine, HoldLineError, HoldLineEval};
+pub use hold_line::{HoldLine, HoldLineError, HoldLineEval, HoldSection};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
 pub(crate) use net::Ser;
@@ -824,6 +824,30 @@ impl LeadIn {
     #[must_use]
     pub fn touched(self, ball: Length) -> Length {
         Length::from_mm(ball.mm() / self.reach())
+    }
+
+    /// The second-order ([`SmoothOrder::G2`]) section between two straight sides in the plane,
+    /// for a drawing or a profile: the controls and weights of a rational Bézier curve of degree 6
+    /// from side `a` to side `b`, where the sides leave `corner` along `a` and `b` and the
+    /// section touches the circular round of radius `touched` in its middle. In exact arithmetic it
+    /// is the blend's own section between the planes standing on the sides.
+    ///
+    /// The controls are rounded, with no bound given on their error. Each is the corner plus its
+    /// way from it, so beside a corner far from the origin a small section loses digits, down to
+    /// every control in the corner.
+    ///
+    /// `None` where there is no corner to round: the sides less than 2e-6 radians from folding back
+    /// on each other or from running straight on (an angle of just that is taken). `None` too for a
+    /// radius that is not positive and finite, a corner that is not finite, and a control past the
+    /// largest finite number.
+    #[must_use]
+    pub fn between(
+        self,
+        corner: Point2,
+        sides: [UnitVec2; 2],
+        touched: Length,
+    ) -> Option<[(Point2, f64); 7]> {
+        section::lead_in::between(self.0, corner, sides, touched.mm())
     }
 }
 

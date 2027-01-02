@@ -189,7 +189,7 @@ impl Frame {
         }
         // `MakeUnitOrthoVectors(z, x_hint)` without its arbitrary pick: y = z × x_hint made
         // unit, then x = y × z.
-        let [z, x, _] = z.unit_ortho_toward(x_hint)?;
+        let [z, x] = z.unit_ortho_toward(x_hint)?;
         Some(Self { origin, x, z })
     }
 
@@ -204,7 +204,7 @@ impl Frame {
         if !origin.is_finite() {
             return None;
         }
-        let [z, x, _] = hints.iter().find_map(|&h| z.unit_ortho_toward(h))?;
+        let [z, x] = hints.iter().find_map(|&h| z.unit_ortho_toward(h))?;
         Some(Self { origin, x, z })
     }
 

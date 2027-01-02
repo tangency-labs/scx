@@ -224,6 +224,19 @@ fn a_wall_read_and_made_again_is_paid_for() {
     assert!(curves > least, "{curves} {least}");
     let again = paid("spaced on the curves and made again", &|cx| new(&kept, cx));
     assert!(again > curves, "{again} {curves}");
+    // Its end turned after that, and proved to rise still.
+    let far = [[10.0, 0.0], [14.0, 152.0], [20.0, 160.0]].map(circle);
+    let leave = LoftEnd::Leave(Leave {
+        angle: 0.1,
+        strength: 1.0,
+    });
+    let turned = |cx: &mut PlainCx| {
+        let how = Loft::new(LoftRules::for_new_loft()).with_ends(leave, LoftEnd::Free);
+        loft(&far, &how, &mut cx.cx(&doc)).map(|m| m.body.faces().count())
+    };
+    let free = paid("free and made again", &|cx| new(&far, cx));
+    let turned = paid("made again and turned", &turned);
+    assert!(turned > free, "{turned} {free}");
 }
 
 /// Reading a section by its whole curves is paid for: the parts put together, the faces cut where
@@ -307,6 +320,17 @@ fn conditioned_ends_spaced_by_the_curves_are_paid_for() {
     assert!(held > least + 16, "{held} {least}");
     let refused = paid("too sharp", &|cx| by(&out, square, new, cx));
     assert!(refused > 0, "{refused}");
+    // one made again by the heights, its first wall found out by the walls' crossing, and by its way back
+    // through the first circle
+    for (weight, circles) in [
+        (1.0, [[20.0, 0.0], [6.0, 144.0], [18.0, 160.0]]),
+        (2.5, [[20.0, 0.0], [12.0, 10.0], [20.0, 40.0]]),
+    ] {
+        let (sections, order) = (circles.map(circle), 1);
+        let end = LoftEnd::Square { weight, order };
+        let again = paid("made again", &|cx| by(&sections, end, new, cx));
+        assert!(again > held, "{again} {held}");
+    }
     let mut cx = PlainCx::new();
     let cx = &mut cx.cx(&doc);
     cx.stop.set();

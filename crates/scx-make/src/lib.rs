@@ -85,7 +85,8 @@ mod wedge;
 
 pub use arc_runs::{ArcRun, join_circle_arcs, join_circle_runs};
 pub use blend::{
-    BlendError, BlendRefusal, Blended, EndOrder, SectionFrame, section_blend, section_blend_closed,
+    BlendError, BlendRefusal, Blended, EndOrder, HeldStations, SectionFrame, section_blend,
+    section_blend_closed, section_blend_held,
 };
 pub use blended_revolve::{BlendedFault, BlendedRevolveFaces, blended_revolve};
 pub use block::{BlockFaces, block};

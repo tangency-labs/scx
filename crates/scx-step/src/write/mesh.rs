@@ -943,7 +943,7 @@ fn geometry(
 
 /// One `COORDINATES_LIST` in the order the caller gave its points.
 pub(super) fn coordinates(w: &mut Writer, positions: &[Point3]) -> Result<u64, P21Error> {
-    let real = |c: f64| Param::Real(c);
+    let real = |c: f64| Param::Real(w.length(c));
     let points = positions
         .iter()
         .map(|p| Param::List(vec![real(p.x), real(p.y), real(p.z)]));

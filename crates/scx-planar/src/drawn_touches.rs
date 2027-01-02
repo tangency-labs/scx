@@ -24,7 +24,12 @@
 //! - **Which point.** The vertex a loop has there, else a point found on one of the segments: the
 //!   least by `(x, y)` of those every circle on its own there can start at, else of all. Where a
 //!   circle on its own starts is no vertex: neither that nor the order of the loops says which
-//!   point it is. Where loops have different vertices there the place is left out.
+//!   point it is.
+//! - **Joints nearer the touch than the resolution** are all put at that one point: the two ends at a
+//!   joint that are bits apart, the joints of two loops, a joint just beside the touch. It is the
+//!   first of them, else the point found, that lies on the line or circle of every segment that ends
+//!   there, to the gap a touch may have ([`slides`]), so that a joint moves along its sides and no
+//!   side moves. Where none does, as at a corner beside the touch, the place is left out.
 //! - **Writing it.** A point computed is rounded, and a straight side cut there is bent by that over
 //!   the whole of its length. Of the doubles near it the one that bends the sides least is taken, and
 //!   where that is still more than the rounding of the narrower loop's area, the place is left out
@@ -65,7 +70,18 @@ struct Touch {
 
 /// `loops`, a vertex put where they touch part way along a segment; `None` where they do not.
 /// `zone` is the resolution's.
-pub(crate) fn met(loops: &[Pending], zone: f64) -> Option<Met> {
+pub(crate) fn met(given: &[Pending], zone: f64) -> Option<Met> {
+    // The two ends at a joint can be bits apart, and would be two vertices at one place.
+    let mut loops = Vec::with_capacity(given.len());
+    let mut sources = Vec::with_capacity(given.len());
+    for l in given {
+        let segments = l.segments.clone();
+        let mut l = Pending { segments, ..*l };
+        // a loop that is not closed is refused as it is given
+        sources.push(crate::region::close(&mut l, zone).ok()?);
+        loops.push(l);
+    }
+    let loops = loops.as_slice();
     let rooms: Vec<Room> = loops.iter().map(|l| Room::of(&l.segments)).collect();
     let touches = touches(loops, &rooms, zone)?;
     let places = Places::of(places(loops, &touches, &rooms, zone));
@@ -77,7 +93,12 @@ pub(crate) fn met(loops: &[Pending], zone: f64) -> Option<Met> {
     for (l, given) in loops.iter().enumerate() {
         let (segments, of) = through(l, &given.segments, &places, zone);
         out.push(Pending { segments, ..*given });
-        from.push(of);
+        let source = sources.get(l).and_then(Option::as_ref);
+        let of = of.into_iter();
+        from.push(match source {
+            Some(source) => of.map(|i| source.get(i).copied().unwrap_or(i)).collect(),
+            None => of.collect(),
+        });
     }
     Some(Met { loops: out, from })
 }
@@ -117,7 +138,10 @@ fn touches(loops: &[Pending], rooms: &[Room], zone: f64) -> Option<Vec<Touch>> {
         if own.is_some_and(|l| next(&l.segments, p.1, q.1, zone)) {
             continue;
         }
-        let vertex = |s: &Segment, p: Point2| s.start() == p || s.end() == p;
+        // a circle's start is none: it can be moved to another touch
+        let vertex = |s: &Segment, p: Point2| {
+            !matches!(s, Segment::Circle { .. }) && (s.start() == p || s.end() == p)
+        };
         // where each has a vertex at the one point the loops are drawn as a region holds them
         let drawn = |on: &[Point2; 2]| on[0] == on[1] && vertex(a, on[0]) && vertex(b, on[1]);
         let (Some(m), Some(n)) = (rooms.get(p.0), rooms.get(q.0)) else {
@@ -213,6 +237,27 @@ fn holds(s: &Segment, p: Point2, most: f64) -> bool {
     [s.start(), s.end()].contains(&p) || apart(s, p).is_some_and(|(gap, _)| gap <= most)
 }
 
+/// Whether the end of `s` that is within `zone` of `p` can be `p` instead and leave `s` where it is:
+/// `p` is off its line or its circle by no more than `room` has for a touch, before the end or past
+/// it, and bends a line by no more than it has for a point written. Of another curve, whether the end
+/// is that near.
+fn slides(s: &Segment, p: Point2, zone: f64, room: Room) -> bool {
+    let near = |most: f64| [s.start(), s.end()].iter().any(|q| q.distance(p) <= most);
+    if !near(zone) || s.length_bound() <= zone {
+        return false;
+    }
+    match *s {
+        Segment::Line { start, end } => {
+            let side = [start, end];
+            touch_gap::line_to_point(side, p) <= room.gap && touch_gap::bend(side, p) <= room.area
+        }
+        Segment::Arc { centre, .. } => {
+            Round::of(s).is_some_and(|r| r.to_point(Twofold2::between(centre, p)) <= room.gap)
+        }
+        _ => near(room.gap),
+    }
+}
+
 /// Whether the computed point `p` can be written into the curve `s`: off it by no more than a touch
 /// is and what its own two doubles leave across `s`, and, for a curve longer than the loop `room`
 /// is of, by as much less, so that the length is no lever.
@@ -237,7 +282,7 @@ fn takes(s: &Segment, p: Point2, room: Room) -> bool {
 fn written(
     p: Point2,
     through: &[&Segment],
-    room: Room,
+    (room, zone): (Room, f64),
     starts: impl Fn(Point2) -> bool,
 ) -> Option<Point2> {
     let bent = |p: Point2| -> f64 {
@@ -250,8 +295,8 @@ fn written(
     let takes = |p: Point2| {
         through.iter().all(|s| match s {
             // its bend is judged, and here only that the point is between its ends
-            Segment::Line { .. } => apart(s, p).is_some(),
-            _ => takes(s, p, room),
+            Segment::Line { .. } => apart(s, p).is_some() || slides(s, p, zone, room),
+            _ => takes(s, p, room) || slides(s, p, zone, room),
         })
     };
     if bent(p) == 0.0 {
@@ -440,7 +485,13 @@ fn places(loops: &[Pending], touches: &[Touch], rooms: &[Room], zone: f64) -> Ve
                 let one = loops.get(l).map(|l| l.segments.as_slice());
                 matches!(one, Some([Segment::Circle { .. }]))
             };
-            let found: Vec<Point2> = here.iter().flat_map(|t| t.on).collect();
+            // perf: each point once, as all of them are held against every segment here
+            let once = |mut of: Vec<Point2>| {
+                of.sort_by(|a, b| a.value_cmp(*b));
+                of.dedup();
+                of
+            };
+            let found = once(here.iter().flat_map(|t| t.on).collect());
             let vertices: Vec<Point2> = through
                 .iter()
                 .filter(|&&at| !lone(at))
@@ -448,6 +499,7 @@ fn places(loops: &[Pending], touches: &[Touch], rooms: &[Room], zone: f64) -> Ve
                 .flat_map(|s| [s.start(), s.end()])
                 .filter(|p| found.iter().any(|q| q.distance(*p) < zone))
                 .collect();
+            let vertices = once(vertices);
             let least = |of: &[Point2]| {
                 let of = of.iter().copied();
                 of.min_by(|a, b| a.value_cmp(*b))
@@ -467,19 +519,52 @@ fn places(loops: &[Pending], touches: &[Touch], rooms: &[Room], zone: f64) -> Ve
             };
             let room = through.iter().filter_map(|&(l, _)| rooms.get(l)).copied();
             let room = room.reduce(Room::least)?;
-            let sides: Vec<&Segment> = through.iter().filter_map(|&at| segment(at)).collect();
-            // a vertex the drawing has is the point as it is given: its gap has passed as a touch
-            if let Some(at) = least(&vertices) {
-                let one = vertices.iter().all(|&v| v == at)
-                    && sides.iter().all(|s| holds(s, at, room.gap));
-                return one.then_some(Place { at, through });
+            let held = if vertices.is_empty() {
+                through.clone()
+            } else {
+                with_neighbours(loops, &through, &found, zone)
+            };
+            let held: Vec<&Segment> = held.iter().filter_map(|&at| segment(at)).collect();
+            // A vertex the drawing has is the point as it is given: its gap has passed as a touch.
+            // Of more than one it is the first that every side has where it is: the other joints
+            // slide to it along their sides. So they do to a point computed, where a joint only lies
+            // beside the touch.
+            let has = |p: &Point2| {
+                let has = |s: &&Segment| holds(s, *p, room.gap) || slides(s, *p, zone, room);
+                held.iter().all(has)
+            };
+            let on: Vec<Point2> = vertices.iter().copied().filter(has).collect();
+            if let Some(at) = least(&on) {
+                return Some(Place { at, through });
             }
             let whole: Vec<Point2> = found.iter().copied().filter(starts).collect();
             let at = least(&whole).or_else(|| least(&found))?;
-            let at = written(at, &sides, room, |p| starts(&p))?;
+            let at = written(at, &held, (room, zone), |p| starts(&p))?;
             Some(Place { at, through })
         })
         .collect()
+}
+
+/// `through` and the segments that share a joint within `zone` of one of `found` with one of them: a
+/// joint that is moved moves them too.
+fn with_neighbours(loops: &[Pending], through: &[At], found: &[Point2], zone: f64) -> Vec<At> {
+    let here = |p: Point2| found.iter().any(|q| q.distance(p) < zone);
+    let mut out = through.to_vec();
+    for &(l, i) in through {
+        let Some(segments) = loops.get(l).map(|l| &l.segments) else {
+            continue;
+        };
+        let n = segments.len();
+        if segments.get(i).is_some_and(|s| here(s.start())) {
+            out.push((l, (i + n - 1) % n));
+        }
+        if segments.get(i).is_some_and(|s| here(s.end())) {
+            out.push((l, (i + 1) % n));
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Loop `l`'s `segments` with a vertex at each of `places` they go through, and the segment

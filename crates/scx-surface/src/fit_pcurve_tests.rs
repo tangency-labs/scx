@@ -818,6 +818,72 @@ fn a_line_off_a_net_by_the_aim_is_undecided_not_off_the_surface() {
     assert!(on.bound <= aim, "{}", on.bound);
 }
 
+/// A fit on a net ends where its caller's payer has no more ([`Budget::within`]), also in the feet it
+/// looks for on a balance of its own: with little to pay from, little is done, whatever the limit.
+#[test]
+fn a_fit_on_a_net_ends_where_its_payer_has_no_more() {
+    let analytic = Cylinder::new(world(), mm(2.0), Sense::Forward).unwrap();
+    let net = analytic
+        .to_nurbs(&Extent2d::from_bounds(0.0, -1.0, TAU * 2.0, 1.0).unwrap())
+        .unwrap();
+    let face = Surface::Nurbs(Arc::new(net));
+    let circle = Curve::Circle(Circle::new(world(), mm(2.0), Sense::Forward).unwrap());
+    let (over, aim) = (span(0.0, TAU), PcurveAim::within(1e-5));
+    let ask = |mut budget: Budget| {
+        let got = fit_pcurve(
+            &circle,
+            &face,
+            over,
+            aim,
+            res(1e-9),
+            &mut budget,
+            &Stop::new(),
+        );
+        (got, budget.charged())
+    };
+    let (free, work) = ask(Budget::unlimited());
+    assert!(free.is_ok() && work > 1_000, "{work}");
+    for payer in [0, 1, 10, work / 4, work / 2, work - 1] {
+        let (got, charged) = ask(Budget::within(1 << 30, payer));
+        assert!(
+            matches!(got, Err(PcurveFitError::Exhausted(_))),
+            "{payer} of {work}: {got:?}"
+        );
+        // the feet and the fit are each given what is left, and both are charged
+        assert!(
+            payer < charged && charged <= 2 * payer + 64,
+            "{payer} of {work}: {charged}"
+        );
+    }
+    let (got, charged) = ask(Budget::within(1 << 30, work));
+    assert_eq!((got.is_ok(), charged), (true, work));
+    // the walk of the feet by itself: with one unit less than it takes, it isn't made
+    let Surface::Nurbs(net) = &face else {
+        panic!("a net")
+    };
+    let stop = Stop::new();
+    let walk = |mut budget: Budget| {
+        let tol = (1e-6, 1e-6);
+        let source = InverseSource::new(&circle, &face, net, (over, None), tol, &mut budget, &stop);
+        source.map_or_else(|e| (Some(e), budget.charged()), |s| s.finish())
+    };
+    let (fault, feet) = walk(Budget::unlimited());
+    assert!(fault.is_none() && feet > 100, "{feet}: {fault:?}");
+    for payer in [0, 1, feet / 2, feet - 1] {
+        let (fault, charged) = walk(Budget::within(1 << 30, payer));
+        assert!(
+            matches!(fault, Some(PcurveFitError::Exhausted(_))),
+            "{payer} of {feet}: {fault:?}"
+        );
+        assert!(
+            payer < charged && charged <= feet,
+            "{payer} of {feet}: {charged}"
+        );
+    }
+    let (fault, charged) = walk(Budget::within(1 << 30, feet));
+    assert!(fault.is_none() && charged == feet, "{charged} of {feet}");
+}
+
 /// 77 §8 FT5: a circle on a cylinder written as NURBS (its `to_nurbs`, in the analytic uv:
 /// `u` arc length, `v` height). The face has no chart, so the uv is its certified nearest
 /// point; the fit is within each aim, its image within the aim of the circle's closed form,

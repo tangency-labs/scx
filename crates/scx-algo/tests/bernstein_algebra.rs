@@ -324,6 +324,45 @@ fn nonneg_proves_refutes_and_stops_at_its_depth() {
     assert_eq!(interior.nonneg(0.0, 3), Nonneg::Proved);
 }
 
+/// A coefficient, a slack or an error bound that is not finite proves nothing and refutes
+/// nothing, wherever it stands among the coefficients.
+#[test]
+fn nonneg_of_what_is_not_finite_is_undecided() {
+    use scx_algo::bernstein::Bounded;
+
+    let ones = Bernstein2::new(2, 2, vec![1.0; 9]).unwrap();
+    assert_eq!(ones.nonneg(0.0, 3), Nonneg::Proved);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for at in 0..9 {
+            let mut c = ones.coefficients().to_vec();
+            c[at] = bad;
+            let f = Bernstein2::new(2, 2, c).unwrap();
+            assert_eq!(f.nonneg(0.0, 3), Nonneg::Undecided, "{bad} at {at}");
+            let f = Bounded::exact(f);
+            assert_eq!(f.nonneg(0.0, 3), Nonneg::Undecided, "{bad} at {at}");
+        }
+        assert_eq!(ones.nonneg(bad, 3), Nonneg::Undecided, "a slack of {bad}");
+        let f = Bounded::exact(ones.clone());
+        assert_eq!(f.nonneg(bad, 3), Nonneg::Undecided, "a slack of {bad}");
+        let f = Bounded { err: bad, ..f };
+        assert_eq!(f.nonneg(0.0, 3), Nonneg::Undecided, "an error of {bad}");
+    }
+}
+
+/// `x^2 - 2 x^2` for an `x` of 1e200 inside the square and 0 at its corners: negative, and only
+/// its middle coefficient, `inf - inf`, would say so.
+#[test]
+fn an_overflow_inside_is_not_proved_nonnegative() {
+    use scx_algo::bernstein::Bounded;
+
+    let x = Bounded::exact(Bernstein2::new(2, 0, vec![0.0, 1e200, 0.0]).unwrap());
+    let square = x.mul(&x).unwrap();
+    let f = square.sub(&square.scale(2.0)).unwrap();
+    assert!(f.f.coefficients()[2].is_nan());
+    assert_eq!(f.f.nonneg(0.0, 3), Nonneg::Undecided);
+    assert_eq!(f.nonneg(0.0, 3), Nonneg::Undecided);
+}
+
 // The pole forms (PF971, the pin's `offset/construction/bernstein.rs` transpose, flip,
 // `1 - v` and its quotient), judged against the values they must take.
 

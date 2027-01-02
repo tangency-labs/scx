@@ -12,8 +12,9 @@
 //!    the faces accepted.
 //! 2. **Build.** The accepted faces go to the shared finishing step ([`scx_step::assemble`]),
 //!    which shares the model's vertices and edges, encloses the gaps, writes the pcurves and
-//!    orients the shells. A region with a face refused is built as a sheet: its faces close no
-//!    volume. With [`Gaps::Closing`], a region whose topology does not close is built again a
+//!    orients the shells. Two edges of the model in one place, where the body touches itself along
+//!    them, are one edge there ([`Note::CopiesJoined`] where they are written differently). A
+//!    region with a face refused is built as a sheet: its faces close no volume. With [`Gaps::Closing`], a region whose topology does not close is built again a
 //!    sheet per face from the same decisions and sewn within the allowance, as the STEP build's
 //!    `build_closing_gaps` does.
 //!
@@ -27,7 +28,9 @@
 //! A coedge's pcurve (PF1649) is taken where the face's chart is the kernel's uv (a plane or a
 //! NURBS surface stated directly, in millimetres, not recognized as another kind): it is handed
 //! to the finishing step as given, which takes it in place of a fit where the exact writer has
-//! no closed form, and only while the edge made runs the model edge's curve its own way. A
+//! no closed form, and only while the edge made runs the model edge's curve its own way. It may
+//! lie off that curve by the edge's own stated tolerance and the resolution together, where that
+//! tolerance is more than the edge's gap from its faces ([`Assembler::edge_tolerance`]). A
 //! pcurve there that is not a curve refuses the face ([`Cause::Pcurve`]). Elsewhere it is not
 //! read: the exact writer's closed forms (or the fitter, as without one) make the pcurve.
 //!
@@ -41,10 +44,12 @@
 //!
 //! The work is linear in the model: each id kind is indexed once, each face, loop, coedge, shell
 //! and region is read at most once (the owner and once-only checks), and each vertex, edge and
-//! carrier is made once and shared.
+//! carrier is made once and shared. Only a surface turned or extruded from a curve is made for each
+//! face, over the box of that face's edges.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Outcome};
 use scx_brep::{Brep, Changes, EdgeId, FaceId, VertexId};
@@ -53,12 +58,14 @@ use scx_curve::{Curve as MadeCurve, Curve2 as MadeCurve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
-use scx_num::extent3d::Extent3d;
+use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::frame::Sense as Way;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
+use scx_p21::part42::geom;
 use scx_step::assemble::{
-    Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance, sew_on,
+    Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance,
+    joined_touching, sew_on,
 };
 use scx_step::carriers::{self, Recognize};
 use scx_step::{BuildError, Note, Raise, Recognition, ShellRole, SolidOrSheet, Uncertainty, Waits};
@@ -335,6 +342,10 @@ fn not_finite(kind: Kind, id: &str) -> Cause {
     }
 }
 
+fn point3(p: [f64; 3]) -> Point3 {
+    Point3::new(p[0], p[1], p[2])
+}
+
 fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
@@ -342,12 +353,25 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 /// What was made of the region's surfaces, by their place in the model, each once however many faces are
 /// on it.
-#[derive(Default)]
-struct Surfaces {
+struct Surfaces<'d> {
     /// The surface, and how far recognizing it as another kind moved it.
-    made: HashMap<usize, Result<(MadeSurface, Option<Length>), Cause>>,
+    made: HashMap<usize, Result<Carrier, Cause>>,
+    /// The edges of the faces on swept surfaces, each added once, for how far such a face reaches.
+    edges: Assembler<'d>,
     /// The sphere a ball patch's net is shown to lie on ([`near`]).
     near: HashMap<usize, Option<(Sphere, Length)>>,
+}
+
+/// A surface as a face is on it, and how far recognizing it as another kind moved it.
+type MadeOn = (MadeSurface, Option<Length>);
+
+/// What was made of a surface of the model.
+#[derive(Clone)]
+enum Carrier {
+    /// One surface for all its faces.
+    Made(MadeOn),
+    /// A swept surface, made for each face over the piece the face reaches.
+    Swept(Arc<geom::Surface>),
 }
 
 struct Reader<'m> {
@@ -536,14 +560,14 @@ impl<'m> Reader<'m> {
         fi: usize,
         shell: usize,
         (allowance, own): (f64, f64),
-        surfaces: &mut Surfaces,
+        surfaces: &mut Surfaces<'_>,
         rec: &mut Recognize<'_>,
         (left_out, joined): (&mut Vec<LeftOut>, &mut Vec<Joined>),
     ) -> Result<Plan, Cause> {
         let m = self.m;
         let f = m.faces.get(fi).ok_or_else(|| gone(Kind::Face))?;
         let si = self.ids.get(Kind::Surface, &f.surface)?;
-        let (mut made, mut deviation) = if let Some(r) = surfaces.made.get(&si) {
+        let carrier = if let Some(r) = surfaces.made.get(&si) {
             r.clone()?
         } else {
             let mut room = Room {
@@ -552,10 +576,19 @@ impl<'m> Reader<'m> {
             };
             let g = self.carriers.surface(&self.ids, si, &mut room);
             let r = g.and_then(|g| {
-                carriers::surface(key(Kind::Surface, si), &g, rec).map_err(Cause::Build)
+                if carriers::reaches(&g) {
+                    return Ok(Carrier::Swept(g));
+                }
+                carriers::surface(key(Kind::Surface, si), &g, rec)
+                    .map(Carrier::Made)
+                    .map_err(Cause::Build)
             });
             surfaces.made.insert(si, r.clone());
             r?
+        };
+        let (mut made, mut deviation) = match carrier {
+            Carrier::Made(made) => made,
+            Carrier::Swept(g) => self.swept(f, si, &g, &mut surfaces.edges, rec)?,
         };
         // What of the face was left out, and the edges whose form was: said if the face is accepted.
         let mut lost = None;
@@ -693,6 +726,70 @@ impl<'m> Reader<'m> {
             pcurves,
             points,
         })
+    }
+
+    /// The swept surface at `si`, `g`, as the face `f` is on it: over the box of the face's own edges
+    /// and points, as the STEP build makes it. A line turned or a curve extruded has no end of its
+    /// own, so where an edge has no box the surface is refused by its kind.
+    fn swept(
+        &mut self,
+        f: &crate::Face,
+        si: usize,
+        g: &geom::Surface,
+        edges: &mut Assembler<'_>,
+        rec: &mut Recognize<'_>,
+    ) -> Result<MadeOn, Cause> {
+        let m = self.m;
+        let loops: Vec<&String> = match &f.loops {
+            FaceLoops::Unspecified(v) => v.iter().collect(),
+            FaceLoops::Classified { outer, inner } => {
+                core::iter::once(outer).chain(inner).collect()
+            }
+        };
+        let (mut corners, mut hull, mut enclosed) = (Vec::new(), Hull3d::EMPTY, true);
+        for lid in loops {
+            let li = self.ids.get(Kind::Loop, lid)?;
+            let l = m.loops.get(li).ok_or_else(|| gone(Kind::Loop))?;
+            let ring = match &l.boundary {
+                Boundary::Vertex(v) => {
+                    let vi = self.ids.get(Kind::Vertex, v)?;
+                    corners.push(point3(self.vertex(vi)?));
+                    continue;
+                }
+                Boundary::Ring(r) => r,
+            };
+            for cid in ring {
+                let ci = self.ids.get(Kind::Coedge, cid)?;
+                let c = m.coedges.get(ci).ok_or_else(|| gone(Kind::Coedge))?;
+                let ei = self.ids.get(Kind::Edge, &c.edge)?;
+                let mut room = Room {
+                    budget: &mut *rec.budget,
+                    stop: rec.stop,
+                };
+                match self.edge(ei, &mut room)? {
+                    EdgeIs::Curve { .. } => {
+                        let (e, _) = self
+                            .commit_edge(edges, ei, rec.budget, rec.stop)
+                            .map_err(Cause::Build)?;
+                        corners.extend(edges.edge_points(e).into_iter().skip(1));
+                        match edges.edge_box(e) {
+                            Some(b) => hull.add_extent(b),
+                            None => enclosed = false,
+                        }
+                    }
+                    EdgeIs::Collapsed { start, end } => {
+                        corners.push(point3(self.vertex(start)?));
+                        corners.push(point3(self.vertex(end)?));
+                    }
+                }
+            }
+        }
+        for &p in &corners {
+            hull.add(p);
+        }
+        let reach = if enclosed { hull.finish() } else { None };
+        carriers::surface_over(key(Kind::Surface, si), g, rec, &corners, reach.as_ref())
+            .map_err(Cause::Build)
     }
 
     /// What a face on the surface at `si`, made from its net as `made`, is without: nothing (`None`);
@@ -902,13 +999,25 @@ impl<'m> Reader<'m> {
             })
         })?;
         // Phase 1: every face decided.
-        let mut surfaces = Surfaces::default();
+        let mut surfaces = Surfaces {
+            made: HashMap::new(),
+            edges: Assembler::new(
+                cx.doc,
+                SolidOrSheet::Sheet,
+                uncertainty,
+                scx_step::ProvedTo::Document,
+                Vec::new(),
+                None,
+            ),
+            near: HashMap::new(),
+        };
         let mut plans = Vec::with_capacity(listed.len());
         for (fid, k, fi) in listed {
             let mut rec = Recognize {
                 accuracy,
                 kind: cx.doc.resolution().zone().mm(),
                 rims: Vec::new(),
+                ends: carriers::Ends::EACH,
                 hull: None,
                 budget: &mut *budget,
                 stop: cx.stop,
@@ -1008,6 +1117,12 @@ impl<'m> Reader<'m> {
         } else {
             built.map(|(body, parts)| (body, parts, None))
         };
+        // Two edges in one place where the body touches itself are one edge of four fins, as in a
+        // STEP import, whichever way each of them runs.
+        let made = made.and_then(|(body, mut parts, stitch)| {
+            let body = joined_touching(body, &mut parts, cx, budget)?;
+            Ok((body, parts, stitch))
+        });
         // A region the finishing step refuses comes in, under Gaps::Closing, as an open
         // surface of the faces that build, those it cannot left out and named (the pin's
         // `without_named_faces`, row PF5012).
@@ -1338,7 +1453,7 @@ impl<'m> Reader<'m> {
         }
         // Decided in phase 1: the point is finite.
         let p = self.vertex(r).unwrap_or([0.0; 3]);
-        asm.add_vertex(k, Point3::new(p[0], p[1], p[2]))
+        asm.add_vertex(k, point3(p))
     }
 
     fn commit_edge(
@@ -1367,7 +1482,7 @@ impl<'m> Reader<'m> {
             self.commit_vertex(asm, start)?,
             self.commit_vertex(asm, end)?,
         );
-        asm.add_edge(
+        let added = asm.add_edge(
             EdgeSpec {
                 entity: k,
                 curve_entity: key(Kind::Curve, curve),
@@ -1378,7 +1493,11 @@ impl<'m> Reader<'m> {
             },
             budget,
             stop,
-        )
+        )?;
+        if let Some(t) = self.m.edges.get(e).and_then(|e| e.tolerance) {
+            asm.edge_tolerance(k, Length::from_mm(t * self.mm));
+        }
+        Ok(added)
     }
 }
 
@@ -1469,7 +1588,7 @@ fn pcurve2(p: &Pcurve) -> Option<MadeCurve2> {
             let kv = scx_nurbs::KnotVector::new(usize::try_from(n.degree).ok()?, n.knots.clone())
                 .ok()?;
             let c = scx_nurbs::NurbsCurve::new(kv, n.points.clone(), n.weights.clone()).ok()?;
-            MadeCurve2::Nurbs(std::sync::Arc::new(c))
+            MadeCurve2::Nurbs(Arc::new(c))
         }
         // Points and weights as they stand: the kernel's own form, nothing divided.
         Pcurve::NurbsWeighted(n) => {
@@ -1480,7 +1599,7 @@ fn pcurve2(p: &Pcurve) -> Option<MadeCurve2> {
             let kv = scx_nurbs::KnotVector::new(usize::try_from(n.degree).ok()?, n.knots.clone())
                 .ok()?;
             let c = scx_nurbs::NurbsCurve::from_homogeneous(kv, n.points.clone(), w).ok()?;
-            MadeCurve2::Nurbs(std::sync::Arc::new(c))
+            MadeCurve2::Nurbs(Arc::new(c))
         }
     })
 }

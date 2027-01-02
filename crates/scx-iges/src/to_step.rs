@@ -64,6 +64,9 @@ type R<T> = Result<T, IgesError>;
 /// A B-spline surface's (k1, k2, m1, m2, s knots, t knots).
 type SplineSize = (usize, usize, usize, usize, Vec<f64>, Vec<f64>);
 
+/// What solidcore's files have for a preprocessor ([`crate::Global::preprocessor`]).
+const SOLIDCORE: &str = "SolidCraft IGES 5.3";
+
 /// The deepest nesting of transformations and composite curves followed.
 const MAX_DEPTH: usize = 32;
 /// The longest list (faces, loops, edges, control points) read from one entity.
@@ -437,6 +440,25 @@ struct CircArc {
 }
 
 impl CircArc {
+    /// The least and the greatest of `a x + b y` over the arc, `x` and `y` from its centre.
+    fn reach(&self, a: f64, b: f64) -> [f64; 2] {
+        use core::f64::consts::PI;
+        let at = |t: f64| {
+            let (s, c) = fmath::sin_cos(t);
+            self.rad * (a * c + b * s)
+        };
+        let (from, to) = (at(self.a0), at(self.a1));
+        let mut reach = [from.min(to), from.max(to)];
+        // It turns where the radius is along (a, b) or against it.
+        let mut t = fmath::atan2(b, a);
+        t += ((self.a0 - t) / PI).ceil() * PI;
+        while t < self.a1 {
+            reach = [reach[0].min(at(t)), reach[1].max(at(t))];
+            t += PI;
+        }
+        reach
+    }
+
     /// The arc placed by `x`, as an exact rational quadratic B-spline (pieces of at most a
     /// quarter turn).
     fn nurbs(&self, x: &Xf) -> Nurbs {
@@ -966,6 +988,65 @@ impl<'f> Tr<'f> {
             a1 += core::f64::consts::TAU;
         }
         Ok(CircArc { c, rad, a0, a1 })
+    }
+
+    /// Whether the normal of the surface entity `seq` is the opposite of `made`'s, the STEP surface
+    /// read for it. A surface of revolution (120) has its first parameter along the generatrix and
+    /// its second round the axis (IGES 5.3 §4.18), a STEP one the other way round. An arc read as
+    /// a sphere or a torus has that one's normal, which is outward whichever way the arc runs.
+    ///
+    /// Along an arc in a plane through the axis, the product of the way along it, `T`, and the way
+    /// round, `D x q` (`D` the axis, `q` from it to the point), against the radius `R` is
+    /// `(D x q) . (R x T) = q . (n x D)`, with `n` the arc's own normal, the same all along it. So the
+    /// side is the one of the axis the arc lies on in its plane. It is taken from the placed
+    /// directions, not from points: far out those keep nothing of a short arc's bend.
+    ///
+    /// A placement of the turn that mirrors (the entity's own and those round it) carries the way
+    /// round to the one against a right-handed turn about the placed axis, which is how STEP turns.
+    /// It counts once, whatever the generatrix is. The generatrix' own frame does not count: where
+    /// that one mirrors, `T` and `n` have it.
+    ///
+    /// solidcore writes a revolution's faces about STEP's normal. Its files say so by their
+    /// preprocessor ([`SOLIDCORE`]), and are read as they are meant.
+    ///
+    /// # Errors
+    ///
+    /// [`IgesError::Unsupported`] for a sphere's arc that genuinely crosses the axis, as its normal is
+    /// outward on one side and inward on the other, and for one that is nowhere off the axis. An
+    /// excursion to a side within the larger of the sewing tolerance and the radius times 1e-9 is
+    /// neglected, so an arc may end at a pole.
+    fn other_way_round(&self, seq: i64, xf: &Xf, made: &Surface) -> R<bool> {
+        if self.de(seq)?.typ != 120 {
+            return Ok(false);
+        }
+        let x = xf.then(&self.own_xf(seq)?);
+        // solidcore's normal and a mirrored turn's are each the other one.
+        let turned = (self.f.global.preprocessor == SOLIDCORE) != x.mirrors();
+        if !matches!(made, Surface::Sphere { .. } | Surface::Torus { .. }) {
+            return Ok(!turned);
+        }
+        let (axis, generatrix) = (self.i(seq, 1)?, self.i(seq, 2)?);
+        let ax_x = x.then(&self.own_xf(axis)?);
+        let d = ax_x.dir(sub(self.pt(axis, 4)?, self.pt(axis, 1)?));
+        let own = x.then(&self.own_xf(generatrix)?);
+        let arc = self.arc(generatrix)?;
+        let [along, up, _] = own.columns();
+        let degenerate = || self.bad(seq, Malformed::Degenerate);
+        let n = unit(cross(along, up)).ok_or_else(degenerate)?;
+        let h = unit(cross(n, unit(d).ok_or_else(degenerate)?)).ok_or_else(degenerate)?;
+        let inward = if let Surface::Torus { .. } = made {
+            // A ring does not reach its axis: all of it is where its centre is.
+            dot(sub(own.point(arc.c), ax_x.point(self.pt(axis, 1)?)), h) < 0.0
+        } else {
+            let [low, high] = arc.reach(dot(along, h), dot(up, h));
+            let tol = self.tol.max(arc.rad * own.scale() * 1e-9);
+            match (low < -tol, high > tol) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => return Err(self.unsupported(generatrix)),
+            }
+        };
+        Ok(inward != turned)
     }
 
     /// A surface of revolution (120) whose generatrix is the circular arc `seq`, about the axis
@@ -1968,9 +2049,11 @@ fn brep_face(
     });
     let on = t.i(seq, 1)?;
     t.keeps_cone(on, xf, edges)?;
+    // The loops run about the entity's own normal.
+    let sense = !t.other_way_round(on, xf, &surface)?;
     Ok(FaceB {
         surface,
-        sense: true,
+        sense,
         loops,
         colour: colour_of(t, seq),
     })

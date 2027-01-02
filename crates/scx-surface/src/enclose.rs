@@ -1397,9 +1397,9 @@ fn patch_normal_less_travel(
     uv: [Ivl; 2],
     depth: u32,
 ) -> Option<Vec3<Ivl>> {
-    let e = n.expansion::<1>(span, uv, About::Middle).ok()?;
-    match e.partials_over(uv) {
-        Ok(j) => {
+    let over = n.expansion_over::<1>(span, uv, About::Middle);
+    match over.and_then(|e| Ok((e.partials_over(uv)?, e))) {
+        Ok((j, e)) => {
             let su = met(&e, &j, ParamAxis::U, uv)?;
             let sv = met(&e, &j, ParamAxis::V, uv)?;
             finite_vec(Vec3::from(su).cross(Vec3::from(sv)))
@@ -1660,7 +1660,7 @@ fn patch_along(
     let [u, v] = uv;
     let (mu, mv) = (u.mid(), v.mid());
     match whole_and_middle(n, span, uv) {
-        (Ok(j), Ok(m)) => {
+        Ok((j, m)) => {
             let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                 return None;
             };
@@ -1676,10 +1676,7 @@ fn patch_along(
                 dv,
             })
         }
-        (Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })), _)
-        | (_, Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })))
-            if depth > 0 =>
-        {
+        Err(e) if depth > 0 && is_unproved(&e) => {
             let halves = halves(n, span, [u, v]);
             let a = patch_along(n, d, span, halves[0], depth - 1)?;
             let b = patch_along(n, d, span, halves[1], depth - 1)?;
@@ -1784,27 +1781,63 @@ impl AlongForm<'_> {
 /// [`Surface::along`] over many boxes of one surface, along any directions (a proof's cells,
 /// halved in turn, against each plane the face is paired with): each whole knot span of a
 /// NURBS surface that a box covers is kept as its [`AlongPart`]s ([`patch_form`]'s, with the
-/// direction left out), so a span two boxes share is enclosed once. A part cut by a box's
-/// side is worked out each time and not kept. [`AlongPart::along`] is [`patch_along`]'s
+/// direction left out), so a span two boxes share is enclosed once. A part cut by a box's side is
+/// kept while the same box is asked, as a proof asks one box along several directions, and is
+/// let go at the next box. A proof that halves the cells of two faces in turn asks a face's cell
+/// again for each half of the other's: [`Self::over_halves`] keeps the cut parts from box to box,
+/// until [`MOST_CUT_PARTS`] are held. [`AlongPart::along`] is [`patch_along`]'s
 /// range bit for bit and the hull over the parts is the same min and max, so every answer
 /// is [`Surface::along`]'s, bit for bit; any other kind is asked each time.
 ///
 /// **Cost.** One lookup a whole span, against [`whole_and_middle`]'s expansion a span: a
 /// box covering `k` spans asks about all of them, and its halves ask the same ones again.
-/// Memory: the whole spans asked, a few hundred bytes each, at most the net's span count.
+/// Memory: the whole spans asked, a few hundred bytes each, at most the net's span count, and as
+/// much for each cut one: those of one box, and [`MOST_CUT_PARTS`] more over halves.
 #[derive(Debug)]
 pub struct AlongKept<'s> {
     surface: &'s Surface,
     spans: BTreeMap<[usize; 2], Option<Vec<AlongPart>>>,
+    cuts: Cuts,
+}
+
+/// A part of a box: its span, and its bounds' bits.
+type CutSpan = ([usize; 2], [u64; 4]);
+
+/// How many cut parts are held before a new box lets them go ([`AlongKept::over_halves`]).
+const MOST_CUT_PARTS: usize = 1024;
+
+/// The parts that the sides of boxes cut ([`AlongKept`]), `of` the box asked last. A new box lets
+/// them go where more than `most` are held.
+#[derive(Debug)]
+struct Cuts {
+    of: Option<[u64; 4]>,
+    most: usize,
+    parts: BTreeMap<CutSpan, Option<Vec<AlongPart>>>,
 }
 
 impl<'s> AlongKept<'s> {
     /// `surface`, nothing kept yet.
     #[must_use]
     pub const fn new(surface: &'s Surface) -> Self {
+        Self::holding(surface, 0)
+    }
+
+    /// [`Self::new`] for a proof that asks the same box again after others: the cut parts are kept
+    /// from box to box too. Where each box is asked once, keeping them only costs.
+    #[must_use]
+    pub const fn over_halves(surface: &'s Surface) -> Self {
+        Self::holding(surface, MOST_CUT_PARTS)
+    }
+
+    const fn holding(surface: &'s Surface, most: usize) -> Self {
         Self {
             surface,
             spans: BTreeMap::new(),
+            cuts: Cuts {
+                of: None,
+                most,
+                parts: BTreeMap::new(),
+            },
         }
     }
 
@@ -1812,7 +1845,16 @@ impl<'s> AlongKept<'s> {
     pub fn along(&mut self, dir: Vec3, uv: Extent2d) -> Option<Along> {
         let d = [Ivl::from(dir.x), Ivl::from(dir.y), Ivl::from(dir.z)];
         match self.surface {
-            Surface::Nurbs(n) => kept_nurbs_along(n, d, uv, &mut self.spans),
+            Surface::Nurbs(n) => {
+                let of = [uv.min().x, uv.min().y, uv.max().x, uv.max().y].map(f64::to_bits);
+                if self.cuts.of != Some(of) {
+                    self.cuts.of = Some(of);
+                    if self.cuts.parts.len() > self.cuts.most {
+                        self.cuts.parts.clear();
+                    }
+                }
+                kept_nurbs_along(n, d, uv, &mut self.spans, &mut self.cuts)
+            }
             s => s.along_d(d, uv, BISECT),
         }
     }
@@ -1860,15 +1902,17 @@ fn spread(m: usize) -> Vec<usize> {
     out
 }
 
-/// [`nurbs_along`] with each whole knot span read from `spans` ([`AlongKept`]).
+/// [`nurbs_along`] with each whole knot span read from `spans`, each other part from `cuts`
+/// ([`AlongKept`]).
 fn kept_nurbs_along(
     n: &NurbsSurface<3>,
     d: [Ivl; 3],
     uv: Extent2d,
     spans: &mut BTreeMap<[usize; 2], Option<Vec<AlongPart>>>,
+    cuts: &mut Cuts,
 ) -> Option<Along> {
     if let Some(at) = off_knots(n, uv) {
-        return over_parts(at, |e| kept_nurbs_along(n, d, e, spans), Along::hull);
+        return over_parts(at, |e| kept_nurbs_along(n, d, e, spans, cuts), Along::hull);
     }
     let ku = n.knot_vector(ParamAxis::U);
     let kv = n.knot_vector(ParamAxis::V);
@@ -1883,19 +1927,21 @@ fn kept_nurbs_along(
     for &(u0, u1, su) in &us {
         for &(v0, v1, sv) in &vs {
             let uv = [Ivl::new(u0, u1), Ivl::new(v0, v1)];
-            let r = if whole(ku, u0, u1, su) && whole(kv, v0, v1, sv) {
-                let parts = spans.entry([su, sv]).or_insert_with(|| {
-                    let mut parts = Vec::new();
-                    patch_form(n, [su, sv], uv, BISECT, &mut parts).map(|()| parts)
-                });
-                parts
-                    .as_ref()?
-                    .iter()
-                    .map(|p| p.along_d(d))
-                    .reduce(Along::hull)?
-            } else {
-                patch_along(n, d, [su, sv], uv, BISECT)?
+            let form = || {
+                let mut parts = Vec::new();
+                patch_form(n, [su, sv], uv, BISECT, &mut parts).map(|()| parts)
             };
+            let parts = if whole(ku, u0, u1, su) && whole(kv, v0, v1, sv) {
+                spans.entry([su, sv]).or_insert_with(form)
+            } else {
+                let at = [u0, u1, v0, v1].map(f64::to_bits);
+                cuts.parts.entry(([su, sv], at)).or_insert_with(form)
+            };
+            let r = parts
+                .as_ref()?
+                .iter()
+                .map(|p| p.along_d(d))
+                .reduce(Along::hull)?;
             out = Some(out.map_or(r, |o| o.hull(r)));
         }
     }
@@ -2027,10 +2073,10 @@ fn patch_across(
     depth: u32,
     less: bool,
 ) -> Option<[Ivl; 3]> {
-    let e = n.expansion::<1>(span, uv, About::Middle).ok()?;
-    match e.partials_over(uv) {
-        Ok(j) if less => met(&e, &j, across, uv),
-        Ok(j) => partial_of(&j, across),
+    let over = n.expansion_over::<1>(span, uv, About::Middle);
+    match over.and_then(|e| Ok((e.partials_over(uv)?, e))) {
+        Ok((j, e)) if less => met(&e, &j, across, uv),
+        Ok((j, _)) => partial_of(&j, across),
         Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }))
             if depth > 0 =>
         {
@@ -2118,7 +2164,7 @@ fn patch_form(
     let [u, v] = uv;
     let (mu, mv) = (u.mid(), v.mid());
     match whole_and_middle(n, span, uv) {
-        (Ok(j), Ok(m)) => {
+        Ok((j, m)) => {
             let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                 return None;
             };
@@ -2132,10 +2178,7 @@ fn patch_form(
             });
             Some(())
         }
-        (Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })), _)
-        | (_, Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })))
-            if depth > 0 =>
-        {
+        Err(e) if depth > 0 && is_unproved(&e) => {
             let halves = halves(n, span, [u, v]);
             patch_form(n, span, halves[0], depth - 1, out)?;
             patch_form(n, span, halves[1], depth - 1, out)
@@ -2151,43 +2194,48 @@ fn patch_form(
 /// `(0, 0)` with no Taylor term, over the same weight and point subtracted). Both sum the
 /// net along `u` first unless `uv` is one point wide along `v` alone; there, and where the
 /// expansion is refused (a range not finite, a span not a piece), each is asked as before,
-/// so the bits and errors are theirs.
+/// so the bits are theirs. The error is a weight not proved positive where either has that one,
+/// for a caller halves such a box, else the first of theirs.
 ///
 /// **Cost.** One expansion and two Taylor sums, against two expansions: the middle's
-/// basis derivatives and net sum are not taken again.
-#[allow(
-    clippy::type_complexity,
-    reason = "the two enclosures' own results, as the callers match them"
-)]
+/// basis derivatives and net sum are not taken again. Where the weight is not proved positive
+/// over `uv`, its own sums at most ([`NurbsSurface::expansion_over`]).
 fn whole_and_middle(
     n: &NurbsSurface<3>,
     span: [usize; 2],
     uv: [Ivl; 2],
-) -> (
-    Result<SurfaceJet<[Ivl; 3], 1>, NurbsSurfaceError>,
-    Result<[Ivl; 3], NurbsSurfaceError>,
-) {
+) -> Result<(SurfaceJet<[Ivl; 3], 1>, [Ivl; 3]), NurbsSurfaceError> {
     let [u, v] = uv;
     let middle = [Ivl::from(u.mid()), Ivl::from(v.mid())];
     // One point wide along `v` alone, the expansion sums `v`'s direction first and the
     // middle's own `u`'s: their points' roundings differ.
     let v_first = u.lo != u.hi && v.lo == v.hi;
-    let expansion = if v_first {
+    let found = if v_first {
         None
     } else {
-        n.expansion::<1>(span, uv, About::Middle).ok()
+        n.expansion_over::<1>(span, uv, About::Middle)
+            .and_then(|e| Ok((e.partials_over(uv)?, e)))
+            .map_or_else(
+                |e| is_unproved(&e).then_some(Err(e)),
+                |(whole, e)| Some(e.partials_over(middle).map(|m| (whole, m.point()))),
+            )
     };
-    match expansion {
-        Some(e) => (
-            e.partials_over(uv),
-            e.partials_over(middle).map(|j| j.point()),
-        ),
-        None => (
-            n.partials_over_piece::<1>(span, uv, About::Middle),
-            n.partials_over_piece::<0>(span, middle, About::Middle)
-                .map(|j| j.point()),
-        ),
-    }
+    found.unwrap_or_else(|| {
+        let whole = n.partials_over_piece::<1>(span, uv, About::Middle);
+        let at = n.partials_over_piece::<0>(span, middle, About::Middle);
+        match (whole, at) {
+            (Err(e), _) | (_, Err(e)) if is_unproved(&e) => Err(e),
+            (whole, at) => Ok((whole?, at?.point())),
+        }
+    })
+}
+
+/// Whether `e` is the error of a box whose weight is not proved positive.
+const fn is_unproved(e: &NurbsSurfaceError) -> bool {
+    matches!(
+        e,
+        NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })
+    )
 }
 
 /// The distance from `m` to the far end of `t`, rounded up: `|x - m| <= this` over `t`.
@@ -4745,7 +4793,7 @@ mod tests {
         ]);
         for s in [&dense, &rational, &analytic] {
             // One keeper for every direction, as a face is kept across its pairs.
-            let mut kept = AlongKept::new(s);
+            let mut kept = AlongKept::over_halves(s);
             for d in dirs {
                 for _ in 0..2 {
                     for &e in &boxes {
@@ -4753,7 +4801,69 @@ mod tests {
                     }
                 }
             }
+            // The plain one lets them go at each new box.
+            let mut plain = AlongKept::new(s);
+            for &e in &boxes {
+                for d in dirs {
+                    let held = plain.cuts.parts.len();
+                    assert_eq!(plain.along(d, e), s.along(d, e), "{e:?} along {d:?}");
+                    let same = d == dirs[0] || plain.cuts.parts.len() == held;
+                    assert!(same, "{e:?} along {d:?}");
+                }
+            }
+            // One box along every direction, as a proof's cell is asked: its cut parts are kept,
+            // and those of the boxes before it until there are too many.
+            let mut last = kept.cuts.parts.len();
+            for &e in &boxes {
+                for d in dirs {
+                    assert_eq!(kept.along(d, e), s.along(d, e), "{e:?} along {d:?}");
+                }
+                if let Surface::Nurbs(_) = s {
+                    let cut = &kept.cuts.parts;
+                    let of = [e.min().x, e.min().y, e.max().x, e.max().y].map(f64::to_bits);
+                    assert_eq!(kept.cuts.of, Some(of), "{e:?}");
+                    assert!(cut.len() >= last || last > MOST_CUT_PARTS, "{e:?}");
+                    last = cut.len();
+                    // Off every knot line of both nets: each part at the box's side is a cut one.
+                    if e == uv(0.1, 0.05, 0.9, 0.95) {
+                        assert!(!cut.is_empty(), "{e:?}");
+                    }
+                }
+            }
         }
+    }
+
+    /// Cut parts are let go once more than `MOST_CUT_PARTS` are held, and what was let go is
+    /// answered the same when it is asked again.
+    #[test]
+    fn cut_spans_are_let_go_when_there_are_too_many() {
+        let t =
+            Torus::new(frame(), mm(3.0), mm(1.0), Sense::Forward).unwrap_or_else(|e| panic!("{e}"));
+        let net: Surface = Arc::new(
+            t.to_nurbs(&uv(0.0, 0.0, 1.0, 1.0))
+                .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .into();
+        let up = Vec3::new(0.3, -0.5, 0.8);
+        let mut kept = AlongKept::over_halves(&net);
+        let (mut most, mut let_go) = (0, 0);
+        for _ in 0..2 {
+            for (i, j) in (0..40u32).flat_map(|i| (0..40u32).map(move |j| (i, j))) {
+                let (a, b) = (0.02 * f64::from(i) + 0.01, 0.02 * f64::from(j) + 0.01);
+                let e = uv(a, b, a + 0.007, b + 0.007);
+                let before = kept.cuts.parts.len();
+                assert_eq!(kept.along(up, e), net.along(up, e), "{e:?}");
+                let now = kept.cuts.parts.len();
+                if now < before {
+                    assert!(before > MOST_CUT_PARTS, "{before}");
+                    let_go += 1;
+                }
+                most = most.max(now);
+            }
+        }
+        // a box cuts four parts at most here
+        assert!(most <= MOST_CUT_PARTS + 4, "{most}");
+        assert!(let_go >= 2, "{let_go}");
     }
 
     /// `jet1_over_unless` with a test that never fails is `jet1_over`, bit for bit, and with
@@ -5128,7 +5238,7 @@ mod tests {
                     .span(uv[1].lo.clamp(-1.0, 2.0), Approach::Above)
                     .unwrap_or(2);
                 for span in [[su, sv], [3, 2], [0, 2]] {
-                    let (whole, mid) = whole_and_middle(&n, span, uv);
+                    let both = whole_and_middle(&n, span, uv);
                     let middle = [Ivl::from(uv[0].mid()), Ivl::from(uv[1].mid())];
                     let one = n.partials_over_piece::<1>(span, uv, About::Middle);
                     let two = n.partials_over_piece::<0>(span, middle, About::Middle);
@@ -5138,18 +5248,23 @@ mod tests {
                             .flat_map(|&(a, b)| j.get(a, b).unwrap_or([Ivl::whole(); 3]))
                             .collect()
                     };
+                    let apart = match (&one, &two) {
+                        (Ok(j), Ok(m)) => Ok([flat(j), m.point().to_vec()].concat()),
+                        (Err(e), Err(m)) if !is_unproved(e) && is_unproved(m) => Err(*m),
+                        (Err(e), _) | (_, Err(e)) => Err(*e),
+                    };
                     assert_eq!(
-                        bits(&whole.as_ref().map(flat).map_err(Clone::clone)),
-                        bits(&one.as_ref().map(flat).map_err(Clone::clone)),
-                        "{uv:?} {span:?}"
-                    );
-                    assert_eq!(
-                        bits(&mid.map(|p| p.to_vec())),
-                        bits(&two.map(|j| j.point().to_vec())),
+                        bits(
+                            &both
+                                .as_ref()
+                                .map(|(j, m)| [flat(j), m.to_vec()].concat())
+                                .map_err(Clone::clone)
+                        ),
+                        bits(&apart),
                         "{uv:?} {span:?}"
                     );
                     checked += 1;
-                    refused += usize::from(whole.is_err());
+                    refused += usize::from(both.is_err());
                 }
             }
         }

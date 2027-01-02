@@ -77,7 +77,7 @@ pub(crate) fn assert_cut_flat(path: &Path, warnings: &[Warning]) {
 
 /// A path drawn in the plane from the origin along `+x`; angles are positive to the left.
 #[derive(Clone, Copy, Debug)]
-enum Go {
+pub(crate) enum Go {
     Line(f64),
     /// Radius and turn.
     Arc(f64, f64),
@@ -86,16 +86,16 @@ enum Go {
 
 /// A drawn piece: its start, its direction there, its length and its signed curvature.
 #[derive(Clone, Copy)]
-struct Bit {
+pub(crate) struct Bit {
     at: [f64; 2],
     way: f64,
-    length: f64,
-    bend: f64,
+    pub(crate) length: f64,
+    pub(crate) bend: f64,
 }
 
 impl Bit {
     /// The place `s` along it moved `d` to the left, and the direction there.
-    fn place(&self, s: f64, d: f64) -> ([f64; 2], f64) {
+    pub(crate) fn place(&self, s: f64, d: f64) -> ([f64; 2], f64) {
         let way = self.way + s * self.bend;
         let (sin, cos) = fmath::sin_cos(way);
         let (sin0, cos0) = fmath::sin_cos(self.way);
@@ -109,7 +109,7 @@ impl Bit {
     }
 
     /// How far `q` is from it.
-    fn distance(&self, q: [f64; 2]) -> f64 {
+    pub(crate) fn distance(&self, q: [f64; 2]) -> f64 {
         self.near(q).0
     }
 
@@ -144,7 +144,7 @@ impl Bit {
 
 /// The smooth sides of `path`, each with the corner before it and after it (its turn), the way
 /// round a closed one.
-fn sides(path: &[Go], closed: bool) -> Vec<(f64, Vec<Bit>, f64)> {
+pub(crate) fn sides(path: &[Go], closed: bool) -> Vec<(f64, Vec<Bit>, f64)> {
     let (mut at, mut way) = ([0.0, 0.0], 0.0);
     let mut out: Vec<(f64, Vec<Bit>, f64)> = vec![(0.0, Vec::new(), 0.0)];
     for go in path {
@@ -282,7 +282,7 @@ fn moved(sides: &[(f64, Vec<Bit>, f64)], closed: bool, d: f64) -> f64 {
 }
 
 /// The integral of `f` over `[a, b]` by Simpson's rule, halved where two halves say otherwise.
-fn integral(f: &dyn Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+pub(crate) fn integral(f: &dyn Fn(f64) -> f64, a: f64, b: f64) -> f64 {
     fn half(
         f: &dyn Fn(f64) -> f64,
         [a, b]: [f64; 2],
@@ -316,7 +316,7 @@ fn integral(f: &dyn Fn(f64) -> f64, a: f64, b: f64) -> f64 {
 
 /// A profile: `x` to the left of the path, `y` up.
 #[derive(Clone, Copy, Debug)]
-enum Shape {
+pub(crate) enum Shape {
     /// From, to, height.
     Bar(f64, f64, f64),
     /// Centre, outer and inner radius (0 for a rod).
@@ -365,7 +365,7 @@ impl Shape {
         }
     }
 
-    fn volume(self, length: &dyn Fn(f64) -> f64) -> f64 {
+    pub(crate) fn volume(self, length: &dyn Fn(f64) -> f64) -> f64 {
         match self {
             Self::Bar(a, b, h) => {
                 // the path itself is a kink
@@ -422,10 +422,10 @@ impl Shape {
     }
 }
 
-struct Built {
-    volume: f64,
+pub(crate) struct Built {
+    pub(crate) volume: f64,
     /// What the full check says, empty where it is clean.
-    found: String,
+    pub(crate) found: String,
     /// The places the body is said to touch itself at, each with its warning's vertex.
     pinched: Vec<(Point3, Option<Point3>)>,
     /// Its vertices.
@@ -435,6 +435,18 @@ struct Built {
 }
 
 fn built(path: &[Go], closed: bool, shape: Shape, proofs: Proofs) -> Result<Built, MakeError> {
+    built_leaning(path, closed, shape, 0.0, proofs)
+}
+
+/// [`built`], the profile turned by `lean` about the upright through the path's start: what stands
+/// to the left stands `sin(lean)` of its distance ahead as well.
+pub(crate) fn built_leaning(
+    path: &[Go],
+    closed: bool,
+    shape: Shape,
+    lean: f64,
+    proofs: Proofs,
+) -> Result<Built, MakeError> {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -470,7 +482,9 @@ fn built(path: &[Go], closed: bool, shape: Shape, proofs: Proofs) -> Result<Buil
         })
         .collect();
     let path = Path::new(&pieces, doc.resolution()).unwrap();
-    let plane = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let (sin, cos) = fmath::sin_cos(lean);
+    let normal = Vec3::new(cos, -sin, 0.0);
+    let plane = Frame::new(Point3::ORIGIN, normal, Vec3::new(sin, cos, 0.0)).unwrap();
     let made = sweep(
         &shape.region(doc.resolution()),
         &plane,
@@ -510,7 +524,7 @@ fn built(path: &[Go], closed: bool, shape: Shape, proofs: Proofs) -> Result<Buil
         found: if found.is_clean() {
             String::new()
         } else {
-            format!("{:?}", found.list)
+            format!("{:?}, undecided {:?}", found.list, found.undecided)
         },
     })
 }
@@ -526,7 +540,7 @@ fn half_disc(r: f64) -> Vec<Go> {
     vec![Go::Line(2.0 * r), c, Go::Arc(r, PI), c]
 }
 
-const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+pub(crate) const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
 /// A sheet 1e-4 high with a tongue on it 0.001 wide and 1 high, from 0.499 inside the path on.
 const TONGUE: Shape = Shape::Poly(

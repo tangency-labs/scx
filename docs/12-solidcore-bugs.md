@@ -50,7 +50,12 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-beside-a-split-face-keeps-its-axis`](#round-beside-a-split-face-keeps-its-axis): a round moved by itself beside a face split in two turns about its old axis and leaves the faces it rolls on, with no word.
 - [`wall-at-a-fold-s-corner-moved-loses-a-wedge`](#wall-at-a-fold-s-corner-moved-loses-a-wedge): a wall moved beside an inside corner where the top or the floor folds comes out short of a small wedge at the corner.
 - [`post-a-hair-through-a-small-ball-negative-cut`](#post-a-hair-through-a-small-ball-negative-cut): a post that comes 1e-6 through the wall of a ball of radius 0.1, cut out of it, leaves a negative volume, and the two joined weigh too little.
+
 - [`tight-point-ahead-of-its-range-is-lost`](#tight-point-ahead-of-its-range-is-lost): in the sorted list of an intersection's answers, an exact point inside a looser stretch splits it or vanishes in it, by which of the two stands first.
+
+- [`corner-fill-check-proves-an-overflow`](#corner-fill-check-proves-an-overflow): the sign test of a corner's fill calls a polynomial proved nonnegative whose numbers have overflowed.
+- [`form-face-spot-unresolved-on-a-small-budget`](#form-face-spot-unresolved-on-a-small-budget): whether a form's face shows a small spot very near its corner is answered as unresolved on a middling budget, where a larger one finds the spot.
+
 - [`twisted-flute-on-the-bar-s-wall-refused-one-way-round`](#twisted-flute-on-the-bar-s-wall-refused-one-way-round): a twisted flute cut from a bar whose wall it touches is refused for one direction of the twist and built for the other.
 - [`blind-hole-closed-by-growing-keeps-its-place-empty`](#blind-hole-closed-by-growing-keeps-its-place-empty): a plate grown on every side by its blind round hole's radius or more comes out as much as 94 mm3 of 9375 short, with no word.
 - [`round-ends-that-pass-each-other-kept`](#round-ends-that-pass-each-other-kept): an inside corner's upright edge rounded so wide that its two ends, on chamfers at the bottom and the top, pass each other gives a body said to be sound, a little too light.
@@ -445,6 +450,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`almost-parallel-planes-line-off-both`](#almost-parallel-planes-line-off-both): the line of two almost parallel planes lies off both.
 - [`far-solution-hides-a-contradiction`](#far-solution-hides-a-contradiction): a quadratic programme with no solution can be reported as solved.
 - [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
+- [`quadratic-without-a-square-answers-nan`](#quadratic-without-a-square-answers-nan): a quadratic equation whose square term is exactly 0 gets NaN for its roots when the tolerance is 0 or NaN.
 - [`sin-cos-reduction-by-point-tau`](#sin-cos-reduction-by-point-tau): the certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.
 
 **Differences by choice**
@@ -1194,6 +1200,15 @@ Evidence: `crates/scx-blend/tests/divided_bevel.rs`.
 - solidcore (pin a04dce878a, as SolidCraft ran it): one cubic through evenly spaced stations, up to 0.3314 mm from the rims beside the corners, sewn within that distance: 11 faces, 25 edges.
 - scx: a station and a face's end at each corner, the boundaries within the resolution of the rims: 14 faces, 28 edges, Full clean.
 - Row: PF3349. Seen: pin a04dce878a; the source at bce254529d (`bridge.rs` `blend_between`) still spaces its stations evenly over the whole chain.
+
+### `blend-between-cuts-across-where-a-line-meets-an-arc`
+
+**A blend up to a rim on which lines run smoothly into arcs strays from it beside each joint and is sewn over the gap.**
+- Input: a round post of radius 8, 10 high, and a slot-shaped body 14 x 6 standing 5 above it, blended G1 between the two rims, 41 stations, stitched (#2637).
+- Truth: 3450.0782, an integral of the blend's own law with each rim followed exactly (`blend_to_slot.rs`, `skirt`).
+- solidcore: 3450.0805 (as #2637 gives it). One cubic through even stations has no knot where the curvature jumps. By hand such a cubic strays 3.8e-3 mm from the slot at 41 stations and 7.5e-5 at 401. `bridge.rs` `blend_between` sews within 1.05 times the gap it samples (by reading, pin f6b321b9ce; not run).
+- scx: a station, the exact tangent and a double knot at each jump, the border within the resolution of the rim: 3450.07816, Full clean.
+- Row: PF12059.
 
 ### `constant-law-corner-coons-patch`
 
@@ -4276,6 +4291,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: right; all 34 recorded failures pass.
 - Evidence: research 71 (summary and §5); research 87, QK11.
 - Seen: earlier pin. One case, #22595, has since been fixed in solidcore.
+
+### `quadratic-without-a-square-answers-nan`
+
+**A quadratic equation whose square term is exactly 0 gets NaN for its roots when the tolerance is 0 or NaN.**
+
+- Input: `solve_quadratic(&[1.0, 2.0, 0.0], 0.0)`, which is 1 + 2x, and the same with a tolerance of NaN.
+- Truth: -0.5, the one root of 1 + 2x. A constant has none.
+- solidcore: NaN twice, and infinity and NaN where the square term is -0. It drops the square term only where it is below the tolerance, and nothing is below 0 or NaN, so it divides by 0. Its cubic gives one NaN for 1 + 2x with the higher terms 0, and its quartic no root.
+- scx: right. A leading coefficient of exactly 0 drops the degree whatever the tolerance.
+- Evidence: issue #5033; solidcore run on 1 + 2x and on the constant 1, with tolerances of 0, -0, NaN and 1e-8 (at 1e-8 it is right). scx-algo `a_zero_leading_coefficient_drops_the_degree_at_any_tolerance`.
+- Seen: pin b30d8bc706.
 
 ### `sin-cos-reduction-by-point-tau`
 
@@ -10685,6 +10711,26 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (b30d8bc706, by reading, not run): `merge_split_solutions` holds the second curve to be covered when the least and the greatest parameter of its stretches are its ends. Here the stretches are [0.625, 1] and [0, 0.375], which follow each other on the line. What lies between them is not searched.
 - scx: both stretches and the crossing. The stretches have to cover the second curve without a hole.
 - Row: PF14341. Evidence: `a_crossing_between_two_stretches_that_follow_each_other_is_found` in crates/scx-curve/src/meetings.rs, `ranges_with_a_hole_on_the_second_curve_do_not_cover_it` in crates/scx-curve/src/meetings/seeded.rs.
+
+### `corner-fill-check-proves-an-overflow`
+
+**The sign test of a corner's fill calls a polynomial proved nonnegative whose numbers have overflowed.**
+
+- Input: the coefficients `[0, 0, NaN, 0, 0]`, which `x^2 - 2 x^2` gets for an `x` with the coefficients `[0, 1e200, 0]`.
+- Truth: the polynomial is negative inside. Numbers that have overflowed prove nothing.
+- solidcore (b30d8bc706, by reading, not run): `t_nonneg` finds the least coefficient by `<`, which passes over a NaN anywhere but in the first place, and answers 1, certified. No model is known that reaches it.
+- scx: undecided, as for every coefficient, slack or error bound that is not finite.
+- Row: PF14303. Evidence: `an_overflow_inside_is_not_proved_nonnegative` in crates/scx-algo/tests/bernstein_algebra.rs.
+
+### `form-face-spot-unresolved-on-a-small-budget`
+
+**Whether a form's face shows a small spot very near its corner is answered as unresolved on a middling budget, where a larger one finds the spot.**
+
+- Input: a 20 by 20 square with a hole, of which only a spot at 20 / 2^17 or 20 / 2^19 from a corner can be seen.
+- Truth: the spot can be seen. A budget may end the search, not change its answer.
+- solidcore (b30d8bc706, by reading, not run): the look near the corners gets a sixteenth of the budget that is left, at most 16,384. Where that is too little, the search goes on without it, and ends as unresolved at its depth limit. scx's port did the same on limits from about 56,200 to 59,500 and more.
+- scx: the look runs on the caller's budget. It finds the spot, or the query ends as out of budget.
+- Row: PF14304. Evidence: `root_corner_visibility_answers_the_same_on_every_limit_that_holds_its_work` in crates/scx-forms/src/view_queries/native_face/visibility_tests.rs.
 
 ### `twisted-flute-on-the-bar-s-wall-refused-one-way-round`
 

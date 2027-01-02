@@ -3,6 +3,8 @@
 //! spline corner, even at a pole where the spline collapses. On a
 //! ring a ruled step can also be decided along a nonplanar trim.
 
+pub(super) mod meridian;
+
 use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::{
@@ -30,7 +32,8 @@ pub(super) fn scan(
 ) -> Result<bool, super::Halt> {
     let found = proof(budget).is_some();
     stop.check().map_err(|_| super::Halt::Cancelled)?;
-    if budget.used() > budget.limit() {
+    // past its own limit, or past what its payer has
+    if !budget.pays(0) {
         return Err(super::Halt::Exhausted);
     }
     Ok(found)

@@ -558,6 +558,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 description: opts.description.clone(),
                 edition: opts.edition,
                 uncertainty: opts.uncertainty,
+                length_unit: opts.length_unit,
                 validation: opts.validation,
                 unwritable: opts.unwritable,
                 item_validation: opts.item_validation,

@@ -20,7 +20,7 @@ use scx_make::loft::{
     loft_sheet_by, loft_uncapped,
 };
 use scx_make::{MakeError, PatchSide};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -109,6 +109,13 @@ fn volume_of(body: &Brep) -> f64 {
 }
 
 #[track_caller]
+fn area_of(body: &Brep) -> f64 {
+    let (accuracy, budget) = (RelAccuracy::new(1e-9).unwrap(), &mut Budget::unlimited());
+    area(body, accuracy, &mut Scratch::new(), budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
 fn is(got: f64, expected: f64, what: &str) {
     assert!(
         (got / expected - 1.0).abs() < 1e-9,
@@ -342,6 +349,73 @@ fn refusal(r: Result<Brep, MakeError>) -> LoftRefusal {
     }
 }
 
+/// Spaced by their curves the walls of these run through their own axis or back through the first circle.
+/// They are made of cubics at the planes' heights instead, their ends still held, and have the volume
+/// by hand: in parts, from other seams, upside down and last first. The walls alone are the same ones where
+/// they are found to cross; where only the solid's first face is in their way they keep their own.
+#[test]
+fn a_square_or_drafted_wall_that_runs_through_itself_is_made_by_the_heights() {
+    let doc = Document::default();
+    let late: [&[f64]; 2] = [&[20.0, 6.0, 18.0], &[0.0, 144.0, 160.0]];
+    let wide: [&[f64]; 2] = [&[10.0, 14.0, 20.0], &[0.0, 36.0, 40.0]];
+    let back: [&[f64]; 2] = [&[20.0, 12.0, 20.0], &[0.0, 10.0, 40.0]];
+    for ([r, z], [start, end], expected, alone) in [
+        (late, [square(1.0, 1), FREE], 93_110.904_101, None),
+        (wide, [square(1.0, 1); 2], 18_443.601_728, None),
+        // (the area of the solid's wall, and that of the walls alone)
+        (
+            back,
+            [square(2.5, 1), FREE],
+            32_009.181_442,
+            Some([4_520.504_87, 5_263.406_85]),
+        ),
+    ] {
+        for (arcs, from) in [(1, 0.0), (1, 0.6131), (2, 1.226), (3, 1.9), (4, TAU / 4.0)] {
+            let got = volume_of(&solid(&stack(r, z, arcs, from), [start, end], NEW).unwrap());
+            is(got, expected, &format!("{r:?} {arcs} {from}"));
+        }
+        let back: Vec<f64> = r.iter().rev().copied().collect();
+        let low: Vec<f64> = z.iter().rev().map(|h| z[2] - h).collect();
+        let got = volume_of(&solid(&stack(&back, &low, 1, 0.0), [end, start], NEW).unwrap());
+        is(got, expected, &format!("{r:?} upside down"));
+        let mut turned = stack(r, z, 1, 0.0);
+        turned.reverse();
+        let got = volume_of(&solid(&turned, [end, start], NEW).unwrap());
+        is(got, expected, &format!("{r:?} last first"));
+
+        let sections = stack(r, z, 1, 0.0);
+        let how = Loft::new(NEW).with_ends(start, end);
+        let walls = loft_uncapped(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+        let body = made(&sections, &how).unwrap();
+        let nets = |body: &Brep| -> Vec<_> {
+            let net = |f: scx_brep::Face<'_>| match f.surface() {
+                scx_surface::Surface::Nurbs(n) => Some(n.points().clone()),
+                _ => None,
+            };
+            body.faces().filter_map(net).collect()
+        };
+        assert!(!nets(&body).is_empty());
+        if let Some([of_solid, of_walls]) = alone {
+            // no face closes the first circle, so their way back through its plane crosses nothing
+            let caps = TAU / 2.0 * (r[0] * r[0] + r[2] * r[2]);
+            let [got, own] = [&body, &walls.body].map(area_of);
+            assert!((got - caps - of_solid).abs() < 1e-3, "{got}");
+            assert!((own - of_walls).abs() < 1e-3, "{own}");
+        } else {
+            assert_eq!(nets(&body), nets(&walls.body));
+        }
+        // the solid's leave the first circle straight up
+        for net in nets(&body) {
+            // (a row of the net runs from the first section to the last)
+            for row in net.rows() {
+                let (p, q) = (row[0], row[1]);
+                let aside = fmath::hypot(q[0] - p[0], q[1] - p[1]);
+                assert!(aside < 1e-9 && q[2] > p[2], "{p:?} {q:?}");
+            }
+        }
+    }
+}
+
 /// Spaced by their curves the walls of these fold, come back through an end, run through their axis or
 /// turn on a radius too small for an edge: each is refused, says at which end or where, and what to
 /// change. By the control points the first three are built.
@@ -393,6 +467,21 @@ fn a_wall_that_does_not_hold_so_spaced_is_refused_by_name() {
             assert!(said.contains(at) && said.contains("free"), "{said}");
         }
     }
+    // Made by the heights these would run back too, by 0.15 and 0.19 before the middle circle, though no
+    // end plane is passed: refused for what their own wall is.
+    let steep: [&[f64]; 2] = [&[20.0, 6.0, 18.0], &[0.0, 4.0, 40.0]];
+    let low: [&[f64]; 2] = [&[20.0, 12.0, 20.0], &[0.0, 2.0, 40.0]];
+    for (case, ends) in [
+        (steep, [square(1.0, 1), FREE]),
+        (low, [square(1.0, 1), FREE]),
+        (low, [square(1.0, 1); 2]),
+    ] {
+        for arcs in [1, 3] {
+            let got = refusal(solid(&stack(case[0], case[1], arcs, 0.0), ends, NEW));
+            let end = End::Start;
+            assert_eq!(got, LoftRefusal::BackThroughEnd { end }, "{case:?} {arcs}");
+        }
+    }
     // upside down it is the other end
     let down = |[r, z]: [&[f64]; 2]| {
         let back: Vec<f64> = r.iter().rev().copied().collect();
@@ -400,6 +489,8 @@ fn a_wall_that_does_not_hold_so_spaced_is_refused_by_name() {
         stack(&back, &low, 1, 0.0)
     };
     let back = refusal(solid(&down(twice), [FREE, square(1.0, 1)], NEW));
+    assert_eq!(back, LoftRefusal::BackThroughEnd { end: End::End });
+    let back = refusal(solid(&down(steep), [FREE, square(1.0, 1)], NEW));
     assert_eq!(back, LoftRefusal::BackThroughEnd { end: End::End });
     let sharp = refusal(solid(&down(out), [FREE, square(2.5, 1)], NEW));
     assert!(

@@ -30,6 +30,7 @@ use super::error::PmiCause;
 use super::topology::Named;
 use super::{WriteError, r, refs, s};
 use crate::nets::PmiEntity;
+use crate::pmi::Unit;
 use crate::pmi::counts::{Count, of_notes};
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Measured, NoteOn, On, Record, Standard, Target,
@@ -56,7 +57,8 @@ pub(crate) struct Anchors<'a> {
     pub pd: u64,
     pub pctx: u64,
     pub pds: u64,
-    pub mm: u64,
+    /// The unit of the file's lengths.
+    pub length: u64,
     pub rad: u64,
     pub ctx: u64,
     pub solid_rep: Option<u64>,
@@ -453,16 +455,28 @@ impl Out<'_, '_, '_> {
         Ok(group)
     }
 
+    /// The length `mm` in the file's unit: the short number a design in that unit had, where that
+    /// reads back as `mm`.
+    fn length_of(&self, mm: f64) -> f64 {
+        Unit::of(self.w.length_unit()).map_or(mm, |unit| unit.from_model(mm))
+    }
+
     /// A length, or with `angle` a plane angle, as a representation item named `name`.
     fn measure_item(&mut self, v: f64, angle: bool, name: &str) -> R<u64> {
-        let (kind, unit, with) = if angle {
+        let (v, kind, unit, with) = if angle {
             (
+                v,
                 "PLANE_ANGLE_MEASURE",
                 self.at.rad,
                 "PLANE_ANGLE_MEASURE_WITH_UNIT",
             )
         } else {
-            ("LENGTH_MEASURE", self.at.mm, "LENGTH_MEASURE_WITH_UNIT")
+            (
+                self.length_of(v),
+                "LENGTH_MEASURE",
+                self.at.length,
+                "LENGTH_MEASURE_WITH_UNIT",
+            )
         };
         Ok(self.w.add_distinct(Instance::complex(vec![
             P21Record::new(with, vec![]),
@@ -847,19 +861,18 @@ impl Out<'_, '_, '_> {
                 "MEASURE_REPRESENTATION_ITEM",
                 vec![
                     s("affected area"),
-                    Param::typed("AREA_MEASURE", real(v)),
+                    Param::typed("AREA_MEASURE", real(self.w.area(v))),
                     r(unit),
                 ],
             )?);
         }
         if let Some(v) = length {
-            let mm = self.at.mm;
             figures.push(self.add(
                 "MEASURE_REPRESENTATION_ITEM",
                 vec![
                     s("affected curve length"),
-                    Param::typed("LENGTH_MEASURE", real(v)),
-                    r(mm),
+                    Param::typed("LENGTH_MEASURE", real(self.w.length(v))),
+                    r(self.at.length),
                 ],
             )?);
         }

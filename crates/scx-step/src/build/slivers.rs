@@ -25,14 +25,18 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
 use scx_stitch::{Run, alongside};
 use scx_surface::{Aim, curve_curve_gap};
 
 use super::Reading;
 
+mod back_to_back;
 mod chained;
 mod hairpins;
 mod whole;
+pub(super) use back_to_back::on_one_side;
+
 use crate::import::Note;
 use crate::{FacePlan, ImportedBody, Numbering};
 
@@ -511,6 +515,7 @@ impl Reading<'_> {
     /// a pair certified within the zone of each other both ways, and the rest short (no edge
     /// at the zone: collapsed by the joins, or a zero-length line between two vertices at one
     /// point), their vertices made one leaving each pair between the same two vertices; or a
+    /// loop of two closed edges and the short seam between them (a round wall, #4952); or a
     /// loop of short edges alone (a dot), its vertices within the zone of each other; and
     /// where that leaves no other edge running from a vertex to itself. The pin's
     /// `Assembly::sliver`, at the zone.
@@ -551,11 +556,14 @@ impl Reading<'_> {
         let class = |v: u64| sets.root(v);
         // The long edges run in pairs between the same two vertices, once those are made one,
         // and not round to where they start: two edges to each pair of vertices, no more.
+        let old = self.body.source.is_as_in_0_8();
+        let round = !old && long.len() == 2 && !short.is_empty();
         let mut ends: Vec<([u64; 2], u64, usize)> = Vec::new();
         for (at, &(e, _)) in long.iter().enumerate() {
             let [a, z] = self.ends_of(e)?;
             let (p, q) = (class(a), class(z));
-            if p == q {
+            // Two closed edges are the rims of a round wall, which its seam, a short edge, joins.
+            if p == q && !round {
                 return None;
             }
             ends.push(([p.min(q), p.max(q)], e, at));
@@ -569,16 +577,18 @@ impl Reading<'_> {
         // Each pair, the one the loop meets first ahead: it is the one kept, and its use's
         // orientation goes with it.
         let mut matched: Vec<(Use, u64)> = Vec::new();
+        let mut closed = false;
         let mut at = 0;
         while at < ends.len() {
             match (ends.get(at), ends.get(at + 1), ends.get(at + 2)) {
                 (Some((ka, a, i)), Some((kb, b, j)), after)
                     if ka == kb && a != b && after.is_none_or(|(kc, ..)| kc != ka) =>
                 {
+                    closed = ka[0] == ka[1];
                     // The two of a pair run opposite ways round the loop: from different
                     // vertices.
                     match (from(*i), from(*j)) {
-                        (Some(x), Some(y)) if x != y => {}
+                        (Some(x), Some(y)) if x != y || closed => {}
                         _ => return None,
                     }
                     let (first, gone) = if i <= j { (i, b) } else { (j, a) };
@@ -642,16 +652,26 @@ impl Reading<'_> {
             if !(within(&ca, &ia, &cb, &ib, budget) && within(&cb, &ib, &ca, &ia, budget)) {
                 return None;
             }
-            let ([ka, _], [kb, _]) = (self.ends_of(a)?, self.ends_of(b)?);
+            let against = if closed {
+                // The two rims of a wall run opposite ways round its loop too.
+                let way = |e: u64| long.iter().find(|u| u.0 == e).map(|u| u.1);
+                let against = against([(&ca, ia), (&cb, ib)], budget, stop)?;
+                if (way(a)? == way(b)?) != against {
+                    return None;
+                }
+                against
+            } else {
+                let ([ka, _], [kb, _]) = (self.ends_of(a)?, self.ends_of(b)?);
+                class(ka) != class(kb)
+            };
             pairs.push(Pair {
                 kept: a,
                 gone: b,
-                against: class(ka) != class(kb),
+                against,
             });
         }
         // Two edges on each other bound no area between them, but on a closed surface the loop may
         // bound all the rest round them, as its sense says: that is no sliver.
-        let old = self.body.source.is_as_in_0_8();
         let whole = !old
             && !matched.is_empty()
             && self.may_be_whole(body, face, own, &matched, zone, budget, stop);
@@ -667,6 +687,11 @@ impl Reading<'_> {
         if whole || old && rest {
             return None;
         }
+        if closed {
+            // 0.8.0 had the wall.
+            self.asm.read_since_0_8();
+            self.joins.numbered.insert(face.entity);
+        }
         Some(Collapse {
             face: face.entity,
             short,
@@ -674,6 +699,20 @@ impl Reading<'_> {
             pairs,
         })
     }
+}
+
+/// Whether the second of two edges, closed curves that lie on each other, runs against the first one: at
+/// the middle of the first.
+fn against(
+    [(a, ia), (b, ib)]: [(&Curve, Extent1d); 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<bool> {
+    let here = a.jet::<1>(ia.mid(), Approach::Above);
+    let at = b.invert_within(here.point, Some(&ib), budget, stop).ok()?;
+    let there = b.jet::<1>(at.foot().at, Approach::Above);
+    let along = here.d[0].dot(there.d[0]);
+    (along != 0.0).then_some(along < 0.0)
 }
 
 /// The surfaces a face of one loop may cover all of but what lies between its edges: with no
@@ -889,6 +928,7 @@ impl Reading<'_> {
             accuracy: scx_num::units::Accuracy::ZERO,
             kind: crate::geom::KIND,
             rims: Vec::new(),
+            ends: crate::geom::Ends::EACH,
             hull: None,
             budget,
             stop,

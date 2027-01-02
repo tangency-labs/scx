@@ -72,6 +72,7 @@
 
 use scx_forms::fill::linkage::Jet;
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::GAUSS_LEGENDRE_4;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::ordered_solve::{Band, SolveError};
@@ -115,13 +116,6 @@ const MIN_STEP_SLOPE: f64 = 0.05;
 const FOLD_COS: f64 = -0.999;
 /// The thin-plate energy's terms: `(order in u, order in v, weight)`.
 const ENERGY: [(usize, usize, f64); 3] = [(2, 0, 1.0), (1, 1, 2.0), (0, 2, 1.0)];
-/// Four-point Gauss-Legendre nodes and weights on `[-1, 1]`.
-const GAUSS4: [(f64, f64); 4] = [
-    (-0.861_136_311_594_052_6, 0.347_854_845_137_453_8),
-    (-0.339_981_043_584_856_3, 0.652_145_154_862_546_2),
-    (0.339_981_043_584_856_3, 0.652_145_154_862_546_2),
-    (0.861_136_311_594_052_6, 0.347_854_845_137_453_8),
-];
 
 /// What the face beside a station asks of the fill.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -848,7 +842,7 @@ impl Grid {
                 if b.partial_cmp(&a) != Some(core::cmp::Ordering::Greater) {
                     continue;
                 }
-                for (gx, gw) in GAUSS4 {
+                for (gx, gw) in GAUSS_LEGENDRE_4 {
                     let x = 0.5 * (a + b) + 0.5 * (b - a) * gx;
                     let Some((first, vals)) = self.basis(d, x, r) else {
                         continue;

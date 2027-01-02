@@ -28,7 +28,7 @@ use super::*;
 
 /// [`read_back`] for a file with drawn PMI, which has readers of its own: the import reports
 /// that it did not take it, and nothing else.
-fn read_drawn(text: &str) -> (Exchange, Import) {
+pub(crate) fn read_drawn(text: &str) -> (Exchange, Import) {
     let ex = parse(text).unwrap().exchange;
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
     let mut report = imp.read.report.clone();
@@ -105,7 +105,7 @@ fn view(name: &str, callouts: Vec<usize>) -> View {
 /// The plate of the edition tests with drawn PMI of every form: a drawing of a line, an arc and
 /// a composite curve; a filled one; a tessellated one; a placeholder with each leader line; links
 /// to a record of each kind, to items and to the part; and views with and without a section.
-fn everything() -> (Brep, Pmi<On>, Drawn) {
+pub(crate) fn everything() -> (Brep, Pmi<On>, Drawn) {
     let (b, pmi) = plate();
     let top = on(0, Item::Face(plane(&b, 2, 10.0)));
     let side = on(0, Item::Face(plane(&b, 0, 0.0)));
@@ -293,7 +293,7 @@ fn put(b: &Brep, pmi: Pmi<On>, opts: &WriteOptions) -> Result<Written, WriteErro
     run(|cx| write(&[part], 0, opts, cx))
 }
 
-fn back(ex: &Exchange) -> (callouts::Read, views::Views) {
+pub(crate) fn back(ex: &Exchange) -> (callouts::Read, views::Views) {
     let opts = ReadOptions::default();
     let drawn = callouts::read(ex, &opts);
     let v = views::read(ex, &opts, &drawn);

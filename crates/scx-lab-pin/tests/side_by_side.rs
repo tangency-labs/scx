@@ -572,3 +572,30 @@ fn a_twins_operands_reach_the_pins_operation_as_nets() {
         }
     }
 }
+
+/// A wall picked by its name beside its round (#5054): both kernels are asked to move the wall alone, and
+/// both leave the round its radius of 2. With the round asked too, both gave it 1.
+#[test]
+fn a_wall_picked_by_name_is_asked_without_its_round() {
+    let path = format!(
+        "{}/../scx-lab/tests/data/wall_beside_inside_round.rhai",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let source = std::fs::read_to_string(path).unwrap();
+    for how in ["push", "offset"] {
+        let point = Point::from([("how".to_string(), text(how))]);
+        let s = compare_point(&source, &point, Mode::Prove, Scope::Full, &|| 0.0).unwrap();
+        assert_eq!(
+            s.standing,
+            Standing::Agree,
+            "{how}: {}",
+            s.json(false).line()
+        );
+        for v in [
+            s.scx.modes[0].volume.unwrap().0,
+            s.pin.volume.clone().unwrap().unwrap(),
+        ] {
+            assert!((v - 121_529.302_9).abs() < 1e-4, "{how}: {v}");
+        }
+    }
+}

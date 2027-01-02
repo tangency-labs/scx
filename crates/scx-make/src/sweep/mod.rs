@@ -285,6 +285,9 @@ pub enum LawFault {
     /// A direction orientation's least sine outside `[0, 1)`.
     LeastSine(f64),
     /// The path crosses a parallel profile's plane at no more than the least angle asked.
+    /// A leaning profile (one not square to the path) that a bend carries both ways across its
+    /// plane is refused so too: it reaches past the bend's axis, and its far side passes back
+    /// through what the near side sweeps.
     Crossing {
         /// Where.
         stop: Stop,
@@ -374,7 +377,7 @@ impl fmt::Display for LawFault {
             Self::LeastSine(s) => write!(f, "the least sine {s} is outside [0, 1)"),
             Self::Crossing { stop } => write!(
                 f,
-                "the path crosses the parallel profile's plane by no more than the least angle at {stop}"
+                "at {stop} the path does not carry the whole profile one way across its own plane by enough: turn the plane nearer to square to the path, or, round a bend, keep a leaning profile on one side of the bend's axis"
             ),
             Self::SizedPast { stop } => write!(
                 f,

@@ -114,6 +114,11 @@ use crate::math::{BIG_DOUBLE, EFF_ZERO, EFF_ZERO_SQ, PI};
 use crate::tol;
 use crate::vector2d::{Point2, Vec2};
 
+/// How far from square a unit cross product may be to a unit vector it was made of, and still be
+/// kept as it is. Of two vectors at least a tenth of a radian apart it was never more than 3.5
+/// roundings off, over 200,000 pairs at each of six angles.
+const SQUARE_ROUNDINGS: f64 = 4.0 * f64::EPSILON;
+
 // ---- SmMath.cpp ----------------------------------------------------------------------
 
 /// `sm_sqrt` (`smos_Sqrt`): square root that maps every non-positive input to `0.0`
@@ -546,6 +551,13 @@ impl UnitVec3 {
     /// `self × other` for two square unit vectors, which is unit within rounding.
     pub(crate) fn cross_square(self, other: Self) -> Self {
         Self(self.0.cross(other.0))
+    }
+
+    /// Whether `self`, a unit cross product of `x` with another vector, is square to `x` within
+    /// [`SQUARE_ROUNDINGS`]. It is not where the product was short, as of two directions nearly
+    /// along one line: made unit, its rounding grows by one over the sine of their angle.
+    pub(crate) fn is_square_to(self, x: Self) -> bool {
+        self.dot(*x).abs() <= SQUARE_ROUNDINGS
     }
 
     /// Unit X.
@@ -1108,7 +1120,8 @@ impl Vec3 {
     /// `y` lies in the plane of `self` and `y_reference` (on its side) when that is
     /// given, has a direction and is not parallel to `self` (the cross product of the two
     /// unit vectors has length); otherwise `y` is chosen arbitrarily (perpendicular to `x`,
-    /// trying `(0,1,0)` then `(0,0,1)`). `z = x × y`.
+    /// trying `(0,1,0)` then `(0,0,1)`). `z = x × y`, all three square within a few
+    /// roundings however near `y_reference` is to `self`'s line.
     ///
     /// # Errors
     ///
@@ -1124,6 +1137,11 @@ impl Vec3 {
         })?;
         let frame = |z_axis: UnitVec3| {
             let y_axis = UnitVec3(z_axis.cross(*x_axis).unit_or_z());
+            let z_axis = if z_axis.is_square_to(x_axis) {
+                z_axis
+            } else {
+                x_axis.cross_square(y_axis)
+            };
             [x_axis, y_axis, z_axis]
         };
         if let Some(z_axis) = y_reference
@@ -1143,15 +1161,15 @@ impl Vec3 {
         Ok(frame(UnitVec3(z_axis.unit_or_z())))
     }
 
-    /// [`Vec3::make_unit_ortho_vectors`] without its arbitrary choice: `None` when `self`
-    /// or `y_reference` has no direction or the two are parallel.
-    pub(crate) fn unit_ortho_toward(self, y_reference: Self) -> Option<[UnitVec3; 3]> {
+    /// The first two axes of [`Vec3::make_unit_ortho_vectors`] without its arbitrary choice:
+    /// `None` when `self` or `y_reference` has no direction or the two are parallel.
+    pub(crate) fn unit_ortho_toward(self, y_reference: Self) -> Option<[UnitVec3; 2]> {
         let x_axis = self.normalized()?;
         let z_axis = Some(x_axis.cross(*y_reference.normalized()?))
             .filter(|z_axis| z_axis.length_squared() > EFF_ZERO_SQ)
             .and_then(Self::normalized)?;
         let y_axis = UnitVec3(z_axis.cross(*x_axis).unit_or_z());
-        Some([x_axis, y_axis, z_axis])
+        Some([x_axis, y_axis])
     }
 
     /// The vector rotated by `ang_rad` about `axis`, right-handed (`RotateVecAboutAxis`).
@@ -2129,6 +2147,31 @@ mod tests {
             Vec3::new(0.0, -1e-9, 0.0).with_sense_of(y),
             Some(Vec3::new(0.0, 1e-9, 0.0))
         );
+    }
+
+    /// A reference nearly along the vector gives a short cross product, whose rounding made unit
+    /// is long: the third axis is square to the other two all the same, and `x × y`.
+    #[test]
+    fn the_third_axis_is_square_to_a_vector_nearly_along_its_reference() {
+        let x = Vec3::new(0.5961316176502437, 0.5128002363001726, -0.6177888086459569);
+        let side = x.cross(Vec3::X).normalized().unwrap();
+        let drawn = Vec3::new(0.5961316176504964, 0.5128002363009718, -0.6177888086450497);
+        let leans = [1.0, 0.1, 1e-2, 1e-4, 1e-6, 1e-8, 1e-10, 2e-12].map(|t| x + side * t);
+        for y_ref in leans.into_iter().chain([drawn]) {
+            let [a, b, c] = x.make_unit_ortho_vectors(Some(y_ref)).unwrap();
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                assert!(
+                    p.dot(*q).abs() <= 8.0 * f64::EPSILON,
+                    "{y_ref:?}: {}",
+                    p.dot(*q)
+                );
+            }
+            assert!(
+                (a.cross(*b) - *c).length() <= 8.0 * f64::EPSILON,
+                "{y_ref:?}"
+            );
+            assert!(b.dot(y_ref) > 0.0, "{y_ref:?}");
+        }
     }
 
     /// Fuzz regression: when `|v|^2` overflows, upstream's unit vector underflows to zero

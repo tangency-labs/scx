@@ -16,7 +16,8 @@
 //! - **The only contact.** Two segments of different loops that both end at the pinch share
 //!   it as a joint ([`shared`]), so the contact test ([`crate::contact`]) proves them apart
 //!   everywhere past the joint's reach, as it proves two neighbours in a loop; every other
-//!   pair of the two loops must be apart outright.
+//!   pair of the two loops must be apart outright. A side cut by joints on its own line or
+//!   circle counts as one segment from the pinch on ([`crate::run`]).
 //! - **The wedges.** Near the pinch each loop is two rays: the segment leaving it and the
 //!   segment arriving, run back. Each ray is followed to the circle of radius `s` about the
 //!   pinch, `s` twice the joint's reach at the largest radius among the rays, where the
@@ -90,10 +91,16 @@ struct Rays {
     out: SegmentRef,
     /// Where each crosses the circle about the pinch, the leaving one first.
     at: [IP; 2],
+    /// The two segments that end at the pinch, the leaving one first, and whether one of them ends
+    /// short of that circle.
+    ends: [Segment; 2],
+    short: bool,
 }
 
 /// Checks the wedges of the loops at each pinch: every two loops' rays proved not to
-/// interleave round it.
+/// interleave round it. Of loops as somebody has `drawn` them every two lines or circles that
+/// share a pinch are asked whether they meet again beside it, of others only those that were
+/// followed past a joint.
 ///
 /// # Errors
 ///
@@ -105,6 +112,7 @@ pub(crate) fn check_wedges<E>(
     loops: &[(LoopId, &[Segment])],
     pinches: &[Point2],
     res: f64,
+    drawn: bool,
     pay: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<(), Halt<E>> {
     let all = loops.iter().map(|(_, l)| l.len()).sum();
@@ -112,6 +120,7 @@ pub(crate) fn check_wedges<E>(
         pay(scan(all)).map_err(Halt::Ended)?;
         // the loops through p: the segment leaving it and the one arriving
         let mut through: Vec<(SegmentRef, SegmentRef, Segment, Segment)> = Vec::new();
+        let mut sides: Vec<(&[Segment], usize)> = Vec::new();
         for &(in_loop, segs) in loops {
             let n = segs.len();
             let Some(i) = segs.iter().position(|s| s.start() == p) else {
@@ -123,6 +132,7 @@ pub(crate) fn check_wedges<E>(
             };
             let at = |segment: usize| SegmentRef { in_loop, segment };
             through.push((at(i), at(j), out, back));
+            sides.push((segs, i));
         }
         let rmax = through
             .iter()
@@ -132,16 +142,19 @@ pub(crate) fn check_wedges<E>(
         // regions with no pinch do none of it
         let s = Iv::exact(2.0 * joint_reach(rmax, res));
         let mut rays = Vec::with_capacity(through.len());
-        for (out_ref, back_ref, out, back) in &through {
-            let (Some(a), Some(b)) = (
-                ray_point(out, p, true, s, res),
-                ray_point(back, p, false, s, res),
+        for ((out_ref, back_ref, out, back), (segs, i)) in through.iter().zip(&sides) {
+            let mut ray = |leaving| run_point(segs, *i, leaving, s, res, pay);
+            let (Some((a, more)), Some((b, before))) = (
+                ray(true).map_err(Halt::Ended)?,
+                ray(false).map_err(Halt::Ended)?,
             ) else {
                 return Err(touching(*out_ref, *back_ref, &through).into());
             };
             rays.push(Rays {
                 out: *out_ref,
                 at: [a, b],
+                ends: [*out, *back],
+                short: more || before,
             });
         }
         let ip = IP::exact(p);
@@ -158,6 +171,29 @@ pub(crate) fn check_wedges<E>(
                 } else {
                     (b.out, a.out)
                 };
+                // Nearer the pinch than its reach the contact test takes a second meeting for the joint,
+                // and the order past the circle does not see it: it is asked of the pieces themselves.
+                // Of the kinds with no proof, and where the loops are not `drawn`, only where a side was
+                // followed past its piece.
+                let followed = a.short || b.short;
+                let once = |s: &Segment| {
+                    let alone = |t: &Segment| {
+                        let told = drawn && crate::run::known(s) && crate::run::known(t);
+                        if followed || told {
+                            crate::run::meet_once(s, t, p)
+                        } else {
+                            true
+                        }
+                    };
+                    b.ends.iter().all(alone)
+                };
+                if !a.ends.iter().all(once) {
+                    return Err(PlanarError::Touching {
+                        a: pair.0,
+                        b: pair.1,
+                    }
+                    .into());
+                }
                 match (first, second) {
                     (Verdict::Yes, Verdict::Yes) | (Verdict::No, Verdict::No) => {}
                     (Verdict::Yes, Verdict::No) | (Verdict::No, Verdict::Yes) => {
@@ -222,6 +258,34 @@ fn between(a: IP, b: IP, x: IP) -> Verdict {
 /// ([`crate::general::reach`]: 0 for a line, an arc's radius band, a general curve's bound).
 fn reach(seg: &Segment, res: f64) -> f64 {
     crate::general::reach(&Shape::new(seg), res)
+}
+
+/// [`ray_point`] of the side of the loop `segs` that leaves the pinch its segment `k` starts at, or
+/// arrives there: past the joints that lie on its line or circle ([`crate::run`]), which can be
+/// nearer the pinch than the circle of radius `s` is; and whether they are.
+fn run_point<E>(
+    segs: &[Segment],
+    k: usize,
+    leaving: bool,
+    s: Iv,
+    res: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<(IP, bool)>, E> {
+    // perf: one piece, and no more work than before, where the first ends past the circle
+    let run = crate::run::from(segs, k, leaving, s.hi(), pay)?;
+    Ok(run.and_then(|r| {
+        let at = ray_point(&r.whole, r.at, leaving, s, res)?;
+        if r.off == 0.0 {
+            return Some((at, false));
+        }
+        // A line crosses the circle about the pinch square to it, an arc of a radius over `s` within
+        // 30 degrees of that: its pieces cross within twice what they are off it.
+        let radius = match r.whole {
+            Segment::Arc { centre, start, .. } => centre.distance(start),
+            _ => f64::INFINITY,
+        };
+        (radius > s.hi()).then(|| (at.widened(2.0 * r.off), true))
+    }))
 }
 
 /// Where the ray along `seg` from the pinch `p` (its start when `leaving`, else its end, run
@@ -308,6 +372,7 @@ pub(crate) fn order<E>(
         },
     };
     let mut rays: Vec<(Ray, Segment)> = Vec::new();
+    let mut sides: Vec<(&[Segment], usize)> = Vec::new();
     for (l, segs) in loops.iter().enumerate() {
         let n = segs.len();
         let Some(i) = segs.iter().position(|s| s.start() == p) else {
@@ -333,6 +398,7 @@ pub(crate) fn order<E>(
             },
             back,
         ));
+        sides.extend([(*segs, i), (*segs, i)]);
     }
     let rmax = rays
         .iter()
@@ -341,8 +407,9 @@ pub(crate) fn order<E>(
     let s = Iv::exact(2.0 * joint_reach(rmax, res));
     let ip = IP::exact(p);
     let mut dirs: Vec<(Ray, IP)> = Vec::with_capacity(rays.len());
-    for (ray, seg) in &rays {
-        let q = ray_point(seg, p, ray.leaving, s, res).ok_or_else(undecided)?;
+    for ((ray, _), (segs, i)) in rays.iter().zip(&sides) {
+        let q = run_point(segs, *i, ray.leaving, s, res, pay).map_err(Halt::Ended)?;
+        let (q, _) = q.ok_or_else(undecided)?;
         dirs.push((*ray, q.sub(ip)));
     }
     let Some(&(_, r0)) = dirs.first() else {

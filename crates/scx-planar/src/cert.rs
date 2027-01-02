@@ -161,6 +161,15 @@ impl IP {
         }
     }
 
+    /// Every point within `by` of one of these, along each axis.
+    pub(crate) fn widened(self, by: f64) -> Self {
+        let out = Iv(Ivl::new(-by, by));
+        Self {
+            x: self.x + out,
+            y: self.y + out,
+        }
+    }
+
     pub(crate) fn sub(self, o: Self) -> Self {
         Self {
             x: self.x - o.x,

@@ -234,12 +234,12 @@ fn word(word: &str) -> Param {
 }
 
 impl Out<'_, '_, '_> {
-    /// A length in mm.
+    /// The length `mm` in the file's unit.
     pub(super) fn length(&mut self, mm: f64) -> R<u64> {
-        let unit = self.at.mm;
+        let (v, unit) = (self.length_of(mm), self.at.length);
         self.add(
             "LENGTH_MEASURE_WITH_UNIT",
-            vec![Param::typed("LENGTH_MEASURE", real(mm)), r(unit)],
+            vec![Param::typed("LENGTH_MEASURE", real(v)), r(unit)],
         )
     }
 

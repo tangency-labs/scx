@@ -103,6 +103,7 @@ mod reach;
 mod recognition;
 mod region;
 pub mod rolling_circle;
+mod run;
 mod segment;
 mod segment_closest;
 mod segment_curve;

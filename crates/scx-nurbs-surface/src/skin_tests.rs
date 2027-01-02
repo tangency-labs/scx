@@ -12,8 +12,10 @@ use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 
 use crate::fit::{Edge, SurfaceFitError};
 use crate::fit_tests::{circle, params, ring};
-use crate::skin::{MAX_CLOSED_DEGREE, Skin, SkinError, Skinned, skin, skin_cornered, skin_turned};
-use crate::{NurbsSurface, ParamAxis};
+use crate::skin::{
+    MAX_CLOSED_DEGREE, Skin, SkinError, Skinned, measured, skin, skin_cornered, skin_turned,
+};
+use crate::{Net, NurbsSurface, ParamAxis};
 
 const ABOVE: [Approach; 2] = [Approach::Above; 2];
 
@@ -678,4 +680,163 @@ fn the_rows_read_beside_partial_corners_are_paid_and_polled() {
     let (stopped, last) = ask(&mut Budget::new(1 << 30), 100);
     assert!(matches!(stopped, Err(Ended::Stopped)), "{stopped:?}");
     assert_eq!(last, 100);
+}
+
+/// Two sections at z = 0 and 1, each of the controls (0, 0), (1, 1), (2, 0) on `knots`, and the surface of
+/// straight lines between such rows on `on`.
+fn hats(
+    (knots, weights): (&KnotVector, Option<[f64; 3]>),
+    (on, by): (&KnotVector, Option<[f64; 3]>),
+) -> (CompatibleCurves<3>, NurbsSurface<3>) {
+    let p = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]];
+    let rows = [0.0, 1.0].map(|z| p.map(|[x, y]| [x, y, z])).concat();
+    let net = p.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]]);
+    let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let surface = NurbsSurface::new(
+        on.clone(),
+        across,
+        Net::new(3, 2, net.collect()).unwrap(),
+        by.map(|w| Net::new(3, 2, w.iter().flat_map(|&w| [w, w]).collect()).unwrap()),
+    );
+    let weights = weights.map(|w| [w, w].concat());
+    let sections = CompatibleCurves::new(knots.clone(), 2, rows, weights).unwrap();
+    (sections, surface.unwrap())
+}
+
+fn hat_knots(inner: f64) -> KnotVector {
+    KnotVector::new(1, vec![0.0, 0.0, inner, 1.0, 1.0]).unwrap()
+}
+
+/// A surface with the sections' control points on other knots, or of another degree, is another surface:
+/// at u = 0.25 one with its inner knot at 0.75 is at x = y = 1/3, the section at 1.
+#[test]
+fn a_surface_on_other_knots_than_its_sections_is_not_measured() {
+    let (a, b) = (hat_knots(0.25), hat_knots(0.75));
+    let bent = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let (sections, surface) = hats((&a, None), (&b, None));
+    let p = at(&surface, 0.25, 0.0);
+    assert!(dist(&p, &[1.0 / 3.0, 1.0 / 3.0, 0.0]) < 1e-15, "{p:?}");
+    let q = at(&hats((&a, None), (&a, None)).1, 0.25, 0.0);
+    assert!(dist(&q, &[1.0, 1.0, 0.0]) < 1e-15, "{q:?}");
+    let w = Some([1.0, 3.0, 1.0]);
+    let refused = |r| matches!(r, Err(SkinError::Defect { .. }));
+    assert!(refused(measured(surface, &sections, &[0.0, 1.0])));
+    for (u, v) in [(&a, &b), (&b, &a), (&a, &bent), (&bent, &a)] {
+        for (of, by) in [(None, None), (w, w), (w, None), (None, w)] {
+            let (sections, surface) = hats((u, of), (v, by));
+            assert!(refused(measured(surface, &sections, &[0.0, 1.0])));
+        }
+    }
+    let (sections, surface) = hats((&a, None), (&a, None));
+    assert!(refused(measured(surface, &sections, &[0.0])));
+}
+
+/// Weights count whichever of the two has them: the bound is no less than the distance, and it is
+/// rounding only where both are one surface.
+#[test]
+fn a_surface_is_measured_with_the_weights_of_both() {
+    let knots = hat_knots(0.25);
+    let v = [0.0, 1.0];
+    let [one, three, near] = [[1.0; 3], [1.0, 3.0, 1.0], [1.0, 1.001, 1.0]];
+    for (of, by, same) in [
+        (None, None, true),
+        (Some(three), Some(three), true),
+        (Some(one), None, true),
+        (None, Some(one), true),
+        (Some(three), None, false),
+        (Some(near), None, false),
+        (None, Some(near), false),
+        (Some(three), Some(near), false),
+    ] {
+        let what = format!("sections {of:?}, surface {by:?}");
+        let (sections, surface) = hats((&knots, of), (&knots, by));
+        // The surface its sections make, for where they are.
+        let (_, right) = hats((&knots, of), (&knots, of));
+        let miss = (0..=64).fold(0.0_f64, |m, i| {
+            let u = f64::from(i) / 64.0;
+            (v.iter()).fold(m, |m, &v| {
+                m.max(dist(&at(&surface, u, v), &at(&right, u, v)))
+            })
+        });
+        match measured(surface, &sections, &v) {
+            Ok(got) if same => assert!(got.through < 1e-13, "{what}: {}", got.through),
+            Ok(got) => {
+                assert!(miss > 1e-4, "{what}: {miss}");
+                assert!(got.through >= miss, "{what}: {} < {miss}", got.through);
+            }
+            // The weights are too far apart to divide by.
+            Err(SkinError::WeightsLost) => assert!(by == Some(near) && of == Some(three), "{what}"),
+            Err(e) => panic!("{what}: {e}"),
+        }
+    }
+    // At u = 0.125 the surface is at 0.5, the sections at 0.75.
+    let (sections, surface) = hats((&knots, Some(three)), (&knots, None));
+    let p = at(&surface, 0.125, 0.0);
+    assert!(dist(&p, &[0.5, 0.5, 0.0]) < 1e-15, "{p:?}");
+    let off = 0.25 * 2.0_f64.sqrt();
+    assert!(measured(surface, &sections, &v).unwrap().through >= off);
+    // Plain sections under the weights 1, 3, 1: no small bound either.
+    let (sections, surface) = hats((&knots, None), (&knots, Some(three)));
+    match measured(surface, &sections, &v) {
+        Ok(got) => assert!(got.through >= off, "{}", got.through),
+        Err(e) => assert_eq!(e, SkinError::WeightsLost),
+    }
+}
+
+/// Coordinates whose squares vanish count all the same: sections from (0, 0, z) to (m, 0, z) at z = 0 and
+/// m, of weights 1 / m, have the control columns of the unit square once multiplied out, and are all but
+/// a whole diagonal from it. The expected bounds are the distance at (1, 1), `sqrt(2) (1 - m)`.
+#[test]
+fn a_tiny_section_s_reach_is_not_lost() {
+    let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let square = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 1.0],
+    ];
+    let net = Net::new(2, 2, square).unwrap();
+    for m in [1e-200, 1e-160, 1e-154, 1e-100, 1e-3] {
+        let across = [0.0, m].map(|z| {
+            let ends = vec![[0.0, 0.0, z], [m, 0.0, z]];
+            NurbsCurve::new(line.clone(), ends, Some(vec![1.0 / m; 2])).unwrap()
+        });
+        let sections = CompatibleCurves::from_curves(&across).unwrap();
+        let apart = 2.0_f64.sqrt() * (1.0 - m);
+        let surface = NurbsSurface::new(line.clone(), line.clone(), net.clone(), None).unwrap();
+        let got = measured(surface, &sections, &[0.0, 1.0]).unwrap().through;
+        assert!(got >= apart && got < 1.5, "{m}: {got} under {apart}");
+        // The same with the weights of one written out: too far apart to divide, or no smaller.
+        let ones = Some(Net::new(2, 2, vec![1.0; 4]).unwrap());
+        let surface = NurbsSurface::new(line.clone(), line.clone(), net.clone(), ones).unwrap();
+        match measured(surface, &sections, &[0.0, 1.0]) {
+            Ok(got) => assert!(got.through >= apart, "{m}: {} under {apart}", got.through),
+            Err(e) => assert_eq!(e, SkinError::WeightsLost),
+        }
+    }
+}
+
+/// A reach and a difference of weights whose product vanishes are still a distance once divided by the
+/// least weight: weights 5/4 of the sections' on control points 4/5 of theirs are m / 5 away.
+#[test]
+fn a_tiny_reach_over_tiny_weights_is_not_lost() {
+    let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    for (m, w) in [
+        (1e-200, 1e-130),
+        (1e-160, 1e-150),
+        (1.0, 1e-200),
+        (1e-200, 1.0),
+    ] {
+        let rows = vec![[0.0; 3], [m, 0.0, 0.0], [0.0; 3], [m, 0.0, 0.0]];
+        let sections = CompatibleCurves::new(line.clone(), 2, rows, Some(vec![w; 4])).unwrap();
+        let near = vec![[0.0; 3], [0.0; 3], [0.8 * m, 0.0, 0.0], [0.8 * m, 0.0, 0.0]];
+        let surface = NurbsSurface::new(
+            line.clone(),
+            line.clone(),
+            Net::new(2, 2, near).unwrap(),
+            Some(Net::new(2, 2, vec![1.25 * w; 4]).unwrap()),
+        );
+        let got = measured(surface.unwrap(), &sections, &[0.0, 1.0]).unwrap();
+        assert!(got.through >= 0.19999 * m, "{m} {w}: {}", got.through);
+    }
 }

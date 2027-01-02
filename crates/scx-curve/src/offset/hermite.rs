@@ -64,6 +64,7 @@
 //! | `None` | [`Refusal`], by name |
 
 use scx_num::budget::{Budget, Exhausted};
+use scx_num::de_casteljau::part_by;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
 use scx_nurbs::bezier::{bezier_spans, binomial, elevate, product_matrix, split};
@@ -211,18 +212,19 @@ pub fn pieces(c: &NurbsCurve<2>) -> Option<Vec<Piece>> {
 /// The Bezier `c` restricted to `[t0, t1]` of its own `[0, 1]`, as its own `[0, 1]`; `None`
 /// for no points or a parameter not finite.
 ///
-/// Cut at `t0` first. [`scx_nurbs::bezier::part`] cuts at `t1` first, which rounds differently,
-/// and [`fit_offset`] would take other knots: inside a piece of the profile the second derivative
-/// of its Hermite pieces jumps by rounding alone, and the refit raises the knots where it jumps
-/// most ([`fit_shared_knots`]).
+/// Cut at `t0` first ([`part_by`]), and not past the curve's end. [`scx_nurbs::bezier::part`] cuts
+/// at `t1` first, which rounds differently, and [`fit_offset`] would take other knots: inside a
+/// piece of the profile the second derivative of its Hermite pieces jumps by rounding alone, and
+/// the refit raises the knots where it jumps most ([`fit_shared_knots`]).
 #[must_use]
 pub fn restrict(c: &[P2], t0: f64, t1: f64) -> Option<Vec<P2>> {
-    let (_, right) = split(c, t0).ok()?;
-    if t0 >= 1.0 {
-        return Some(right);
+    if c.is_empty() || !(t0.is_finite() && t1.is_finite()) {
+        return None;
     }
-    let u = ((t1 - t0) / (1.0 - t0)).clamp(0.0, 1.0);
-    split(&right, u).ok().map(|(left, _)| left)
+    let t1 = t1.max(t0).min(1.0);
+    Some(part_by(c, [t0, t1], |&[ax, ay], &[bx, by], t| {
+        [(1.0 - t) * ax + t * bx, (1.0 - t) * ay + t * by]
+    }))
 }
 
 /// The Bezier `c` raised to `degree` (exact); as it is when already of that degree or more.

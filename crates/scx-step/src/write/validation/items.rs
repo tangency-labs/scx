@@ -105,8 +105,8 @@ pub(crate) struct Items<'a> {
     pub pds: u64,
     /// The context of its units.
     pub ctx: u64,
-    /// The millimetre.
-    pub mm: u64,
+    /// The unit of the file's lengths.
+    pub length: u64,
 }
 
 impl Items<'_> {
@@ -170,12 +170,13 @@ impl Items<'_> {
                         sampled += usize::from(!e.gaps_proved);
                         let of = format!("edge #{entity}");
                         let aspect = self.aspect(w, &of, written, &items)?;
+                        let length = w.length(e.value);
                         let item = w.add_distinct(Instance::simple(
                             "MEASURE_REPRESENTATION_ITEM",
                             vec![
                                 s("curve length measure"),
-                                Param::typed("LENGTH_MEASURE", Param::Real(e.value)),
-                                r(self.mm),
+                                Param::typed("LENGTH_MEASURE", Param::Real(length)),
+                                r(self.length),
                             ],
                         ))?;
                         let name = "independent curve length";

@@ -198,6 +198,9 @@ pub struct Origin {
     pub node: usize,
     /// Which of its faces.
     pub face: Option<FaceName>,
+    /// Taken over by a blend's face from one of the two it joins (`run`'s `joined_origins`), not the
+    /// face's own.
+    pub joined: bool,
 }
 
 /// One side of an [`Edges::Between`]: every face descended from a shape's primitives, or the faces
@@ -917,6 +920,34 @@ impl Case {
     #[must_use]
     pub fn picks(picked: &BTreeSet<(usize, Option<FaceName>)>, o: Origin) -> bool {
         picked.contains(&(o.node, None)) || (o.face.is_some() && picked.contains(&(o.node, o.face)))
+    }
+
+    /// Which of the faces with the `origins` the pick `p` moves ([`crate::push`]), by their places; none where
+    /// it takes none. A face a blend made descends from both faces it joins, so that a later `between`
+    /// reaches its edges. A named face is meant as the face itself: its blends come with it where they
+    /// follow it, and are not asked to move. They are where nothing else is left of it (row PF14414).
+    #[must_use]
+    pub fn moves<'a>(
+        &self,
+        p: Pick,
+        origins: impl IntoIterator<Item = Option<&'a BTreeSet<Origin>>>,
+    ) -> Vec<usize> {
+        let set = self.picked(p);
+        let (mut own, mut all) = (Vec::new(), Vec::new());
+        for (i, o) in origins.into_iter().enumerate() {
+            let from = || o.into_iter().flatten().filter(|&&o| Self::picks(&set, o));
+            if from().next().is_some() {
+                all.push(i);
+            }
+            if from().any(|o| !o.joined) {
+                own.push(i);
+            }
+        }
+        if own.is_empty() || matches!(p, Pick::Shape(_)) {
+            all
+        } else {
+            own
+        }
     }
 
     /// Whether the two sides `a` and `b` can pick the same face: then which side a face stands

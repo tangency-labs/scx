@@ -30,10 +30,10 @@ use scx_num::vector3d::Point3;
 use scx_surface::{Aim, Bracket};
 
 use super::{
-    ContactError, Foot, Found, Of, On, Part, Reached, Spot, check_aim, curve_rounding, piece, rims,
-    search, tops,
+    ContactError, Foot, Found, Of, On, Part, Reached, Spot, boxed, check_aim, curve_rounding, cut,
+    piece, rims, search, tops,
 };
-use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
+use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::geom::curve_foot;
 
 /// How near a curve comes to the members asked about: the least distance's bracket and the
@@ -118,8 +118,7 @@ pub fn curve_contact(
     if faces.is_empty() && edges.is_empty() {
         return Err(BodyqError::Refused(BodyqRefusal::EmptyBody).into());
     }
-    let probe = piece(Of::Probe(curve, over), Some((curve, lo, hi)))
-        .ok_or(BodyqError::Refused(BodyqRefusal::NotFinite))?;
+    let probe = whole(Of::Probe(curve, over), Some((curve, lo, hi)), budget, stop)?;
     let mut tops_b = if faces.is_empty() {
         Vec::new()
     } else {
@@ -139,8 +138,7 @@ pub fn curve_contact(
             EdgeShape::Collapsed => None,
         };
         // (an edge left out would be one the answer says nothing of)
-        let p = piece(Of::Edge(edge), span).ok_or(BodyqError::Refused(BodyqRefusal::NotFinite))?;
-        tops_b.push(Part::Piece(p));
+        tops_b.push(Part::Piece(whole(Of::Edge(edge), span, budget, stop)?));
     }
     // the faces' edges, less those asked for already
     let rims_b = || {
@@ -180,6 +178,38 @@ pub fn curve_contact(
     )
     .map(Found::probe)
     .map_err(|e| e.map(Found::probe))
+}
+
+/// The piece of `of` over the whole of `span`: in the box of its interval form, else in that of its
+/// control points. A rational curve's interval form has no box over a long range, where the
+/// interval of its weights' sum reaches zero though no weight does (issue 4939). Every span of the
+/// curve is charged to `budget`, and `stop` asked, before the control points are read.
+///
+/// # Errors
+///
+/// [`ContactError::Short`] with nothing reached when the budget runs out or `stop` is set;
+/// [`BodyqRefusal::NotFinite`] where neither box is finite.
+fn whole<'a>(
+    of: Of<'a>,
+    span: Option<(&'a Curve, f64, f64)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<super::Piece<'a>, ContactError<CurveGap>> {
+    if let Some(p) = piece(of, span) {
+        return Ok(p);
+    }
+    let none = BodyqError::Refused(BodyqRefusal::NotFinite);
+    let (c, t0, t1) = span.ok_or(none)?;
+    let paid = stop
+        .check()
+        .map_err(BodyqError::from)
+        .and_then(|()| Ok(budget.charge(c.spans_over(t0, t1) as u64)?));
+    if let Err(e) = paid {
+        let gap =
+            Bracket::new(0.0, f64::INFINITY).ok_or(BodyqError::Defect(BodyqDefect::NoBoundary))?;
+        return Err(cut(e, CurveGap { gap, witness: None }));
+    }
+    Ok(boxed(of, span, c.enclose_over(t0, t1)).ok_or(none)?)
 }
 
 /// Whether `[lo, hi]` lies in `d`.

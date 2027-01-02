@@ -358,7 +358,9 @@ pub enum BuildError {
     },
     /// Two faces on one closed surface lie on the same side of an edge they alone share: the
     /// shell is folded back on itself there, for one of them has its loops the wrong way round and
-    /// nothing says which (rows PF8246, PF9043).
+    /// nothing says which (rows PF8246, PF9043). Or the face between the two is thinner than the
+    /// document's resolution and was left out, and the two lie back to back there: a plate, a fin or a
+    /// slit that thin (#4952).
     Folded {
         /// The first face.
         face: u64,
@@ -632,7 +634,7 @@ impl fmt::Display for BuildError {
             ),
             Self::Folded { face, beside } => write!(
                 f,
-                "faces #{face} and #{beside} lie on one side of an edge they share on one closed surface"
+                "faces #{face} and #{beside} lie on each other, on one side of an edge they share"
             ),
             Self::Unfinished { face, cause } => {
                 write!(f, "the body is not valid: ")?;
@@ -1131,6 +1133,47 @@ pub enum Note {
         /// Why it was not read as a hollow.
         why: HollowDoubt,
     },
+    /// Open shells of a surface model were taken together, as they share edges or had their gaps closed
+    /// ([`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps)), and have `edges` open edges
+    /// still: they stay a surface and hold no material. Given too for one shell whose gaps were closed
+    /// in part. A caller who expects a solid finds what is missing at the open edges
+    /// ([`scx_stitch::open_edges`] of [`Built::body`]). Where they only lie on each other,
+    /// [`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps) joins them; where it was asked
+    /// for, a face is missing, or is farther off than the accuracy the file states. Where the budget
+    /// ended the search for an edge's partner, [`StitchReport::left`](scx_stitch::StitchReport::left)
+    /// in [`Built::stitch`] has that edge, with the share it had.
+    ShellsStayOpen {
+        /// The first of the shells.
+        shell: u64,
+        /// How many shells they are.
+        shells: usize,
+        /// How many edges are open: as the file writes them, or after the gaps were closed.
+        edges: usize,
+    },
+    /// Two open edges of a surface model lie on each other within the file's accuracy, and the file
+    /// writes them as two. The faces were not joined there, as the file doesn't say that they meet, and
+    /// the body stays a surface. To join them, read the file with
+    /// [`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps): faces of several shells that
+    /// close then are a solid. Names the first two found, and there may be more. Not given where the
+    /// search for them ran out of budget, nor where one edge lies on several.
+    OpenEdgesMeet {
+        /// One `EDGE_CURVE`.
+        edge: u64,
+        /// The other.
+        with: u64,
+    },
+    /// Faces of a surface model close once their gaps are closed, and bound no solid: they enclose no
+    /// volume, cross each other or hold another sheet, three or more of them meet at an edge, or one set
+    /// of them lies in another and touches its wall or doesn't face as its hollow would. The body is the sheet of all its faces, joined.
+    /// Its area and its faces can be used, its volume can't: a caller who needs a solid has to take out
+    /// or turn the faces round `face` in the program that wrote the file. Where faces close as the file
+    /// writes them and are a solid, they stay one, and the body is what it is without its gaps closed.
+    ClosedNotSolid {
+        /// The body.
+        body: u64,
+        /// A face of it where that was found; `None` where none is named.
+        face: Option<u64>,
+    },
     /// The face, on a sphere or a torus, was turned over ([`Note::TurnedFace`]) and then its shell
     /// ([`Note::TurnedShell`], or the stitch of a body sewn from its faces, which notes none), and
     /// a face that was not turned lies against the sense the file gives it. The file contradicts
@@ -1339,7 +1382,8 @@ pub enum Note {
         /// The two `VERTEX_POINT`s: the end of one use, the start of the next.
         vertices: [u64; 2],
     },
-    /// The edge's certified length is no more than the document's zone: it is no edge at the
+    /// The edge's certified length is below the body's shortest edge, the document's zone less the
+    /// rounding of its ends' coordinates (one of exactly the zone stays): it is no edge at the
     /// document's resolution, its two `VERTEX_POINT`s are one vertex, under the lower entity number, and
     /// no loop uses it. A document whose resolution is as fine as the file's keeps it. Or the
     /// edge is on a `LINE` and both its ends are at one point (one `VERTEX_POINT`, or two with
@@ -1450,6 +1494,16 @@ pub enum Note {
         /// The pairs of long edges made one (none for a face of short edges alone), or the
         /// edges that stand for the one they run along.
         pairs: usize,
+    },
+    /// The face between these two was left out as narrower than the document's zone, and they meet
+    /// there on one side of an edge. Whether they lie on each other, which would leave nothing
+    /// between them ([`BuildError::Folded`]), was not settled: there is no proof either way
+    /// within the work set aside for the question. Check the body.
+    MayLieTogether {
+        /// The one of the lower entity number.
+        face: u64,
+        /// The other.
+        beside: u64,
     },
     /// The face is two edges between the same two vertices that run alongside each other
     /// within the file's allowance (a lens wider than the zone, which the body's check finds

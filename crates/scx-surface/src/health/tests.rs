@@ -1883,6 +1883,132 @@ fn a_round_about_a_sharp_upright_is_no_pinched_row() {
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
 
+/// A ring whose tube touches its axis, the tube whole: it leaves the pole and comes back to it, so
+/// the rows beside both ends lie on the axis, a point each to a rounding. `S` is `r (1 - cos a)` off
+/// the axis, 0 at the ends alone: sound, like its quarters. Each had a `DegenerateRow`.
+#[test]
+fn the_whole_tube_of_a_ring_that_touches_its_axis_is_no_pinched_row() {
+    let mut wrong = Vec::new();
+    for r in [0.5, 3.0, 20.0] {
+        for place in [0.0, 6.0] {
+            for tilt in [Vec3::Z, Vec3::new(0.2, -0.3, 0.9)] {
+                let at = Point3::new(place, -place, 2.0 * place);
+                let frame = Frame::new(at, tilt, Vec3::X).unwrap();
+                for turn in [[0.0, 0.25], [0.3, 0.62], [0.1, 0.17], [0.05, 0.5]] {
+                    for sense in [Sense::Forward, Sense::Reversed] {
+                        let torus = Torus::horn(frame, Length::from_mm(r), sense).unwrap();
+                        let over = Extent2d::from_intervals(
+                            Extent1d::new(turn[0], turn[1]).unwrap(),
+                            Extent1d::new(0.5 - 9e-16, 1.5 + 9e-16).unwrap(),
+                        );
+                        let s = Surface::Torus(torus)
+                            .to_nurbs_about(&over, &over, 1e-6)
+                            .unwrap();
+                        let h = nurbs_health(&s);
+                        if !h.is_healthy() {
+                            wrong.push(format!(
+                                "{r} {place} {tilt:?} {turn:?} {sense:?}: {:?}",
+                                h.flaws
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// A quarter turn about `z` of the profile through `(height, radius)` points, spans of degree 2, the
+/// second row a rounding off the axis.
+fn quarter_turn(profile: &[[f64; 2]]) -> NurbsSurface<3> {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for (k, &[z, g]) in profile.iter().enumerate() {
+        let off = if k == 1 { 1e-15 } else { 0.0 };
+        points.extend([[g + off, 0.0, z], [g, g, z], [0.0, g, z]]);
+        weights.extend([1.0, h, 1.0]);
+    }
+    let spans = (profile.len() - 1) / 2;
+    let mut knots = vec![0.0; 3];
+    for k in 1..spans {
+        knots.extend([k as f64; 2]);
+    }
+    knots.extend([spans as f64; 3]);
+    NurbsSurface::new(
+        KnotVector::new(2, knots).unwrap(),
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        Net::new(profile.len(), 3, points).unwrap(),
+        Some(Net::new(profile.len(), 3, weights).unwrap()),
+    )
+    .unwrap()
+}
+
+/// Where the profile runs out and straight back at the place two of its spans meet, the wall turns
+/// over there, though it goes one way in each span: the row beside its pole keeps its flag. With the
+/// way on turned by 90 degrees instead it is a corner, and sound but for that.
+#[test]
+fn a_profile_that_turns_straight_back_between_two_spans_keeps_its_flag() {
+    let row = Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    };
+    let start = [[0.0, 0.0], [10.0, 0.0], [20.0, 10.0]];
+    for (on, flagged) in [
+        ([[15.0, 5.0], [12.0, 9.0]], true),
+        ([[15.0, 15.0], [12.0, 19.0]], false),
+        ([[30.0, 20.0], [32.0, 28.0]], false),
+    ] {
+        let profile: Vec<[f64; 2]> = start.into_iter().chain(on).collect();
+        let flaws = nurbs_health(&quarter_turn(&profile)).flaws;
+        assert_eq!(flaws.contains(&row), flagged, "{on:?}: {flaws:?}");
+    }
+}
+
+/// A wall whose two spans meet in a fold a full unit off the axis: at the middle of the row they
+/// share, the second is the first's last half backwards. Its first column alone turns there by less
+/// than half a turn, by as little as `d` is small, so the profile taken from that column says nothing
+/// of it. It is not proved, whatever `d` is, and a wall that goes on outwards there is.
+#[test]
+fn a_fold_between_two_spans_is_not_proved_from_the_first_column() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let net = |rows: &[([f64; 3], f64)]| -> Vec<Vec<([f64; 3], f64)>> {
+        rows.iter()
+            .map(|&([a, b, c], r)| {
+                vec![
+                    ([r, 0.0, a], 1.0),
+                    ([h * r, h * r, h * b], h),
+                    ([0.0, r, c], 1.0),
+                ]
+            })
+            .collect()
+    };
+    let flat = |z: f64| [z; 3];
+    for d in [0.0, 1e-5, 3e-5, 1e-4, 2e-4, 5e-4, 1e-3, 1e-2] {
+        for d in [d, -d] {
+            let rows = net(&[
+                (flat(0.0), 0.0),
+                (flat(1.0), 0.0),
+                (flat(1.0), 1.0),
+                ([1.0 + d, 1.0, 1.0 - d], 0.5),
+                (flat(0.75), 0.25),
+            ]);
+            assert!(!super::turned_from_pole(&rows, 2, 2, 2), "{d}");
+            let rows = net(&[
+                (flat(0.0), 0.0),
+                (flat(1.0), 0.0),
+                (flat(1.0), 1.0),
+                ([1.0 + d, 1.0, 1.0 - d], 1.5),
+                (flat(0.75), 1.75),
+            ]);
+            // farther off the family the second span's own proof has no room left
+            if d.abs() <= 1e-4 {
+                assert!(super::turned_from_pole(&rows, 2, 2, 2), "out {d}");
+            }
+        }
+    }
+}
+
 /// A narrow slice of the same round, `g = 0.0126` across at its top, its middle row's last point `d`
 /// back against the way the round runs: the iso lines' ends part by `t^2 g - 2 t (1 - t) d`, so
 /// one is a point at `t = 2 d / (g + 2 d)`, some `2 r t` from the pole. That is past the zone here,

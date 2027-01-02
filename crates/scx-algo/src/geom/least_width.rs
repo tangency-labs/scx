@@ -403,13 +403,28 @@ fn farthest(points: &[V], v: V) -> V {
     best.point
 }
 
-/// The cofactors of the square of `rows` and `columns` (each of one, two or three) in `m`.
-fn cofactors(m: &[V], rows: &[usize], columns: &[usize]) -> Option<[V; 3]> {
+/// The sets of one, two or three of the first `n` places, each in order: its places, and how many
+/// of the three they are.
+fn sets(n: usize) -> impl Iterator<Item = ([usize; 3], usize)> {
+    (1_u32..1 << n)
+        .filter(|s| s.count_ones() <= 3)
+        .map(move |s| {
+            let mut places = [0; 3];
+            for (place, i) in places.iter_mut().zip((0..n).filter(|i| s >> i & 1 == 1)) {
+                *place = i;
+            }
+            (places, s.count_ones() as usize)
+        })
+}
+
+/// The cofactors of the square of the first `size` (one, two or three) of `rows` and `columns` in
+/// `m`.
+fn cofactors(m: &[V], rows: [usize; 3], columns: [usize; 3], size: usize) -> Option<[V; 3]> {
     let at = |r: usize, c: usize| -> Option<f64> {
         m.get(*rows.get(r)?)?.get(*columns.get(c)?).copied()
     };
     let mut out = [[0.0; 3]; 3];
-    match rows.len() {
+    match size {
         1 => out[0][0] = 1.0,
         2 => {
             out[0] = [at(1, 1)?, -at(1, 0)?, 0.0];
@@ -424,24 +439,22 @@ fn cofactors(m: &[V], rows: &[usize], columns: &[usize]) -> Option<[V; 3]> {
     Some(out)
 }
 
-/// The answer of the game with the pay `m[row][column]`, `columns` of them: the weights of the rows
-/// whose least mean pay over the columns is greatest, and the weights of the columns whose greatest
-/// mean pay over the rows is least. The two are equal; each is found among the square parts of the
-/// game, one of which holds both, and compared by its own value, so rounding makes them a little
-/// worse and never wrong.
-fn game(m: &[V], columns: usize) -> (Vec<f64>, V) {
-    let rows = m.len();
-    let mut best_rows = (f64::NEG_INFINITY, vec![0.0; rows]);
+/// The most rows of a [`game`]: no more than three of them keep a weight, and a step of the search
+/// adds one.
+const ROWS: usize = 4;
+
+/// The answer of the game with the pay `m[row][column]`, `columns` of them and at most [`ROWS`]
+/// rows: the weights of the rows whose least mean pay over the columns is greatest, and the weights
+/// of the columns whose greatest mean pay over the rows is least. The two are equal; each is found
+/// among the square parts of the game, one of which holds both, and compared by its own value, so
+/// rounding makes them a little worse and never wrong.
+// perf: a step of a cell plays one game, so nothing here is on the heap.
+fn game(m: &[V], columns: usize) -> ([f64; ROWS], V) {
+    let mut best_rows = (f64::NEG_INFINITY, [0.0; ROWS]);
     let mut best_columns = (f64::INFINITY, [0.0; 3]);
-    let sets = |n: usize| {
-        (1_u32..1 << n)
-            .filter(|s| s.count_ones() <= 3)
-            .map(move |s| (0..n).filter(|i| s >> i & 1 == 1).collect::<Vec<usize>>())
-            .collect::<Vec<_>>()
-    };
-    for r in sets(rows) {
-        for c in sets(columns).iter().filter(|c| c.len() == r.len()) {
-            let Some(co) = cofactors(m, &r, c) else {
+    for (r, size) in sets(m.len()) {
+        for (c, _) in sets(columns).filter(|(_, n)| *n == size) {
+            let Some(co) = cofactors(m, r, c, size) else {
                 continue;
             };
             let by_row = co.map(|x| x[0] + x[1] + x[2]);
@@ -456,8 +469,8 @@ fn game(m: &[V], columns: usize) -> (Vec<f64>, V) {
                 (whole.is_finite() && w.iter().all(|x| *x >= 0.0)).then_some(w)
             };
             if let Some(w) = shares(by_row) {
-                let mut full = vec![0.0; rows];
-                for (i, w) in r.iter().zip(w) {
+                let mut full = [0.0; ROWS];
+                for (i, w) in r.iter().zip(w).take(size) {
                     if let Some(x) = full.get_mut(*i) {
                         *x = w;
                     }
@@ -473,7 +486,7 @@ fn game(m: &[V], columns: usize) -> (Vec<f64>, V) {
             }
             if let Some(w) = shares(by_column) {
                 let mut full = [0.0; 3];
-                for (j, w) in c.iter().zip(w) {
+                for (j, w) in c.iter().zip(w).take(size) {
                     if let Some(x) = full.get_mut(*j) {
                         *x = w;
                     }

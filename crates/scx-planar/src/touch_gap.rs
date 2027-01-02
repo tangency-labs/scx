@@ -192,6 +192,19 @@ impl Round {
     }
 }
 
+/// How much farther `q` is from `c` than `p` is, below 0 where it is nearer: as `(|q|^2 - |p|^2) /
+/// (|q| + |p|)`, so that what two radii of nearly one size are apart is not lost in their own rounding.
+pub(crate) fn farther(c: Point2, p: Point2, q: Point2) -> f64 {
+    let squared = |p: Point2| {
+        let v = Twofold2::between(c, p);
+        v.dot(v)
+    };
+    let (p2, q2) = (squared(p), squared(q));
+    let off = q2.minus(p2).value();
+    let by = quotient(off.abs(), p2.value().sqrt() + q2.value().sqrt());
+    if off < 0.0 { -by } else { by }
+}
+
 /// The area between the side from `s` to `e` and the two sides through `p` in its place.
 pub(crate) fn bend([s, e]: [Point2; 2], p: Point2) -> f64 {
     let det = Twofold2::between(s, e).cross(Twofold2::between(s, p));

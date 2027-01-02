@@ -360,6 +360,43 @@ fn a_spline_stored_from_lines_and_an_arc_is_the_exact_sweep() {
     near(volume(&b), PI * (25.0 + 2.5 * PI), 1e-9, "tube");
 }
 
+/// PF14310: a closed path stored as one spline that starts along an arc of 240 degrees of radius 20,
+/// its chord last, under a bar standing 30 degrees off square to the arc: the sums of the sweep along
+/// the arc and the line themselves, `3 ((4 pi / 3)(8 + 40 sqrt 3) + 120 + 8 sqrt 3)`.
+#[test]
+fn a_bar_aslant_to_a_spline_stored_from_an_arc_is_the_exact_sweep() {
+    // three spans of 80 degrees from the left end of the chord over the top, then the chord
+    let half = 2.0 * PI / 9.0;
+    let weight = fmath::cos(half);
+    let on = |k: i32| {
+        let r = if k % 2 == 0 { 20.0 } else { 20.0 / weight };
+        let (sin, cos) = fmath::sin_cos(7.0 * PI / 6.0 - half * f64::from(k));
+        [r * cos, r * sin, 0.0]
+    };
+    let mut points: Vec<[f64; 3]> = (0..7).map(on).collect();
+    points.extend([[0.0, -10.0, 0.0], on(0)]);
+    let weights = vec![1.0, weight, 1.0, weight, 1.0, weight, 1.0, 1.0, 1.0];
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let wire = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, Some(weights)).unwrap();
+    let wire = scx_curve::Curve::Nurbs(Arc::new(wire));
+    let segs = scx_paths::curve_segs(&wire, [0.0, 4.0], doc().resolution()).unwrap();
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(segs)],
+    };
+    let bar = [(0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)].map(|(x, y)| Point2::new(x, y));
+    let sides = (0..4).map(|i| Segment::line(bar[i], bar[(i + 1) % 4]));
+    let bar = Region::new(sides.collect(), vec![], doc().resolution()).unwrap();
+    // in the plane y = -10, outwards along -x
+    let [x, y, _] = on(0);
+    let plane = Frame::new(p3(x, y, 0.0), Vec3::Y, -Vec3::X).unwrap();
+    let (b, basis, stations) = sweep(&bar, &plane, &path, Shape::PLAIN).unwrap();
+    assert_eq!((basis, stations), (None, 0));
+    solid(&b);
+    let r3 = 3f64.sqrt();
+    let want = 3.0 * (4.0 * PI / 3.0 * (8.0 + 40.0 * r3) + 120.0 + 8.0 * r3);
+    near(volume(&b), want, 1e-9, "the D");
+}
+
 /// A quadratic span is read as a line only where it and its chord are within the zone of
 /// each other, at whatever coordinates: a bulge of 1 over a chord of 10 (the span's middle
 /// 0.5 off the chord) stays its Bezier near the origin and at 1e8, where the rounding of the

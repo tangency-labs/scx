@@ -1694,7 +1694,9 @@ fn written(
             Some(Condition::Leaves(leaves)) => {
                 cx.stop.check()?;
                 let zone = cx.doc.resolution().zone().mm();
-                let turned = left(&wires, &v, &made, leaves, Swell::AsAsked, zone, cx.stop)?;
+                let swell = Swell::AsAsked;
+                // (a sheet's free wall is never made again)
+                let turned = left(&wires, &v, &made, leaves, swell, false, zone, cx.stop)?;
                 Left {
                     skin: made,
                     off,

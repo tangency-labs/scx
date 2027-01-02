@@ -24,6 +24,7 @@ use std::collections::BTreeSet;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::GAUSS_LEGENDRE_5;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -31,19 +32,11 @@ use scx_nurbs::Approach;
 use scx_surface::{KeptSide, Leaving, Surface};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused};
-use super::uses::{Uses, Work};
+use super::uses::{KNOTS_A_UNIT, READ, Uses, Work, unpaid};
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
-/// Pieces of an edge's interval its arc length is summed over.
+/// The even pieces of an edge's interval its arc length is summed over, besides those its knots cut.
 const PIECES: usize = 16;
-/// The five-point Gauss-Legendre nodes on `[-1, 1]` and their weights.
-const GAUSS: [(f64, f64); 5] = [
-    (0.0, 0.568_888_888_888_888_9),
-    (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
-    (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
-    (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
-    (0.906_179_845_938_664, 0.236_926_885_056_189_1),
-];
 /// Bisection steps placing a station within a piece: the piece's interval halved to below
 /// one rounding of it.
 const BISECTIONS: usize = 60;
@@ -398,58 +391,85 @@ pub fn section_frames_outward(
     toward: Vec3,
     stations: usize,
 ) -> Result<Vec<SectionFrame>, SheetBlendError> {
-    frames_outward(body, chain, toward, stations, EndOrder::G3).map(|(_, f)| f)
-}
-
-/// [`section_frames_outward`] for a blend that holds `order`, with the face they leave: a term
-/// above that order may be that of another panel where the face's side is not determined, and is
-/// not to be read.
-pub(super) fn frames_outward(
-    body: &Brep,
-    chain: &[EdgeId],
-    toward: Vec3,
-    stations: usize,
-    order: EndOrder,
-) -> Result<(FaceId, Vec<SectionFrame>), SheetBlendError> {
     if stations < MIN_STATIONS {
         return Err(refused(SheetBlendRefusal::Stations { count: stations }));
     }
-    let toward = Some(toward)
-        .filter(|&t| finite(t))
-        .and_then(Vec3::normalized)
-        .map(Vec3::from)
-        .ok_or(refused(SheetBlendRefusal::NotFinite))?;
-    let walk = Walk::new(body, chain)?.holding(order);
-    if walk.faces.is_empty() {
-        return Err(refused(SheetBlendRefusal::NoFace));
+    if toward.normalized().is_none() || !finite(toward) {
+        return Err(refused(SheetBlendRefusal::NotFinite));
     }
-    let middle = walk.first_middle();
+    // the caller gives no budget
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut uses = Uses::new(body, &mut budget, &stop);
-    let mut best: Option<(f64, FaceId)> = None;
-    for &f in &walk.faces {
-        let Some(out) = walk
-            .stands(&mut uses, f, &middle)?
-            .and_then(|on| on.outward())
-        else {
-            continue;
-        };
-        let along = out.dot(toward);
-        if best.is_none_or(|(s, _)| along > s) {
-            best = Some((along, f));
+    let walk = Walk::paid(body, chain, &mut uses.work)?;
+    Ok(walk.outward(&mut uses, toward, stations)?.frames)
+}
+
+/// The frames of a walked chain that leaves a face outward, and what they were read from.
+pub(super) struct Outward<'b> {
+    /// The face left.
+    pub(super) face: Face<'b>,
+    /// Its first use of the chain's first edge.
+    pub(super) used: Use<'b>,
+    pub(super) stations: Vec<Station>,
+    pub(super) frames: Vec<SectionFrame>,
+}
+
+impl Walk {
+    /// [`section_frames_outward`] on this walk, for a blend that holds its order: a term above
+    /// that order may be that of another panel where the face's side is not determined, and is not
+    /// to be read. Each face asked for and each station is paid from `uses` before it is read.
+    pub(super) fn outward<'b>(
+        &self,
+        uses: &mut Uses<'b, '_>,
+        toward: Vec3,
+        stations: usize,
+    ) -> Result<Outward<'b>, SheetBlendError> {
+        if stations < MIN_STATIONS {
+            return Err(refused(SheetBlendRefusal::Stations { count: stations }));
         }
-    }
-    let (_, face) = best.ok_or(refused(SheetBlendRefusal::NoFace))?;
-    let frames: Result<_, _> = walk
-        .stations(stations)?
-        .iter()
-        .map(|s| {
-            let on = walk.on_face(body, face, s)?;
+        let toward = Some(toward)
+            .filter(|&t| finite(t))
+            .and_then(Vec3::normalized)
+            .map(Vec3::from)
+            .ok_or(refused(SheetBlendRefusal::NotFinite))?;
+        if self.faces.is_empty() {
+            return Err(refused(SheetBlendRefusal::NoFace));
+        }
+        let middle = self.first_middle();
+        let mut best: Option<(f64, FaceId)> = None;
+        for &f in &self.faces {
+            let Some(out) = self.stands(uses, f, &middle)?.and_then(|on| on.outward()) else {
+                continue;
+            };
+            let along = out.dot(toward);
+            if best.is_none_or(|(s, _)| along > s) {
+                best = Some((along, f));
+            }
+        }
+        let (_, face) = best.ok_or(refused(SheetBlendRefusal::NoFace))?;
+        let first = self
+            .runs
+            .first()
+            .ok_or(refused(SheetBlendRefusal::NoChain))?;
+        let (left, used) = uses.on(face, first.edge)?;
+        let at = self.stations_paid(stations, &mut uses.work)?;
+        let mut frames = Vec::with_capacity(at.len());
+        for s in &at {
+            let run = self.runs.get(s.run).ok_or(SheetBlendError::Defect {
+                why: "a station's run",
+            })?;
+            let (f, u) = uses.on(face, run.edge)?;
+            let on = self.on_use(run, f, u, s)?;
             let w = on.outward().ok_or(refused(SheetBlendRefusal::NoSupport))?;
-            frame_at(on.surface, on.uv, s.p, w, &on.within)
+            frames.push(frame_at(on.surface, on.uv, s.p, w, &on.within)?);
+        }
+        Ok(Outward {
+            face: left,
+            used,
+            stations: at,
+            frames,
         })
-        .collect();
-    Ok((face, frames?))
+    }
 }
 
 /// A station on a face it bounds.
@@ -489,8 +509,8 @@ pub(super) struct Run {
     pub(super) backwards: bool,
     /// The faces bounding this edge, in id order.
     faces: Vec<FaceId>,
-    /// The arc length at each piece's end, from the run's start in the chain's direction.
-    lengths: [f64; PIECES],
+    /// The pieces its arc length is summed over, from the run's start in the chain's direction.
+    pieces: Vec<Piece>,
 }
 
 /// A station of a chain: its run, the edge's parameter and the point.
@@ -593,7 +613,7 @@ impl Walk {
                 curve: curve.clone(),
                 interval: *interval,
                 backwards,
-                lengths: piece_lengths(curve, *interval, backwards),
+                pieces: pieces_of(curve, *interval, backwards, work)?,
             };
             length += run.length();
             runs.push(run);
@@ -709,19 +729,29 @@ impl Walk {
 
     /// `count` stations at even arc length, the chain's ends included.
     pub(super) fn stations(&self, count: usize) -> Result<Vec<Station>, SheetBlendError> {
+        unpaid(|work| self.stations_paid(count, work))
+    }
+
+    /// [`Walk::stations`], each paid for before it is found.
+    pub(super) fn stations_paid(
+        &self,
+        count: usize,
+        work: &mut Work<'_>,
+    ) -> Result<Vec<Station>, SheetBlendError> {
         let total = self.length();
         if !(total.is_finite() && total > 0.0) {
             return Err(refused(SheetBlendRefusal::NotFinite));
         }
-        let mut out = Vec::with_capacity(count);
+        let mut out = Vec::new();
         #[allow(clippy::cast_precision_loss)] // a count of stations
         let last = (count - 1) as f64;
         let (mut run, mut walked) = (0, 0.0);
         for i in 0..count {
+            work.charge(READ)?;
             #[allow(clippy::cast_precision_loss)] // a count of stations
             let want = total * i as f64 / last;
             while let Some(r) = self.runs.get(run) {
-                let l = r.lengths.last().copied().unwrap_or(0.0);
+                let l = r.length();
                 if walked + l < want && run + 1 < self.runs.len() {
                     walked += l;
                     run += 1;
@@ -835,21 +865,23 @@ impl Run {
 
     /// Its arc length.
     pub(super) fn length(&self) -> f64 {
-        self.lengths.last().copied().unwrap_or(0.0)
+        self.pieces.last().map_or(0.0, |p| p.length)
     }
 
     /// The arc length from its chain start to the parameter `t` ([`Run::parameter_at`]'s
-    /// inverse).
+    /// inverse), held to the run's ends.
     pub(super) fn length_to(&self, t: f64) -> f64 {
-        let mut before = 0.0;
-        for (k, &l) in self.lengths.iter().enumerate() {
-            let (a, b) = piece_ends(self.interval, self.backwards, k);
-            if (t - a) * (t - b) <= 0.0 {
-                return before + arc(&self.curve, a, t);
-            }
-            before = l;
-        }
-        before
+        let t = t.clamp(self.interval.min(), self.interval.max());
+        let passed = |p: &Piece| if self.backwards { p.end > t } else { p.end < t };
+        let k = self.pieces.partition_point(passed);
+        let (a, before) = self.piece_start(k);
+        before + arc(&self.curve, a, t)
+    }
+
+    /// Where piece `k` starts, and the arc length up to there.
+    fn piece_start(&self, k: usize) -> (f64, f64) {
+        let before = k.checked_sub(1).and_then(|k| self.pieces.get(k));
+        before.map_or_else(|| (self.chain_start(), 0.0), |p| (p.end, p.length))
     }
 
     pub(super) const fn chain_start(&self) -> f64 {
@@ -870,16 +902,10 @@ impl Run {
 
     /// The parameter `length` along the run from its chain start.
     pub(super) fn parameter_at(&self, length: f64) -> f64 {
-        let piece = self
-            .lengths
-            .iter()
-            .position(|&l| l >= length)
-            .unwrap_or(PIECES - 1);
-        let before = match piece {
-            0 => 0.0,
-            k => self.lengths.get(k - 1).copied().unwrap_or(0.0),
-        };
-        let (a, b) = piece_ends(self.interval, self.backwards, piece);
+        let last = self.pieces.len().saturating_sub(1);
+        let piece = (self.pieces.partition_point(|p| p.length < length)).min(last);
+        let (a, before) = self.piece_start(piece);
+        let b = (self.pieces.get(piece)).map_or_else(|| self.chain_end(), |p| p.end);
         let (mut lo, mut hi) = (a, b);
         for _ in 0..BISECTIONS {
             let mid = 0.5 * (lo + hi);
@@ -893,33 +919,89 @@ impl Run {
     }
 }
 
-/// Piece `k`'s parameters, in the chain's direction.
-fn piece_ends(interval: Extent1d, backwards: bool, k: usize) -> (f64, f64) {
-    let (t0, t1) = if backwards {
-        (interval.max(), interval.min())
-    } else {
-        (interval.min(), interval.max())
-    };
-    #[allow(clippy::cast_precision_loss)] // small counts
-    let at = |i: usize| t0 + (t1 - t0) * (i as f64 / PIECES as f64);
-    (at(k), at(k + 1))
+/// A piece of an edge's interval, without a knot inside.
+#[derive(Debug, Clone, Copy)]
+struct Piece {
+    /// Its end, in the chain's direction.
+    end: f64,
+    /// The arc length from the chain's start of the edge to there.
+    length: f64,
 }
 
-fn piece_lengths(curve: &Curve, interval: Extent1d, backwards: bool) -> [f64; PIECES] {
-    let mut out = [0.0; PIECES];
-    let mut sum = 0.0;
-    for (k, o) in out.iter_mut().enumerate() {
-        let (a, b) = piece_ends(interval, backwards, k);
-        sum += arc(curve, a, b);
-        *o = sum;
+/// The edge's interval in [`PIECES`] even pieces, cut also at a spline's knots: across one the
+/// speed may turn sharply, which the rule over a piece misreads, and the stations beside it would
+/// stand unevenly (#2637). The sum stays an estimate: the rule is not exact on a piece either.
+/// The knots come in the chain's order and are merged with the even ends; every
+/// [`KNOTS_A_UNIT`] knots and every [`PIECES`] pieces past the first are paid for before they are
+/// read.
+fn pieces_of(
+    curve: &Curve,
+    interval: Extent1d,
+    backwards: bool,
+    work: &mut Work<'_>,
+) -> Result<Vec<Piece>, SheetBlendError> {
+    let (min, max) = (interval.min(), interval.max());
+    let (t0, t1) = if backwards { (max, min) } else { (min, max) };
+    #[allow(clippy::cast_precision_loss)] // small counts
+    let even = |i: usize| t0 + (t1 - t0) * (i as f64 / PIECES as f64);
+    let before = |a: f64, b: f64| if backwards { a > b } else { a < b };
+    // the knots inside the interval and the curve's domain, each as often as it is repeated
+    let knots = match curve {
+        Curve::Nurbs(c) => {
+            let (low, high) = c.knot_vector().ends();
+            let all = c.knots();
+            let from = all.partition_point(|&k| k <= min.max(low));
+            let to = all.partition_point(|&k| k < max.min(high));
+            all.get(from..to).unwrap_or_default()
+        }
+        _ => &[],
+    };
+    let (mut read, mut due) = (0, KNOTS_A_UNIT);
+    let (mut out, mut from, mut length) = (Vec::new(), t0, 0.0);
+    for i in 1..=PIECES {
+        let last = even(i);
+        loop {
+            // the next knot that lies past the last end, where one stands before this even end
+            let mut end = last;
+            while read < knots.len() {
+                let at = if backwards {
+                    knots.len() - 1 - read
+                } else {
+                    read
+                };
+                if read == due {
+                    work.charge(1)?;
+                    due += KNOTS_A_UNIT;
+                }
+                let Some(&knot) = knots.get(at) else { break };
+                if !before(knot, last) {
+                    break;
+                }
+                read += 1;
+                if before(from, knot) {
+                    end = knot;
+                    break;
+                }
+            }
+            if !out.is_empty() && out.len().is_multiple_of(PIECES) {
+                work.charge(1)?;
+            }
+            length += arc(curve, from, end);
+            out.push(Piece { end, length });
+            from = end;
+            #[allow(clippy::float_cmp)] // the value itself
+            if end == last {
+                break;
+            }
+        }
     }
-    out
+    Ok(out)
 }
 
 /// The arc length from `a` to `b` (either order), by the five-point Gauss rule.
 fn arc(curve: &Curve, a: f64, b: f64) -> f64 {
     let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
-    let sum: f64 = GAUSS
+    let sum: f64 = GAUSS_LEGENDRE_5
         .iter()
         .map(|&(x, w)| w * curve.jet::<1>(m + h * x, Approach::Above).d[0].length())
         .sum();

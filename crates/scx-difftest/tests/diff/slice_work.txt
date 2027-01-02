@@ -90,8 +90,8 @@ s7-meet-equal-crossed-cylinders 43
 s7-meet-overlapping-cubes 42
 s7-planar-discs-subtract 233
 s7-planar-discs-union 233
-s7-planar-rects-intersect 14
-s7-planar-rects-union 14
+s7-planar-rects-intersect 18
+s7-planar-rects-union 22
 s7-section-cube-by-plane 90
 s7-section-cylinder-oblique 57
 s7-section-sphere-by-plane 31

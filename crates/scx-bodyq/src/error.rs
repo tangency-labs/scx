@@ -325,6 +325,13 @@ pub enum BodyqUnsupported {
         /// The face.
         face: FaceId,
     },
+    /// Where a parameter line across `face` meets one of its pcurves is not decided
+    /// ([`iso_pieces`](crate::iso_pieces), [`TrimmedFace::v_spans`](crate::TrimmedFace::v_spans)):
+    /// the curve runs a long way between two neighbouring parameters, or its speed has no bound.
+    LineUndecided {
+        /// The face.
+        face: FaceId,
+    },
     /// The pin's local search on `face` did not settle (row PF4587, the wall reading's
     /// [`medial_ball`](crate::medial_ball)): its steps ran out, or it stood where the surface's
     /// metric is singular or its partials are not finite. Local to the point asked: the
@@ -529,6 +536,7 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::Crossing { .. }) => "crossing",
             Self::Refused(BodyqRefusal::NoCommonNormal { .. }) => "no_common_normal",
             Self::Unsupported(BodyqUnsupported::ExtentUndecided { .. }) => "extent_undecided",
+            Self::Unsupported(BodyqUnsupported::LineUndecided { .. }) => "line_undecided",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
             Self::Unsupported(BodyqUnsupported::EdgeFoot { .. }) => "edge_foot",
@@ -777,6 +785,12 @@ impl fmt::Display for BodyqError {
                     "{face}: its extent along its axis was not read to the tolerance"
                 )
             }
+            Self::Unsupported(BodyqUnsupported::LineUndecided { face }) => {
+                write!(
+                    f,
+                    "{face}: where a parameter line meets its boundary is not decided"
+                )
+            }
             Self::Unsupported(BodyqUnsupported::Fitter { face, cause }) => {
                 write!(
                     f,
@@ -932,6 +946,7 @@ impl scx_brep::Located for BodyqUnsupported {
             | Self::TrimmedSpline { face, .. }
             | Self::Fitter { face, .. }
             | Self::ExtentUndecided { face }
+            | Self::LineUndecided { face }
             | Self::NotSettled { face } => face.loci(),
             Self::Probe | Self::ProbeCurve | Self::Joint { .. } | Self::JointPinched { .. } => {
                 Vec::new()

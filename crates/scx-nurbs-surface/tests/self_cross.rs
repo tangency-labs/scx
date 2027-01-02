@@ -94,6 +94,107 @@ fn a_crossing_is_found_on_any_number_of_spans() {
     }
 }
 
+/// The strands cross where the search has lines of its mesh: at `t = -0.75` and `0.75`, a quarter and
+/// three quarters of the way, and there is no point of it where the one is a little past the other. Found
+/// at every size, with the crossing beside the lines too, and along either parameter.
+#[test]
+fn a_crossing_along_lines_of_the_mesh_is_found() {
+    for a in [0.5625, 0.5626, 0.5624] {
+        let plain = sheet(a, [0.0; 3]);
+        for k in [0.01, 1.0, 10.0, 1000.0] {
+            let points = plain.points().points().iter().map(|p| p.map(|x| x * k));
+            let s = NurbsSurface::new(
+                plain.knot_vector(ParamAxis::U).clone(),
+                plain.knot_vector(ParamAxis::V).clone(),
+                Net::new(4, 2, points.collect()).unwrap(),
+                None,
+            )
+            .unwrap();
+            for s in [s.swapped(), s] {
+                let found = asked(&s).unwrap_or_else(|| panic!("{a} {k}"));
+                let [x, y, _] = s.point(found.at[0], [Approach::Above; 2]).unwrap();
+                assert!(
+                    (x * x + y * y).sqrt() < 1e-4 * k.max(1.0),
+                    "{a} {k}: {x} {y}"
+                );
+                let anywhere =
+                    s.crosses_itself_anywhere(ZONE, &mut Budget::unlimited(), &Stop::new());
+                assert!(anywhere.unwrap().is_some(), "{a} {k}");
+            }
+        }
+    }
+}
+
+/// A strip through corners, 2 high.
+fn corners(at: &[[f64; 2]]) -> NurbsSurface<3> {
+    let last = (at.len() - 1) as f64;
+    let mut knots = vec![0.0];
+    knots.extend((0..at.len()).map(|i| i as f64));
+    knots.push(last);
+    let points = at.iter().flat_map(|&[x, y]| [0.0, 2.0].map(|z| [x, y, z]));
+    let u = KnotVector::new(1, knots).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    NurbsSurface::new(u, v, Net::new(at.len(), 2, points.collect()).unwrap(), None).unwrap()
+}
+
+/// Two strands with a corner each at the origin: where both go straight on there they cross, and where
+/// both turn back to the side they came from they only touch.
+#[test]
+fn two_strands_that_touch_at_their_corners_do_not_cross() {
+    let (o, far) = ([0.0, 0.0], [3.0, 0.0]);
+    let through = [
+        [-2.0, 1.0],
+        o,
+        [2.0, -1.0],
+        far,
+        [2.0, 1.0],
+        o,
+        [-2.0, -1.0],
+    ];
+    let touching = [
+        [-2.0, 1.5],
+        o,
+        [2.0, 1.5],
+        far,
+        [2.0, -1.0],
+        o,
+        [-2.0, -1.0],
+    ];
+    for (at, crosses) in [(through, true), (touching, false)] {
+        for s in [corners(&at), corners(&at).swapped()] {
+            assert_eq!(asked(&s).is_some(), crosses, "{at:?}");
+        }
+    }
+}
+
+/// A side drawn to a point is one point of many cells that the sheet doesn't pass through: nothing is
+/// found there. The point is the top of a pointed cap that goes most of the way round.
+#[test]
+fn a_side_drawn_to_a_point_is_no_crossing() {
+    let round = [
+        [1.0, 0.0],
+        [1.0, 2.0],
+        [-2.0, 2.0],
+        [-2.0, -2.0],
+        [0.5, -2.0],
+    ];
+    let cap = |top: f64| {
+        let low = round.map(|[x, y]| [x, y, 0.0]);
+        let points = [[[0.0, 0.0, top]; 5], low].concat();
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let knots = [[0.0; 4].as_slice(), &[0.5], &[1.0; 4]].concat();
+        let v = KnotVector::new(3, knots).unwrap();
+        NurbsSurface::new(u, v, Net::new(2, 5, points).unwrap(), None).unwrap()
+    };
+    for top in [0.0, 1.0, 5.0] {
+        for s in [cap(top), cap(top).swapped()] {
+            let mut budget = Budget::unlimited();
+            let found = s.crosses_itself_anywhere(ZONE, &mut budget, &Stop::new());
+            assert_eq!(found, Ok(None), "{top}");
+        }
+    }
+}
+
 /// More spans than the search has lines for: it ends before it reads or lists anything, whichever
 /// way they run and with no work allowed.
 #[test]

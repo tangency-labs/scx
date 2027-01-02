@@ -117,8 +117,10 @@ impl NurbsSurface<3> {
     /// where the search finds none, which does not say that there is none.
     ///
     /// `budget` is charged a unit for each piece of the surface enclosed, and one for every
-    /// sixteen points of it, blocks of the mesh and pairs of blocks read; more above degree 3 by 3.
-    /// `stop` is polled at each.
+    /// sixteen points of it, blocks of the mesh, pairs of blocks read and cells whose lines' ways are
+    /// asked for; more above degree 3 by 3.
+    /// `stop` is polled once for each batch of them, before it is paid and read. A batch can be
+    /// some 8,000 points, or all cells of the mesh.
     ///
     /// # Errors
     ///

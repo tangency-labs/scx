@@ -126,8 +126,12 @@ impl NurbsCurve<3> {
 
     /// The first and last knot span that `[lo, hi]` lies in, the end ones standing for what is
     /// past the domain, and how many control points they read.
+    ///
+    /// An end that is NaN could lie anywhere: the spans go on to the domain's end on that side.
     #[must_use]
     pub fn spans_over(&self, lo: f64, hi: f64) -> (usize, usize, usize) {
+        let lo = if lo.is_nan() { f64::NEG_INFINITY } else { lo };
+        let hi = if hi.is_nan() { f64::INFINITY } else { hi };
         let first = self.knots.span_of(lo, Approach::Above);
         let last = self.knots.span_of(hi, Approach::Below).max(first);
         (first, last, last - first + self.degree() + 1)
@@ -140,9 +144,15 @@ impl NurbsCurve<3> {
     ///
     /// # Errors
     ///
-    /// As [`NurbsCurve::less`]; the knots' own cause where these spans are no knot vector.
+    /// As [`NurbsCurve::less`]; the knots' own cause where these spans are no knot vector;
+    /// [`NurbsError::ParameterNotFinite`] for an end that is NaN.
     // perf: a copy of the control points of those spans, however long the curve.
     pub fn less_over(&self, c: [f64; 3], lo: f64, hi: f64) -> Result<(Self, f64)> {
+        for parameter in [lo, hi] {
+            if parameter.is_nan() {
+                return Err(NurbsError::ParameterNotFinite { parameter });
+            }
+        }
         let (p, (first, last, _)) = (self.degree(), self.spans_over(lo, hi));
         let from = first.checked_sub(p).ok_or(MISSING_POINT)?;
         let own = self.knots.knots().get(from..=last + p + 1);
@@ -722,6 +732,44 @@ impl<const D: usize> NurbsCurve<D> {
             piece(left_knots, 0..left_count)?,
             piece(right_knots, right_from..full.points.len())?,
         ))
+    }
+
+    /// The curve on the fewest of its spans that hold `lo..hi` with a knot past each end that is
+    /// not the domain's, where that is at most half the curve; else `None`. Cutting a knot in
+    /// reads and writes the `degree` spans beside it alone, so a cut at `lo` or `hi` gives the
+    /// same bits on it as on the curve. `lo < hi`, both in the domain.
+    // perf: two searches and a copy of the spans in between. A curve cut into its pieces one by one
+    // costs its length, not the length times the pieces.
+    pub(crate) fn around(&self, lo: f64, hi: f64) -> Result<Option<Self>> {
+        let (p, knots, domain) = (self.degree(), self.knots(), self.domain());
+        let from = if lo > domain.min() {
+            knots.partition_point(|&k| k < lo).saturating_sub(p + 1)
+        } else {
+            0
+        };
+        // One past the last control point.
+        let to = if hi < domain.max() {
+            knots.partition_point(|&k| k <= hi)
+        } else {
+            self.points.len()
+        };
+        if 2 * to.saturating_sub(from) > self.points.len() {
+            return Ok(None);
+        }
+        let near = knots.get(from..=to + p).ok_or(MISSING_POINT)?;
+        let near = KnotVector::new(p, near.to_vec())?;
+        let cut = match &self.rational {
+            None => {
+                let points = self.points.get(from..to).ok_or(MISSING_POINT)?;
+                Self::new(near, points.to_vec(), None)?
+            }
+            Some(r) => {
+                let weighted = r.weighted.get(from..to).ok_or(MISSING_POINT)?;
+                let weights = r.weights.get(from..to).ok_or(MISSING_POINT)?;
+                Self::from_homogeneous(near, weighted.to_vec(), weights.to_vec())?
+            }
+        };
+        Ok(Some(cut))
     }
 
     /// The one polynomial (or rational) piece the curve is on `[a, b]`, its parameter counted
@@ -1500,6 +1548,45 @@ mod tests {
                         assert_eq!(part.point(t, side), whole.point(t, side), "{d:?} at {t}");
                     }
                 }
+            }
+        }
+    }
+
+    /// An end that is NaN could lie anywhere: the spans go on to the domain's end on that side,
+    /// and no curve is cut there. An infinite end is past the domain as any other.
+    #[test]
+    fn the_spans_over_a_range_with_an_end_that_is_not_finite() {
+        let (nan, inf) = (f64::NAN, f64::INFINITY);
+        let c = [1.0e4, -7.0e3, 0.1];
+        for d in curves(0x4074).into_iter().filter(|d| !has_break(d)) {
+            let n = ours(&d);
+            let e = n.domain();
+            let mid = f64::midpoint(e.min(), e.max());
+            let (below, above) = (e.min() - 1.0, e.max() + 1.0);
+            for (lo, hi, as_from) in [
+                (nan, mid, (below, mid)),
+                (mid, nan, (mid, above)),
+                (nan, nan, (below, above)),
+            ] {
+                let want = n.spans_over(as_from.0, as_from.1);
+                assert_eq!(n.spans_over(lo, hi), want, "{d:?} over {lo}, {hi}");
+                assert!(matches!(
+                    n.less_over(c, lo, hi),
+                    Err(NurbsError::ParameterNotFinite { parameter }) if parameter.is_nan()
+                ));
+            }
+            for (lo, hi, as_from) in [
+                (-inf, mid, (below, mid)),
+                (mid, inf, (mid, above)),
+                (-inf, inf, (below, above)),
+                (-inf, -inf, (below, below)),
+                (inf, inf, (above, above)),
+            ] {
+                let want = n.spans_over(as_from.0, as_from.1);
+                assert_eq!(n.spans_over(lo, hi), want, "{d:?} over {lo}, {hi}");
+                let (part, off) = n.less_over(c, lo, hi).unwrap();
+                assert_eq!(part, n.less_over(c, as_from.0, as_from.1).unwrap().0);
+                assert_eq!(off, inf);
             }
         }
     }

@@ -27,6 +27,7 @@ use scx_num::domain::Clamp;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::{Ivl, cmax, norm3_upper};
 use scx_num::units::Accuracy;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -520,121 +521,209 @@ fn nurbs_joined(
     Ok((n, None))
 }
 
-/// A clamped spline surface whose first and last control lines along one parameter are the
+/// Which of a spline surface's two ways [`closed_within`] may close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ends {
+    /// One, where the surface doesn't meet itself the other way too: the rule of 0.8.0.
+    OneWay,
+    /// Each that meets itself.
+    Each {
+        /// Whether a surface was read otherwise than 0.8.0 did: one that meets itself both ways was
+        /// closed, or one left open whose move is over the accuracy by no more than its rounding.
+        since_0_8: bool,
+    },
+}
+
+impl Ends {
+    /// Each way, and nothing read otherwise yet.
+    pub const EACH: Self = Self::Each { since_0_8: false };
+}
+
+/// A clamped spline surface whose first and last control lines along a parameter are the
 /// same to within `accuracy` but not exactly (a file closing a surface on itself to its own
 /// uncertainty, not to the last digit), with those two lines made one, their mean in
-/// homogeneous form: the surface moves by at most half the gap, plus half a weight difference
-/// over the least weight across the net's size, and closes on itself, so a face on it reads as
-/// on any closed surface. Returned with that bound where it is within `accuracy` and the
-/// surface is wider than ten times it across that parameter (the pin's
-/// `topology::closed_within`); a surface meeting itself both ways, one already closed, or one
-/// that does not meet is returned as it was, with its periods, and no bound.
+/// homogeneous form: it closes on itself, so a face on it reads as on any closed surface. Returned
+/// with a bound on how far the surface as it is stored lies from the one given ([`moved`]), where
+/// that is within `accuracy` and the surface is wider than ten times it across that parameter (the
+/// pin's `topology::closed_within`).
+///
+/// A ring meets itself both ways. Where it isn't closed to rounding both ways already, each is
+/// closed so, as `ends` allows (#4953), and the bound is that of the two together. A surface already
+/// closed, one that doesn't meet, or one that would move farther than `accuracy` is returned as it
+/// was, with its periods, and no bound.
 fn closed_within(
     n: NurbsSurface<3>,
     accuracy: Accuracy,
+    ends: &mut Ends,
 ) -> Result<(NurbsSurface<3>, Option<Length>), NotMade> {
-    let bad = |e| surface_err(SurfaceError::Nurbs(e));
     let tol = accuracy.length().mm();
-    let (points, given_weights) = (n.points().clone(), n.weights().cloned());
-    let (rows, cols) = (points.nrows(), points.ncols());
-    let weight = |i: usize, j: usize| {
-        given_weights
-            .as_ref()
-            .and_then(|w| w.get(i, j))
-            .copied()
-            .unwrap_or(1.0)
+    let [u, v] = [ParamAxis::U, ParamAxis::V].map(|axis| meets(&n, axis, tol));
+    let n = n.with_periods();
+    let open = |axis: ParamAxis| n.period(axis).is_none();
+    let closed = match (u, v, *ends) {
+        (true, false, _) if open(ParamAxis::U) => closed_along(&n, ParamAxis::U)?,
+        (false, true, _) if open(ParamAxis::V) => closed_along(&n, ParamAxis::V)?,
+        // The corners are the ends of both: the lines across `v` are still one after the
+        // first is closed, and stay so, as two equal rows have equal means.
+        (true, true, Ends::Each { .. }) if open(ParamAxis::U) || open(ParamAxis::V) => {
+            closed_along(&closed_along(&n, ParamAxis::U)?, ParamAxis::V)?
+        }
+        _ => return Ok((n, None)),
+    }
+    .with_periods();
+    let by = moved(&n, &closed);
+    if let Ends::Each { since_0_8 } = ends {
+        let within = by <= tol;
+        *since_0_8 |= within == (u && v);
+        if !within {
+            return Ok((n, None));
+        }
+    }
+    Ok((closed, Some(Length::from_mm(by))))
+}
+
+/// A bound on the distance between `was` and `now` at each parameter, two surfaces on the same
+/// knots whose nets differ: of the numbers stored, rounded up.
+///
+/// With homogeneous controls `A`, `w` and `B`, `v` and the basis `N`, and `S` the first surface's
+/// point, the second less the first is `sum N (B - A - S (v - w)) / sum N v`. With any point `C`
+/// for each control, `B - A - S (v - w) = (B - A - C (v - w)) + (C - S) (v - w)`, so the distance is at
+/// most the largest `(|B - A - C (v - w)| + |C - S| |v - w|) / v`. `C` is the second net's own point,
+/// and `S` and `C` lie in the box of both nets.
+fn moved(was: &NurbsSurface<3>, now: &NurbsSurface<3>) -> f64 {
+    /// `f` of each two coordinates.
+    fn each<A, B, C>([a, b, c]: [A; 3], [x, y, z]: [B; 3], f: impl Fn(A, B) -> C) -> [C; 3] {
+        [f(a, x), f(b, y), f(c, z)]
+    }
+    // A rational surface stores its points and their products with the weights: each holds both.
+    let net = |s: &NurbsSurface<3>| -> Vec<([Ivl; 3], f64)> {
+        let plain = s.points().points().iter();
+        match (s.weights(), s.weighted_points()) {
+            (Some(ws), Some(hs)) => plain
+                .zip(ws.points())
+                .zip(hs.points())
+                .map(|((&p, &w), &h)| {
+                    let both = |p, h| Ivl::from(p).mul_ulp(Ivl::from(w)).hull(Ivl::from(h));
+                    (each(p, h, both), w)
+                })
+                .collect(),
+            _ => plain.map(|p| (p.map(Ivl::from), 1.0)).collect(),
+        }
     };
-    // The control net's size: no point of the surface lies farther than it from a control point.
-    let size = Extent3d::hull(points.points().iter().map(|&p| Point3::from(p)))
-        .map_or(f64::INFINITY, |b| b.size().length());
-    let least_weight = given_weights.as_ref().map_or(1.0, |w| {
-        w.points().iter().copied().fold(f64::INFINITY, f64::min)
+    let (a, b) = (net(was), net(now));
+    let at = now.points().points();
+    let first = a.iter().map(|&(x, w)| x.map(|x| x.div_ulp(Ivl::from(w))));
+    let held = first
+        .chain(at.iter().map(|p| p.map(Ivl::from)))
+        .reduce(|h, p| each(h, p, Ivl::hull));
+    let size = held.map_or(0.0, |h| {
+        norm3_upper(h.map(|x| Ivl::from(x.hi).sub_ulp(Ivl::from(x.lo)).mag()))
     });
+    let mut most = 0.0_f64;
+    for ((&(x, w), &(y, v)), &c) in a.iter().zip(&b).zip(at) {
+        let more = Ivl::difference(v, w);
+        let mut off = each(y, x, Ivl::sub_ulp);
+        if more.mag() > 0.0 {
+            off = each(off, c, |d, c| d.sub_ulp(Ivl::from(c).mul_ulp(more)));
+        }
+        let far = Ivl::from(norm3_upper(off.map(Ivl::mag)));
+        let turned = Ivl::from(more.mag()).mul_ulp(Ivl::from(size));
+        most = cmax(most, far.add_ulp(turned).div_ulp(Ivl::from(v)).hi);
+    }
+    most
+}
+
+/// Whether the two end lines of `n` across `axis` are within `tol` of each other and not one
+/// already, the surface is wider than ten times `tol` there, and moves no farther than `tol` where the
+/// two are made their mean, but for the rounding ([`moved`]).
+fn meets(n: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
+    let (points, given) = (n.points(), n.weights());
+    let (rows, cols) = (points.nrows(), points.ncols());
     // The point and weight `k` along line `i` across `axis`.
-    let at = |axis: ParamAxis, i: usize, k: usize| {
+    let at = |i: usize, k: usize| {
         let (r, c) = match axis {
             ParamAxis::U => (i, k),
             ParamAxis::V => (k, i),
         };
-        points.get(r, c).map(|p| (Point3::from(*p), weight(r, c)))
+        let w = given.and_then(|w| w.get(r, c)).copied().unwrap_or(1.0);
+        points.get(r, c).map(|p| (Point3::from(*p), w))
     };
-    // How far apart the two end lines across `axis` lie, and the bound on the surface's move
-    // were they made their mean, where they meet within the accuracy.
-    let meets = |axis: ParamAxis| -> Option<(f64, f64)> {
-        let (lines, along) = match axis {
-            ParamAxis::U => (rows, cols),
-            ParamAxis::V => (cols, rows),
+    let (lines, along) = match axis {
+        ParamAxis::U => (rows, cols),
+        ParamAxis::V => (cols, rows),
+    };
+    let Some(last) = lines.checked_sub(1) else {
+        return false;
+    };
+    let (mut gap, mut width, mut weights) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for k in 0..along {
+        let (Some((p, wp)), Some((q, wq)), Some((m, _))) =
+            (at(0, k), at(last, k), at(lines / 2, k))
+        else {
+            return false;
         };
-        let last = lines.checked_sub(1)?;
-        let (mut gap, mut width, mut weights) = (0.0_f64, 0.0_f64, 0.0_f64);
-        for k in 0..along {
-            let ((p, wp), (q, wq), (m, _)) =
-                (at(axis, 0, k)?, at(axis, last, k)?, at(axis, lines / 2, k)?);
-            gap = gap.max(p.distance(q));
-            width = width.max(p.distance(m));
-            weights = weights.max((wp - wq).abs());
-        }
-        // The mean moves each control point by half the gap, so the surface by no more (its
-        // points are convex combinations of them); halving a weight difference moves it by at
-        // most half of it times the net's size over its least weight.
-        let moved = 0.5 * gap + 0.5 * weights * size / least_weight;
-        (gap > 0.0 && gap <= tol && width > 10.0 * tol && moved <= tol).then_some((gap, moved))
-    };
-    let (axis, moved) = match (meets(ParamAxis::U), meets(ParamAxis::V)) {
-        (Some((_, m)), None) => (ParamAxis::U, m),
-        (None, Some((_, m))) => (ParamAxis::V, m),
-        _ => return Ok((n.with_periods(), None)),
-    };
-    let n = n.with_periods();
-    if n.period(axis).is_some() {
-        return Ok((n, None));
+        gap = gap.max(p.distance(q));
+        width = width.max(p.distance(m));
+        weights = weights.max((wp - wq).abs());
     }
-    // The homogeneous net, its two end lines across `axis` set to their mean.
+    if !(gap > 0.0 && gap <= tol && width > 10.0 * tol) {
+        return false;
+    }
+    // The control net's size: no point of the surface lies farther than it from a control point.
+    let size = Extent3d::hull(points.points().iter().map(|&p| Point3::from(p)))
+        .map_or(f64::INFINITY, |b| b.size().length());
+    let least_weight = given.map_or(1.0, |w| {
+        w.points().iter().copied().fold(f64::INFINITY, f64::min)
+    });
+    // The mean moves each control point by half the gap, so the surface by no more (its
+    // points are convex combinations of them); halving a weight difference moves it by at
+    // most half of it times the net's size over its least weight.
+    0.5 * gap + 0.5 * weights * size / least_weight <= tol
+}
+
+/// `n` with its two end lines across `axis` set to their mean, in homogeneous form.
+fn closed_along(n: &NurbsSurface<3>, axis: ParamAxis) -> Result<NurbsSurface<3>, NotMade> {
+    let bad = |e| surface_err(SurfaceError::Nurbs(e));
+    let (rows, cols) = (n.points().nrows(), n.points().ncols());
+    let h = |r: usize, c: usize| {
+        let w = (n.weights().and_then(|w| w.get(r, c)))
+            .copied()
+            .unwrap_or(1.0);
+        match n.weighted_points() {
+            Some(h) => h.get(r, c).map(|&p| (p, w)),
+            None => n.points().get(r, c).map(|&p| (p, w)),
+        }
+    };
     let mut weighted: Vec<[f64; 3]> = Vec::with_capacity(rows * cols);
     let mut weights: Vec<f64> = Vec::with_capacity(rows * cols);
     for i in 0..rows {
         for j in 0..cols {
-            let (end, other) = match axis {
-                ParamAxis::U if i == 0 || i + 1 == rows => (true, (rows - 1 - i, j)),
-                ParamAxis::V if j == 0 || j + 1 == cols => (true, (i, cols - 1 - j)),
-                _ => (false, (i, j)),
+            let other = match axis {
+                ParamAxis::U if i == 0 || i + 1 == rows => h(rows - 1 - i, j),
+                ParamAxis::V if j == 0 || j + 1 == cols => h(i, cols - 1 - j),
+                _ => None,
             };
-            let h = |(r, c): (usize, usize)| {
-                let w = weight(r, c);
-                points
-                    .get(r, c)
-                    .map(|p| ([p[0] * w, p[1] * w, p[2] * w], w))
-            };
-            let Some((p, w)) = h((i, j)) else {
-                return Ok((n, None));
-            };
-            let (p, w) = match (end, h(other)) {
-                (true, Some((q, v))) => (
-                    [
-                        0.5 * (p[0] + q[0]),
-                        0.5 * (p[1] + q[1]),
-                        0.5 * (p[2] + q[2]),
-                    ],
-                    0.5 * (w + v),
-                ),
-                _ => (p, w),
+            let (p, w) = match (h(i, j), other) {
+                (Some(([a, b, c], w)), Some(([d, e, f], v))) => {
+                    let mean = [0.5 * (a + d), 0.5 * (b + e), 0.5 * (c + f)];
+                    (mean, 0.5 * (w + v))
+                }
+                (Some(own), None) => own,
+                (None, _) => return Ok(n.clone()),
             };
             weighted.push(p);
             weights.push(w);
         }
     }
-    let (u, v) = (
-        n.knot_vector(ParamAxis::U).clone(),
-        n.knot_vector(ParamAxis::V).clone(),
-    );
+    let knots = |axis| n.knot_vector(axis).clone();
+    let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
     let weighted = Net::new(rows, cols, weighted).map_err(bad)?;
-    let closed = if n.is_rational() {
+    if n.is_rational() {
         NurbsSurface::from_homogeneous(u, v, weighted, Net::new(rows, cols, weights).map_err(bad)?)
     } else {
         NurbsSurface::new(u, v, weighted, None)
     }
-    .map_err(bad)?;
-    Ok((closed.with_periods(), Some(Length::from_mm(moved))))
+    .map_err(bad)
 }
 
 /// A clamped spline surface with each side whose control points lie within `accuracy` of
@@ -748,6 +837,8 @@ pub struct Recognize<'a> {
     /// The face's edges that may run round the end of a spline that nearly closes to a point
     /// ([`Rim`]): the end one may run round is a rim, and is made no pole.
     pub rims: Vec<Rim>,
+    /// Which ways a spline whose ends nearly meet may be closed, and whether a ring was.
+    pub ends: Ends,
     /// The hull of the solid the surface bounds, where one is known: a spline is then read as a
     /// plane only where that moves it little beside the hull's width across the plane
     /// ([`Hull::dwarfs`]). `None` where none is, and nothing is asked.
@@ -1044,7 +1135,7 @@ pub(crate) fn cornered_by(
             let (n, joined) = nurbs_joined(b, Some(rec.accuracy))?;
             // Breaks joined within the allowance move it by their bound (PF1637).
             let joined = joined.map(|j| j.moved).filter(|m| m.mm() > 0.0);
-            let (n, closed) = closed_within(n, rec.accuracy)?;
+            let (n, closed) = closed_within(n, rec.accuracy, &mut rec.ends)?;
             // A side only close to a point is an exact pole before anything is measured on it.
             let (n, poled) = poles_within(n, rec.accuracy, corners, &rec.rims)?;
             let n = marked(n);
@@ -1555,22 +1646,140 @@ mod tests {
     #[test]
     fn a_spline_surface_whose_ends_meet_within_the_accuracy_is_closed() {
         let tol = accuracy(1e-3);
-        let (closed, moved) = closed_within(square_tube(1e-5, 1.0), tol).unwrap();
+        let (closed, moved) =
+            closed_within(square_tube(1e-5, 1.0), tol, &mut Ends::EACH.clone()).unwrap();
         assert_eq!(closed.period(ParamAxis::U), Some(4.0));
         assert_eq!(closed.period(ParamAxis::V), None);
-        assert_eq!(moved, Some(Length::from_mm(5e-6)));
+        let moved = moved.unwrap().mm();
+        assert!(
+            (5e-6..5e-6 * (1.0 + 1e-14)).contains(&moved),
+            "rounded up: {moved}"
+        );
         let p = closed.points();
         assert_eq!(p.row(0), p.row(4));
         assert!(
             (p.get(0, 0).unwrap()[0] - 5e-6).abs() < 1e-15,
             "the mean of the two rows"
         );
-        let (exact, moved) = closed_within(square_tube(0.0, 1.0), tol).unwrap();
+        let (exact, moved) =
+            closed_within(square_tube(0.0, 1.0), tol, &mut Ends::EACH.clone()).unwrap();
         assert_eq!((exact.period(ParamAxis::U), moved), (Some(4.0), None));
-        let (far, moved) = closed_within(square_tube(1e-2, 1.0), tol).unwrap();
+        let (far, moved) =
+            closed_within(square_tube(1e-2, 1.0), tol, &mut Ends::EACH.clone()).unwrap();
         assert_eq!((far.period(ParamAxis::U), moved), (None, None));
-        let (weighed, moved) = closed_within(square_tube(1e-5, 2.0), tol).unwrap();
+        let (weighed, moved) =
+            closed_within(square_tube(1e-5, 2.0), tol, &mut Ends::EACH.clone()).unwrap();
         assert_eq!((weighed.period(ParamAxis::U), moved), (None, None));
+    }
+
+    /// A ring of 4 and 1 whose end rows are `round` apart one way and `tube` the other, a polyhedron
+    /// of 4 by 4.
+    fn square_ring([round, tube]: [f64; 2]) -> NurbsSurface<3> {
+        let turn = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let mut points = Vec::new();
+        for (i, [x, y]) in turn.into_iter().enumerate() {
+            for (j, [r, z]) in turn.into_iter().enumerate() {
+                let off = if i == 4 { round } else { 0.0 } + if j == 4 { tube } else { 0.0 };
+                points.push([(4.0 + r) * x, (4.0 + r) * y, z + off]);
+            }
+        }
+        NurbsSurface::new(knots(), knots(), Net::new(5, 5, points).unwrap(), None).unwrap()
+    }
+
+    /// A ring is closed both ways where the two moves together are within the accuracy (#4953), by 0.8.0's
+    /// rule neither way; one closed already both ways is left as it is.
+    #[test]
+    fn a_ring_whose_ends_meet_within_the_accuracy_is_closed_both_ways() {
+        let tol = accuracy(1e-3);
+        let (both, neither) = ([Some(4.0); 2], [None; 2]);
+        for (gaps, want, moves) in [
+            ([1e-5, 2e-5], both, Some(1.5e-5)),
+            ([1e-5, 0.0], both, Some(5e-6)),
+            ([0.0, 1e-5], both, Some(5e-6)),
+            ([0.0, 0.0], both, None),
+            ([9.9e-4, 9.8e-4], both, Some(9.85e-4)),
+            ([2e-3, 1e-5], [None, Some(4.0)], Some(5e-6)),
+            ([2e-3, 2e-3], neither, None),
+        ] {
+            let mut ends = Ends::EACH;
+            let (n, moved) = closed_within(square_ring(gaps), tol, &mut ends).unwrap();
+            let periods = [ParamAxis::U, ParamAxis::V].map(|a| n.period(a));
+            assert_eq!(periods, want, "{gaps:?}");
+            let moved = moved.map(Length::mm);
+            assert_eq!(moved.is_some(), moves.is_some(), "{gaps:?}");
+            let off = moved.unwrap_or(0.0) - moves.unwrap_or(0.0);
+            assert!(off.abs() < 1e-12, "{gaps:?}: {moved:?}");
+            let ring = gaps.iter().all(|&g| g > 0.0 && g < 2e-3);
+            assert_eq!(ends, Ends::Each { since_0_8: ring }, "{gaps:?}");
+        }
+        let old = &mut Ends::OneWay;
+        let (n, moved) = closed_within(square_ring([1e-5, 1e-5]), tol, old).unwrap();
+        assert_eq!((n.period(ParamAxis::U), moved), (None, None));
+    }
+
+    /// The bound said is no less than what the net stored moved, rounding and all, a thousand from the
+    /// origin, where a coordinate's own spacing shows, and no more than the accuracy: also where the two
+    /// gaps together are the accuracy itself and no room is left for the rounding.
+    #[test]
+    fn a_ring_moves_no_farther_than_is_said() {
+        let d = 1000.0_f64.next_up() - 1000.0;
+        let g = 87_960_934.0 * d;
+        let mut closed = [0; 2];
+        for gaps in [
+            [g, g - d],
+            [g, g],
+            [g - 4.0 * d; 2],
+            [g / 2.0, g / 4.0],
+            [g, 3.0 * d],
+            [d, d],
+        ] {
+            for weight in [None, Some(0.1), Some(1.0), Some(3.7)] {
+                for slope in [0.0, 1e-9] {
+                    let ring = square_ring(gaps);
+                    let up = ring.points().clone().map(|p| [p[0], p[1], p[2] + 1000.0]);
+                    let knots = |a| ring.knot_vector(a).clone();
+                    let weights = weight.map(|w| {
+                        let ws = (0..25).map(|k| w * (1.0 + slope * f64::from(k / 5)));
+                        Net::new(5, 5, ws.collect()).unwrap()
+                    });
+                    let n =
+                        NurbsSurface::new(knots(ParamAxis::U), knots(ParamAxis::V), up, weights)
+                            .unwrap();
+                    let what = format!("{gaps:?} {weight:?} {slope}");
+                    let mut ends = Ends::EACH;
+                    let (now, moved) = closed_within(n.clone(), accuracy(g), &mut ends).unwrap();
+                    closed[usize::from(moved.is_some())] += 1;
+                    let Some(moved) = moved.map(Length::mm) else {
+                        assert_eq!(now.points(), n.points(), "{what}");
+                        continue;
+                    };
+                    assert!(moved <= g, "{what}: {moved}");
+                    for k in 0..=16 {
+                        for l in 0..=16 {
+                            let at = [f64::from(k) / 4.0, f64::from(l) / 4.0];
+                            let on = |s: &NurbsSurface<3>| {
+                                Point3::from(s.point(at, [Approach::Above; 2]).unwrap())
+                            };
+                            let corner = k % 4 == 0 && l % 4 == 0;
+                            // Between the corners the evaluation's own rounding is in the reading.
+                            let room = if corner && weight.is_none() {
+                                0.0
+                            } else {
+                                4.0 * d
+                            };
+                            let off = on(&n).distance(on(&now));
+                            assert!(off <= moved + room, "{what} {at:?}: {off} past {moved}");
+                        }
+                    }
+                    for (p, q) in n.points().points().iter().zip(now.points().points()) {
+                        let off = Point3::from(*p).distance(Point3::from(*q));
+                        assert!(slope > 0.0 || off <= moved, "{what}: {off} past {moved}");
+                    }
+                }
+            }
+        }
+        assert!(closed[0] >= 8 && closed[1] >= 16, "{closed:?}");
     }
 
     /// A fan narrowing to a point at v = 1, degree 2 along u and 1 along v, whose last
@@ -1830,6 +2039,7 @@ mod tests {
             accuracy: accuracy(acc),
             kind: KIND,
             rims: Vec::new(),
+            ends: Ends::EACH,
             hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
@@ -2018,6 +2228,7 @@ mod tests {
             accuracy: accuracy(1e-3),
             kind: KIND,
             rims: Vec::new(),
+            ends: Ends::EACH,
             hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
@@ -2180,6 +2391,7 @@ mod tests {
             accuracy: accuracy(acc),
             kind: KIND,
             rims: Vec::new(),
+            ends: Ends::EACH,
             hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
@@ -2217,6 +2429,7 @@ mod tests {
             accuracy: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
             kind: KIND,
             rims: Vec::new(),
+            ends: Ends::EACH,
             hull: None,
             budget: &mut budget,
             stop: &Stop::new(),
@@ -2478,6 +2691,7 @@ mod tests {
                 accuracy: accuracy(TOL),
                 kind: KIND,
                 rims: Vec::new(),
+                ends: Ends::EACH,
                 hull: None,
                 budget: &mut budget,
                 stop: &Stop::new(),
@@ -2548,6 +2762,7 @@ mod tests {
             accuracy: accuracy(acc),
             kind: KIND,
             rims: Vec::new(),
+            ends: Ends::EACH,
             hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
@@ -2651,6 +2866,7 @@ mod tests {
                 accuracy: accuracy(1e-3),
                 kind: KIND,
                 rims: Vec::new(),
+                ends: Ends::EACH,
                 hull: None,
                 budget: &mut Budget::unlimited(),
                 stop: &Stop::new(),

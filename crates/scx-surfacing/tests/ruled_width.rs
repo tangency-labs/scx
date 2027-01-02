@@ -13,8 +13,8 @@
 )]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
@@ -27,6 +27,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_stitch::{Want, stitch};
+use scx_surfacing::law::law_extend;
 use scx_surfacing::ruled::{
     Corners, MeasuredFold, Ruled, RuledStrip, Rulings, StripError, StripRefusal, StripUnsupported,
     far_handles, fold_measured, ruled_strip,
@@ -645,6 +646,35 @@ fn listed_handles_make_the_same_strip() {
     }
 }
 
+/// The same off an edge whose bend jumps, where the rulings' ends go straight on at the joint and where
+/// a slanted reference turns them by 4.3 degrees: the list finds the knots of the strip it is from.
+#[test]
+fn listed_handles_find_their_knots_where_the_bend_jumps() {
+    let (b, face, top) = wall(&jumping(), 20.0);
+    let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
+    let slanted = Rulings::Angle {
+        angle: 0.7,
+        reference: Some(Vec3::new(0.3, 0.2, 1.0)),
+    };
+    for rulings in [Rulings::Normal, slanted] {
+        let r = strip(2.0, rulings, face);
+        let handles = with_cx(|cx| far_handles(&b, &[edge], &r, cx)).unwrap();
+        let given = RuledStrip {
+            handles,
+            ..r.clone()
+        };
+        let [fitted, kept] = [&r, &given].map(|r| {
+            let made = with_cx(|cx| ruled_strip(&b, &[edge], r, cx)).unwrap();
+            let Curve::Nurbs(far) = far_edge(&made.done.body, &top).0 else {
+                panic!("a spline")
+            };
+            far
+        });
+        assert_eq!(fitted.knots(), kept.knots(), "{rulings:?}");
+        assert_eq!(fitted.points(), kept.points(), "{rulings:?}");
+    }
+}
+
 /// A round bar cut off by the plane `z = 10 + x / 2`: its cut edge is an ellipse round it, closed.
 fn cut_bar() -> (Brep, FaceId, FaceId, Vec<EdgeId>) {
     let mm = |x: f64| Length::from_mm(x);
@@ -771,11 +801,10 @@ fn a_strip_off_a_closed_edge_is_as_wide_as_asked_all_round() {
     );
 }
 
-/// An edge whose bend jumps at a joint (a knot repeated once less than its degree), and the wavy
-/// one far from the origin: the far curve follows there too.
-#[test]
-fn a_jump_of_bend_and_a_place_far_out_change_nothing() {
-    let jump = plane_curve(
+/// An edge whose bend jumps from a radius of 17.8 to 4.96 at a joint (a knot held twice, once less
+/// than its degree).
+fn jumping() -> NurbsCurve<3> {
+    plane_curve(
         &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0],
         &[
             [0.0, 0.0],
@@ -785,7 +814,272 @@ fn a_jump_of_bend_and_a_place_far_out_change_nothing() {
             [32.0, 14.0],
             [33.0, 28.0],
         ],
+    )
+}
+
+/// The horseshoe of #4796: a spline through nine points, bent alike on both sides of each of its
+/// joints and held there as often as its degree. Its other half is this one mirrored.
+fn horseshoe() -> NurbsCurve<3> {
+    let half = [
+        [-12.0, 27.8],
+        [-8.02817010373699, 23.3888624224983],
+        [-4.056340207473981, 18.977724844996597],
+        [-5.0, 14.6],
+        [-5.381310013572836, 12.831067665185312],
+        [-6.565207373303888, 11.067590867459906],
+        [-7.7, 9.2],
+        [-10.289840628952204, 4.937756315098967],
+        [-12.623919020135318, 0.13323399812400183],
+        [-11.3, -4.1],
+        [-9.97520957911205, -8.336020303959884],
+        [-4.987604789556025, -12.0],
+        [0.0, -12.0],
+    ];
+    let other = half.iter().rev().skip(1).map(|p| [-p[0], p[1]]);
+    let points: Vec<_> = half.iter().copied().chain(other).collect();
+    let mut knots = vec![0.0; 4];
+    for t in [
+        1.0,
+        1.4040757236801762,
+        2.3262633566814492,
+        3.2490579716697208,
+        4.171852586657993,
+        5.0940402196592665,
+        5.498115943339443,
+    ] {
+        knots.extend([t; 3]);
+    }
+    knots.extend([6.498115943339445; 4]);
+    plane_curve(&knots, &points)
+}
+
+/// The least radius of `c` before and after each of its knots and at `parts` places of each span.
+fn least_radius(c: &NurbsCurve<3>, parts: u32) -> f64 {
+    let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|(t, _)| t).collect();
+    let mut least = f64::INFINITY;
+    for w in breaks.windows(2) {
+        for q in 0..=parts {
+            let t = (w[0] + (w[1] - w[0]) * f64::from(q) / f64::from(parts)).min(w[1]);
+            let side = if q == parts {
+                scx_nurbs::Approach::Below
+            } else {
+                scx_nurbs::Approach::Above
+            };
+            let [_, v, a] = c.derivs::<3>(t, side).unwrap().map(Vec3::from);
+            let l = v.length();
+            least = least.min(l * l * l / v.cross(a).length());
+        }
+    }
+    least
+}
+
+/// The far edge of a strip off an edge with joints has no spans too short for its control points, so
+/// the full check finds nothing (#4796): at a joint the edge runs smoothly through (the horseshoe),
+/// at one its bend jumps at, and at one held once.
+#[test]
+fn a_far_edge_has_no_false_corner_at_a_joint() {
+    // what is left of the least radius on the inside of the bend, worked out from the edge itself
+    let left = |foot: &NurbsCurve<3>, d: f64, flip: bool| {
+        let side = if flip { -1.0 } else { 1.0 };
+        let n = 4000 * foot.knot_vector().breakpoints().count();
+        let domain = foot.domain();
+        let far = (0..=n).map(|i| {
+            let t = domain.min() + (domain.max() - domain.min()) * i as f64 / n as f64;
+            let at = |s| {
+                let [_, v, a] = foot.derivs::<3>(t, s).unwrap();
+                let speed = v[0].hypot(v[1]);
+                let bend = (v[0] * a[1] - v[1] * a[0]) / (speed * speed * speed);
+                (1.0 / bend + side * d).abs()
+            };
+            at(scx_nurbs::Approach::Above).min(at(scx_nurbs::Approach::Below))
+        });
+        far.fold(f64::INFINITY, f64::min)
+    };
+    for (name, foot, strips) in [
+        (
+            "horseshoe",
+            horseshoe(),
+            &[(6.0, false), (4.0, false), (4.0, true), (0.5, false)][..],
+        ),
+        (
+            "jump",
+            jumping(),
+            &[(6.0, false), (4.0, false), (4.0, true), (0.5, true)],
+        ),
+        ("wave", wave(), &[(6.0, false), (6.0, true), (0.5, false)]),
+    ] {
+        let (b, face, top) = wall(&foot, 20.0);
+        let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
+        for &(d, flip) in strips {
+            let what = format!("{name} {d} {flip}");
+            let r = RuledStrip {
+                flip,
+                ..strip(d, Rulings::Normal, face)
+            };
+            let made = with_cx(|cx| ruled_strip(&b, &[edge], &r, cx)).unwrap();
+            let body = made.done.body;
+            let off = off_rulings(&body, &top, d, &off_the_wall(0.0, flip));
+            assert!(off <= NEAR, "{what}: {off:e}");
+            let Curve::Nurbs(far) = far_edge(&body, &top).0 else {
+                panic!("{what}: a spline")
+            };
+            let breaks: Vec<f64> = far.knot_vector().breakpoints().map(|(t, _)| t).collect();
+            let least = breaks.windows(2).map(|w| w[1] - w[0]).fold(1.0, f64::min);
+            assert!(least > 1e-3, "{what}: a span {least:e} long");
+            let (got, want) = (least_radius(&far, 4), left(&foot, d, flip));
+            assert!((got - want).abs() <= 0.05 * want, "{what}: {got}, {want}");
+            let full = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
+            assert!(full.list.is_empty(), "{what}: {:?}", full.list);
+            assert!(bends(&made.done.report.warnings).is_empty(), "{what}");
+        }
+    }
+}
+
+/// A bend that is really too tight is still told: the horseshoe's tightest is 6.22763, and a strip 6.2266
+/// wide on the inside of it leaves a radius of 0.001.
+#[test]
+fn a_far_edge_that_bends_too_tightly_is_reported() {
+    let foot = horseshoe();
+    assert!((tightest(&foot, -1.0) - 6.22763).abs() < 1e-5);
+    let (b, face, top) = wall(&foot, 20.0);
+    let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
+    let r = strip(6.2266, Rulings::Normal, face);
+    let made = with_cx(|cx| ruled_strip(&b, &[edge], &r, cx)).unwrap();
+    let full = with_cx(|cx| scx_check::check(&made.done.body, cx, scx_check::Scope::Full)).unwrap();
+    let told = (full.list.iter()).any(|f| matches!(f, scx_check::Finding::CurveShape { .. }));
+    assert!(told, "{:?}", full.list);
+    // and by the strip itself, with the radius and the place
+    let Curve::Nurbs(far) = far_edge(&made.done.body, &top).0 else {
+        panic!("a spline")
+    };
+    let [(of, radius, at)] = bends(&made.done.report.warnings)[..] else {
+        panic!("{:?}", made.done.report.warnings)
+    };
+    assert_eq!(of, edge);
+    assert!(
+        (radius - least_radius(&far, 16)).abs() <= 1e-9,
+        "{radius:e}"
     );
+    let near = (0..=40_000)
+        .map(|i| jet(&far, f64::from(i) / 40_000.0).0.distance(at))
+        .fold(f64::INFINITY, f64::min);
+    assert!(near < 1e-2, "{at:?} is {near:e} off the far edge");
+    // as the sheet extended by the same strip says
+    let law = with_cx(|cx| law_extend(&b, &[edge], core::f64::consts::FRAC_PI_2, 6.2266, cx));
+    let law = law.unwrap();
+    let full = with_cx(|cx| scx_check::check(&law.body, cx, scx_check::Scope::Full)).unwrap();
+    assert!(!full.list.is_empty());
+    assert_eq!(bends(&law.report.warnings).len(), 1, "{:?}", law.report);
+}
+
+/// The edge, the radius and the place of each far edge said to bend too tightly.
+fn bends(warnings: &[Warning]) -> Vec<(EdgeId, f64, Point3)> {
+    let bend = |w: &Warning| match (w.entity, w.kind) {
+        (Entity::Edge(e), WarningKind::FarEdgeBendsTightly { radius, at }) => {
+            let [x, y, z] = at.map(Mm::mm);
+            Some((e, radius.mm(), Point3::new(x, y, z)))
+        }
+        _ => None,
+    };
+    warnings.iter().filter_map(bend).collect()
+}
+
+/// The horseshoe's wall with a net that leans another way from its middle on.
+fn leaning_net() -> (Brep, FaceId, NurbsCurve<3>) {
+    let foot = horseshoe();
+    let n = foot.points().len();
+    let mut points = Vec::new();
+    for (i, p) in foot.points().iter().enumerate() {
+        let lean = if i >= n / 2 {
+            24.0 * (i as f64 / (n - 1) as f64 - 0.5)
+        } else {
+            0.0
+        };
+        for (r, down) in [(0.0, 0.0), (1.0, 7.0), (2.0, 15.0)] {
+            points.push([p[0] + 0.3 * r * lean, p[1] + 0.1 * r * r * lean, -down]);
+        }
+    }
+    let surface = NurbsSurface::new(
+        foot.knot_vector().clone(),
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        Net::new(n, 3, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let made = with_cx(|cx| scx_make::nurbs_sheet(surface, None, cx)).unwrap();
+    (made.body, made.faces, foot)
+}
+
+/// Within a thousandth of the width at which the rulings' ends come to a point, a far curve can lie
+/// within the tolerance of them and turn with a radius of 6e-10 mm. Such a one is not handed out:
+/// more knots follow the bend, or the strip is refused for it by name. Read at 1024 places of each
+/// span: at five widths of the small wall a round has 1.01e-5 at 16 places and 8.9e-6 between them.
+#[test]
+fn no_far_edge_turns_more_tightly_than_the_resolution() {
+    let small = |foot: NurbsCurve<3>| {
+        let points: Vec<[f64; 2]> = foot
+            .points()
+            .iter()
+            .map(|p| [0.05 * p[0], 0.05 * p[1]])
+            .collect();
+        wall(&plane_curve(foot.knots(), &points), 1.0)
+    };
+    // the horseshoe's joints held once, as often as its bend needs
+    let whole = horseshoe();
+    let mut simple = whole.clone();
+    for (t, _) in whole.knot_vector().breakpoints() {
+        if t > 0.0 && t < whole.domain().max() {
+            simple = simple
+                .remove_knot_against(&whole, t, 2, 1e-9)
+                .unwrap()
+                .curve;
+        }
+    }
+    for (name, (b, face, top), d, built) in [
+        ("small", small(horseshoe()), 0.311_281_636_241_289, true),
+        (
+            "small, simple joints",
+            small(simple),
+            0.311_281_636_241_289,
+            true,
+        ),
+        ("leaning", leaning_net(), 8.057_837_836_417_606, true),
+        (
+            "leaning, nearer",
+            leaning_net(),
+            8.058_737_836_417_606,
+            false,
+        ),
+    ]
+    .into_iter()
+    .chain((0..6).map(|i| {
+        let d = 0.311_306_636_241_289 + 1e-6 * f64::from(i);
+        ("between the places", small(horseshoe()), d, true)
+    })) {
+        let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
+        let made = with_cx(|cx| ruled_strip(&b, &[edge], &strip(d, Rulings::Normal, face), cx));
+        if !built {
+            let e = made.unwrap_err();
+            let StripError::Refused(StripRefusal::BendsTooTightly { radius, .. }) = e else {
+                panic!("{name}: {e}")
+            };
+            assert!(radius < 1e-5, "{name}: {radius:e}");
+            continue;
+        }
+        let made = made.unwrap();
+        let Curve::Nurbs(far) = far_edge(&made.done.body, &top).0 else {
+            panic!("{name}: a spline")
+        };
+        // the full check lists these bends
+        assert_eq!(bends(&made.done.report.warnings).len(), 1, "{name}");
+        let least = least_radius(&far, 1024);
+        assert!(least >= 1e-5, "{name} {d}: a radius of {least:e}");
+    }
+}
+
+/// An edge whose bend jumps at a joint, and the wavy one far from the origin: the far curve follows there too.
+#[test]
+fn a_jump_of_bend_and_a_place_far_out_change_nothing() {
     let away = plane_curve(
         wave().knots(),
         &wave()
@@ -794,7 +1088,7 @@ fn a_jump_of_bend_and_a_place_far_out_change_nothing() {
             .map(|p| [p[0] + 12_345.0, p[1] - 23_456.0])
             .collect::<Vec<_>>(),
     );
-    for (name, foot) in [("jump", jump), ("away", away)] {
+    for (name, foot) in [("jump", jumping()), ("away", away)] {
         let (b, face, top) = wall(&foot, 20.0);
         let measures = length_and_turn(&foot);
         let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);

@@ -1685,6 +1685,46 @@ fn a_bar_round_an_arc_in_many_parts_ends_with_its_budget_and_its_stop() {
     assert!(matches!(e, MakeError::Stopped(_)), "{e:?}");
 }
 
+/// A bar 30 degrees off square round a D that starts with its arc: the same body with just the
+/// work it takes, and the budget's end and a stop are told as such.
+#[test]
+fn a_bar_aslant_to_the_arc_of_a_d_ends_with_its_budget_and_its_stop() {
+    let bar = polygon(&[[-4.0, 0.0], [0.0, 0.0], [0.0, 3.0], [-4.0, 3.0]]);
+    let (phi, r) = (f64::to_radians(240.0), 20.0);
+    let end = p3(r * fmath::sin(phi), r - r * fmath::cos(phi), 0.0);
+    let given = path(&[
+        Piece::Arc {
+            centre: p3(0.0, r, 0.0),
+            axis: unit(0.0, 0.0, 1.0),
+            start: Point3::ORIGIN,
+            angle: phi,
+        },
+        line(end, Point3::ORIGIN),
+    ]);
+    let (sin, cos) = fmath::sin_cos(f64::to_radians(30.0));
+    let (z, x) = (Vec3::new(cos, -sin, 0.0), Vec3::new(sin, cos, 0.0));
+    let frame = Frame::new(Point3::ORIGIN, z, x).unwrap();
+    let (doc, stop) = (doc(), Stop::new());
+    let on = |own: &mut PlainCx, stop: &Stop| {
+        let profile = region(core::slice::from_ref(&bar));
+        let cx = &mut own.cx_stopping(&doc, stop);
+        let made = sweep(&profile, &frame, &given, &PLAIN, cx);
+        made.map(|m| measure_to(&m.body, 1e-9).unwrap().volume.to_bits())
+    };
+    let mut own = PlainCx::new();
+    let whole = on(&mut own, &stop).unwrap();
+    let work = own.charged();
+    assert_eq!(on(&mut PlainCx::with_budget(work), &stop).unwrap(), whole);
+    for grant in [0, work / 2, work - 1] {
+        let e = on(&mut PlainCx::with_budget(grant), &stop).unwrap_err();
+        let spent = matches!(e, MakeError::Unsupported(Unsupported::CrossingWork(_)));
+        assert!(spent, "{grant} of {work}: {e:?}");
+    }
+    stop.set();
+    let e = on(&mut PlainCx::new(), &stop).unwrap_err();
+    assert!(matches!(e, MakeError::Stopped(_)), "{e:?}");
+}
+
 /// Round a closed sector of 120 degrees and radius 3 a bar reaching 2 or 2.5 to either side loses its
 /// inner wall along the arc whole. So it does with the arc in two or three parts, and the body is
 /// the one round the undivided arc.
@@ -2096,8 +2136,8 @@ fn a_profile_drawn_on_a_closed_path_is_carried_back_from_the_crossing_nearest_it
     assert_within(got.area, got.error.area, want.area, "area");
 }
 
-/// A profile a thousandth off square to a path with a corner beside an arc: refused before any
-/// corner is cut, so a corner's curve, which holds only under a square profile, is never used.
+/// A profile a thousandth off square that reaches inside a corner beside an arc: refused, the
+/// corner told, before any corner is cut, so a corner's curve, which holds only under a square profile, is never used.
 #[test]
 fn a_leaning_profile_on_a_path_with_an_arc_beside_a_corner_is_refused() {
     let x = Vec3::new(1.0, 0.0, 0.0);
@@ -2132,7 +2172,12 @@ fn a_leaning_profile_on_a_path_with_an_arc_beside_a_corner_is_refused() {
             &mut PlainCx::new().cx(&doc()),
         );
         assert!(
-            matches!(made, Err(MakeError::Refused(Refusal::Placement { .. }))),
+            matches!(
+                made,
+                Err(MakeError::Unsupported(Unsupported::CornerCurved {
+                    corner: 0
+                }))
+            ),
             "lean {lean}: {:?}",
             made.map(|m| m.body.faces().count())
         );

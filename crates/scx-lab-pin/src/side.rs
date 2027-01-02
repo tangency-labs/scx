@@ -378,6 +378,7 @@ fn primitive(
             let origin = Origin {
                 node: i,
                 face: face_name(names, &pts),
+                joined: false,
             };
             (Carrier::Face(fi), Origins(BTreeSet::from([origin])))
         })
@@ -1275,8 +1276,8 @@ fn joined_origins(body: &Body, pairs: &[(Origins, Origins)]) -> ops::Result<()> 
         for (a, b) in pairs {
             let (na, nb) = (near.contains(&a), near.contains(&b));
             if (na && nb) || (!both && (na || nb)) {
-                joined.extend(a.0.iter().copied());
-                joined.extend(b.0.iter().copied());
+                let from = a.0.iter().chain(&b.0);
+                joined.extend(from.map(|&o| Origin { joined: true, ..o }));
             }
         }
         if !joined.is_empty() {
@@ -1296,9 +1297,8 @@ fn pushed(case: &Case, i: usize, p: &Pushed, m: &Body) -> Result<(), NotMade> {
     let carried = m.carried::<Origins>(&order).map_err(|e| pin_error(i, &e))?;
     let mut faces = BTreeSet::new();
     for &pick in &p.faces {
-        let set = case.picked(pick);
-        let of = 0..record.faces.len();
-        let taken: Vec<usize> = of.filter(|&f| picked_face(&carried, f, &set)).collect();
+        let of = (0..record.faces.len()).map(|f| carried.faces.get(f).and_then(Option::as_ref));
+        let taken = case.moves(pick, of.map(|o| o.map(|o| &o.0)));
         if taken.is_empty() {
             return Err(lab_refusal(i, "lab_no_faces"));
         }

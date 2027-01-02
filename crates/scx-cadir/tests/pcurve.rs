@@ -575,6 +575,298 @@ fn a_given_pcurve_is_taken_where_the_reader_would_fit() {
     reads_the_same(&saddle(None));
 }
 
+/// The saddle's uneven side with its pcurve's middle point moved by 0.00005 along the side: the trim
+/// then lies up to `0.000025 sqrt 2`, 0.0000354, off the edge's curve. An edge that states 0.00008 of
+/// its own keeps it, its gap recorded as it is. So does one that states 0.00003: the face allows the
+/// resolution, 0.00001, past what the edge states. One that states nothing, 0.00002 or 0.000025 is
+/// refused with that gap, whatever the model states for the whole.
+#[test]
+fn a_given_trim_is_held_to_what_its_own_edge_states() {
+    let off = 5e-5;
+    let gap = off / 2.0 * core::f64::consts::SQRT_2;
+    let side = Pcurve::Nurbs(scx_cadir::NurbsPcurve {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        points: vec![[1.0, 0.0], [1.0, 0.1 + off], [1.0, 1.0]],
+        weights: None,
+    });
+    for whole in [None, Some(2e-5)] {
+        for (own, kept) in [
+            (None, false),
+            (Some(2e-5), false),
+            // the trim's gap lies past 0.00003 and within it and the resolution together
+            (Some(3e-5), true),
+            (Some(2.5e-5), false),
+            (Some(8e-5), true),
+            // no tolerance at all
+            (Some(-1.0), false),
+            (Some(f64::NAN), false),
+        ] {
+            let what = format!("{whole:?} {own:?}");
+            let mut m = saddle(Some(side.clone()));
+            m.tolerance = whole;
+            m.edges[1].tolerance = own;
+            let r = run(|cx| read(&m, Gaps::AsWritten, cx)).unwrap();
+            let out = &r.bodies[0].outcome.as_ref().unwrap().regions[0].outcome;
+            if !kept {
+                let why = format!("{:?}", out.as_ref().unwrap_err());
+                assert!(why.contains("PastReach"), "{what}: {why}");
+                continue;
+            }
+            let l = out.as_ref().unwrap();
+            assert!(l.findings.is_clean(), "{what}: {:?}", l.findings);
+            let said = (l.body.faces())
+                .flat_map(|f| f.loops().flat_map(|l| l.uses().collect::<Vec<_>>()))
+                .filter_map(|u| u.bound().map(|b| b.acc.length().mm()))
+                .fold(0.0, f64::max);
+            assert!(said >= gap && said < 1.05 * gap, "{what}: {said} {gap}");
+            assert!(l.raised.is_empty(), "{what}: {:?}", l.raised);
+        }
+    }
+}
+
+/// An eighth of a ball of radius 5 about `c` as one sheet face on a net whose `u = 0` side is the
+/// ball's top point. Its three sides are quarter circles; no edge is written for the point. A side from
+/// the top is an arc of the net's own parameter with its trim given, or (`plain`, by the net's `v = 0`
+/// and `v = 1` side) a circle by its angle, whose trim has no closed form and is fitted: a quarter from
+/// the angle `from` on, which starts at the top or (`home`) ends there.
+fn ball_corner(c: V, plain: [bool; 2], (from, home): (f64, bool), back: bool) -> Model {
+    use scx_cadir::{
+        Body, BodyKind, Boundary, Coedge, Curve, CurveCarrier, Edge, EdgeCarrier, Face, FaceLoops,
+        Frame, LengthUnit, Loop, NurbsCurve, NurbsSurface, Region, Shell, Surface, Vertex,
+    };
+    let (r, h) = (5.0, FRAC_1_SQRT_2);
+    let s = |x: &str| x.to_owned();
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let ways = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let at = |g: f64, [x, y]: [f64; 2], z: f64| add(c, [r * g * x, r * g * y, r * z]);
+    let arc = |points: Vec<V>| {
+        CurveCarrier::Nurbs(NurbsCurve {
+            degree: 2,
+            knots: knots.clone(),
+            points,
+            weights: Some(vec![1.0, h, 1.0]),
+            periodic: false,
+        })
+    };
+    // the circle about `c` through `a` at the angle `t` and through `b` a quarter on
+    let circle = |a: V, b: V, t: f64| {
+        let x = add(mul(a, fmath::cos(t)), mul(b, -fmath::sin(t)));
+        let y = add(mul(a, fmath::sin(t)), mul(b, fmath::cos(t)));
+        CurveCarrier::Circle {
+            frame: Frame {
+                origin: c,
+                axis: cross(x, y),
+                x,
+            },
+            radius: r,
+        }
+    };
+    let (up, quarter) = ([0.0, 0.0, 1.0], core::f64::consts::FRAC_PI_2);
+    let mut m = Model {
+        units: LengthUnit::Millimetre,
+        tolerance: None,
+        description: Vec::new(),
+        bodies: vec![Body {
+            id: s("b"),
+            name: None,
+            kind: BodyKind::Sheet,
+            regions: vec![s("r")],
+            placement: None,
+        }],
+        regions: vec![Region {
+            id: s("r"),
+            body: s("b"),
+            shells: vec![s("sh")],
+        }],
+        shells: vec![Shell {
+            id: s("sh"),
+            region: s("r"),
+            faces: vec![s("f")],
+            wire_edges: vec![],
+            free_vertices: vec![],
+        }],
+        faces: vec![Face {
+            id: s("f"),
+            shell: s("sh"),
+            surface: s("s"),
+            sense: if back {
+                Sense::Reversed
+            } else {
+                Sense::Forward
+            },
+            loops: FaceLoops::Classified {
+                outer: s("l"),
+                inner: vec![],
+            },
+            tolerance: None,
+        }],
+        loops: vec![],
+        coedges: vec![],
+        edges: vec![],
+        vertices: [
+            ("top", [0.0; 2], 1.0),
+            ("a", ways[0], 0.0),
+            ("b", ways[2], 0.0),
+        ]
+        .map(|(id, way, z)| Vertex {
+            id: s(id),
+            point: at(1.0, way, z),
+            tolerance: None,
+        })
+        .to_vec(),
+        curves: vec![],
+        sources: vec![],
+        surfaces: vec![Surface {
+            id: s("s"),
+            carrier: SurfaceCarrier::Nurbs(NurbsSurface {
+                u_degree: 2,
+                v_degree: 2,
+                u_knots: knots.clone(),
+                v_knots: knots.clone(),
+                points: [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]
+                    .map(|(g, z)| ways.map(|w| at(g, w, z)).to_vec())
+                    .to_vec(),
+                weights: Some(
+                    [1.0, h, 1.0]
+                        .map(|a| [1.0, h, 1.0].map(|b| a * b).to_vec())
+                        .to_vec(),
+                ),
+                u_periodic: false,
+                v_periodic: false,
+            }),
+        }],
+    };
+    let out = |[x, y]: [f64; 2]| [x, y, 0.0];
+    let side = |way: [f64; 2], plain: bool| match (plain, home) {
+        (true, false) => circle(up, out(way), from),
+        (true, true) => circle(out(way), up, from),
+        (false, _) => arc(vec![
+            at(0.0, way, 1.0),
+            at(1.0, way, 1.0),
+            at(1.0, way, 0.0),
+        ]),
+    };
+    // the loop leaves the top along v = 0, runs the rim and comes back along v = 1
+    for (id, far, way, v, plain) in [
+        ("down", "a", ways[0], 0.0, plain[0]),
+        ("rim", "b", ways[2], f64::NAN, true),
+        ("home", "b", ways[2], 1.0, plain[1]),
+    ] {
+        let rim = id == "rim";
+        let to_top = plain && home && !rim;
+        let (start, end) = match (rim, to_top) {
+            (true, _) => ("a", "b"),
+            (false, true) => (far, "top"),
+            (false, false) => ("top", far),
+        };
+        let carrier = if rim {
+            circle(out(ways[0]), out(ways[2]), 0.0)
+        } else {
+            side(way, plain)
+        };
+        m.curves.push(Curve {
+            id: format!("{id}_"),
+            carrier,
+        });
+        m.edges.push(Edge {
+            id: s(id),
+            carrier: EdgeCarrier::Bounded {
+                curve: format!("{id}_"),
+                interval: match (rim, plain) {
+                    (true, _) => [0.0, quarter],
+                    (false, true) => [from, from + quarter],
+                    (false, false) => [0.0, 1.0],
+                },
+            },
+            start: s(start),
+            end: s(end),
+            tolerance: None,
+        });
+        // whether the loop, run forward, runs the edge forward
+        let with = (id != "home") != to_top;
+        m.coedges.push(Coedge {
+            id: format!("c_{id}"),
+            owner_loop: s("l"),
+            edge: s(id),
+            sense: if with == back {
+                Sense::Reversed
+            } else {
+                Sense::Forward
+            },
+            pcurve: (!plain).then(|| {
+                Pcurve::Nurbs(scx_cadir::NurbsPcurve {
+                    degree: 1,
+                    knots: vec![0.0, 0.0, 1.0, 1.0],
+                    points: vec![[0.0, v], [1.0, v]],
+                    weights: None,
+                })
+            }),
+        });
+    }
+    let mut ring: Vec<String> = m.coedges.iter().map(|c| c.id.clone()).collect();
+    if back {
+        ring.reverse();
+    }
+    m.loops.push(Loop {
+        id: s("l"),
+        face: s("f"),
+        boundary: Boundary::Ring(ring),
+    });
+    m
+}
+
+/// The corner of a round box edge, a net with one side drawn together in a point that the loop has no edge
+/// for: it reads whichever of the two sides that meet there has its trim fitted, before the point or after
+/// it, either way round and wherever it stands, the point's side run along from the one to the other.
+/// A side written as the piece of its circle from 180 to 270 degrees, which ends at the point, was
+/// refused (`PoleEdgeOffPole`): its fitted trim ends a rounding beside the net.
+#[test]
+fn a_ball_corner_reads_whichever_side_at_its_point_is_fitted() {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    let mut wrong = Vec::new();
+    for c in [[0.0; 3], [5.0, 95.0, 55.0], [-7.3, 0.4, 1201.7]] {
+        for plain in [[false, false], [false, true], [true, false], [true, true]] {
+            for from in [0.0, 1.1, PI, 3.0 * FRAC_PI_2] {
+                for (home, back) in [(false, false), (false, true), (true, false), (true, true)] {
+                    let m = ball_corner(c, plain, (from, home), back);
+                    if let Err(e) = corner_reads(&m) {
+                        wrong.push(format!("{c:?} {plain:?} {from} {home} {back}: {e}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// That a [`ball_corner`] reads clean, and its point's side is run from `v = 1` to `v = 0` or back.
+fn corner_reads(m: &Model) -> Result<(), String> {
+    let r = run(|cx| read(m, Gaps::AsWritten, cx)).unwrap();
+    let g = &r.bodies[0].outcome.as_ref().unwrap().regions[0];
+    let l = g.outcome.as_ref().map_err(|e| format!("{e:?}"))?;
+    let full = run(|cx| scx_check::check(&l.body, cx, scx_check::Scope::Full)).unwrap();
+    if !l.findings.is_clean() || !full.is_clean() {
+        return Err(format!("{:?} {full:?}", l.findings));
+    }
+    let along = (l.body.faces())
+        .flat_map(|f| f.loops().flat_map(|l| l.uses().collect::<Vec<_>>()))
+        .filter_map(|u| match u.geom() {
+            scx_brep::UseGeom::Pcurve { curve, interval } => {
+                Some([interval.min(), interval.max()].map(|t| curve.point(t)))
+            }
+            scx_brep::UseGeom::Point(_) => None,
+        })
+        .filter(|e| e.iter().all(|p| p.x.abs() < 1e-5))
+        .map(|[p, q]| (p.y - q.y).abs())
+        .collect::<Vec<_>>();
+    if matches!(along[..], [d] if (d - 1.0).abs() < 1e-5) {
+        Ok(())
+    } else {
+        Err(format!("the point's side is run by {along:?}"))
+    }
+}
+
 /// A pcurve the reader cannot hold is refused by name, where it takes the face's pcurves.
 #[test]
 fn a_pcurve_that_is_not_a_curve_is_refused() {

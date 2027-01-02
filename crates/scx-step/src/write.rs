@@ -2,7 +2,8 @@
 //! The writer: bodies and assemblies as an ISO 10303-21 file, AP242.
 //!
 //! - **One context per document.** Every shape representation is in one geometric
-//!   representation context, in millimetres, radians and steradians. Its distance uncertainty is
+//!   representation context, in the length unit asked for
+//!   ([`WriteOptions::length_unit`]: the millimetre by default), radians and steradians. Its distance uncertainty is
 //!   the document's resolution ([`ContextUncertainty::Resolution`]), the accuracy the kernel
 //!   promises everywhere; a reader that sews with it sews the file as the kernel does.
 //! - **Per-entity accuracies.** ISO 10303-42 has no tolerance on an edge or a vertex. An entity
@@ -124,6 +125,8 @@ pub use error::{
     Unwritable, WriteError,
 };
 pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, write_files};
+pub use scx_p21::units::LengthUnit;
+
 pub use ids::{Identifier, Ids, PRACTICE, Target};
 pub use mesh::{
     Mesh, MeshCause, MeshEdge, MeshFace, MeshLinkIssue, MeshLinkProblem, MeshLinks,
@@ -203,6 +206,16 @@ pub struct WriteOptions {
     /// The edition of AP242 the file is written in: by default the lowest that holds everything
     /// that is written.
     pub edition: EditionChoice,
+    /// The unit the file states its lengths in: points, radii, placements, its uncertainty, the
+    /// lengths, areas and volumes of PMI, validation properties and attributes. The parts stay in
+    /// millimetres here, and so does all that is said of the write ([`Written`]).
+    ///
+    /// The millimetre by default, whose numbers are written to the bit. In another unit each is
+    /// divided, and rounded by that. Three kinds of number keep the unit they have: a dimension with
+    /// a number format ([`Format`](crate::pmi::Format)), whose digits count in the unit it is shown
+    /// in; an attribute that is a plain number of some unit; and the records of [`Self::nets`],
+    /// which are written as they were read.
+    pub length_unit: LengthUnit,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
     /// The accuracy the validation properties are measured at; `None` writes none, the numbers of
@@ -282,6 +295,7 @@ impl Default for WriteOptions {
             file_name: FileName::default(),
             description: Vec::new(),
             edition: EditionChoice::default(),
+            length_unit: LengthUnit::default(),
             uncertainty: ContextUncertainty::default(),
             validation: RelAccuracy::new(1e-6).ok(),
             unwritable: OnUnwritable::default(),
@@ -360,6 +374,13 @@ impl WriteOptions {
     #[must_use]
     pub fn without_validation(mut self) -> Self {
         self.validation = None;
+        self
+    }
+
+    /// These options with the file's lengths in `unit` ([`Self::length_unit`]).
+    #[must_use]
+    pub const fn in_unit(mut self, unit: LengthUnit) -> Self {
+        self.length_unit = unit;
         self
     }
 
@@ -1201,13 +1222,13 @@ fn reached(parts: &[Part<'_>], root: usize) -> Result<Vec<bool>, WriteError> {
     Ok(marks.iter().map(|m| *m == Mark::Done).collect())
 }
 
-/// A geometric representation context in millimetres, radians and steradians that states
-/// `uncertainty` mm as its distance accuracy.
+/// A geometric representation context in the writer's length unit, radians and steradians that
+/// states `uncertainty` mm, in that unit, as its distance accuracy.
 fn context(w: &mut Writer, units: [u64; 3], uncertainty: f64) -> Result<u64, P21Error> {
     let unc = w.add_distinct(Instance::simple(
         "UNCERTAINTY_MEASURE_WITH_UNIT",
         vec![
-            Param::typed("LENGTH_MEASURE", Param::Real(uncertainty)),
+            Param::typed("LENGTH_MEASURE", Param::Real(w.length(uncertainty))),
             r(units[0]),
             s("distance_accuracy_value"),
             s("confusion accuracy"),
@@ -1224,25 +1245,73 @@ fn context(w: &mut Writer, units: [u64; 3], uncertainty: f64) -> Result<u64, P21
     ]))
 }
 
-/// The millimetre, shared: the one every context and derived unit names.
+/// The millimetre, shared.
 pub(crate) fn millimetre(w: &mut Writer) -> Result<u64, P21Error> {
+    metre(w, Param::Enum("MILLI".into()))
+}
+
+/// The metre with the SI `prefix`, shared.
+pub(crate) fn metre(w: &mut Writer, prefix: Param) -> Result<u64, P21Error> {
     w.add(Instance::complex(vec![
         Record::new("LENGTH_UNIT", vec![]),
         Record::new("NAMED_UNIT", vec![Param::Derived]),
-        Record::new(
-            "SI_UNIT",
-            vec![Param::Enum("MILLI".into()), Param::Enum("METRE".into())],
-        ),
+        Record::new("SI_UNIT", vec![prefix, Param::Enum("METRE".into())]),
     ]))
 }
 
-fn units(w: &mut Writer) -> Result<[u64; 3], P21Error> {
-    let mm = millimetre(w)?;
-    let rad = w.add(Instance::complex(vec![
+/// The unit the writer states lengths in, shared: the one every context and derived unit names.
+/// An inch and a foot are converted from the millimetre (the pin's `length_unit`).
+pub(crate) fn length_unit(w: &mut Writer) -> Result<u64, P21Error> {
+    let unit = w.length_unit();
+    let name = match unit {
+        LengthUnit::Millimetre => return millimetre(w),
+        LengthUnit::Centimetre => return metre(w, Param::Enum("CENTI".into())),
+        LengthUnit::Metre => return metre(w, Param::Unset),
+        LengthUnit::Inch => "INCH",
+        LengthUnit::Foot => "FOOT",
+    };
+    converted(w, (name, unit.mm()), "LENGTH_UNIT")
+}
+
+/// The unit `name` of `size` millimetres or radians, as `kind` says, shared.
+pub(crate) fn converted(
+    w: &mut Writer,
+    (name, size): (&str, f64),
+    kind: &str,
+) -> Result<u64, P21Error> {
+    let (own, length, entity, measure) = if kind == "LENGTH_UNIT" {
+        let entity = "LENGTH_MEASURE_WITH_UNIT";
+        (millimetre(w)?, 1.0, entity, "LENGTH_MEASURE")
+    } else {
+        let entity = "PLANE_ANGLE_MEASURE_WITH_UNIT";
+        (radian(w)?, 0.0, entity, "PLANE_ANGLE_MEASURE")
+    };
+    let powers = [length, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0].map(Param::Real);
+    let powers = w.add(Instance::simple("DIMENSIONAL_EXPONENTS", powers.to_vec()))?;
+    let factor = w.add(Instance::simple(
+        entity,
+        vec![Param::typed(measure, Param::Real(size)), r(own)],
+    ))?;
+    w.add(Instance::complex(vec![
+        Record::new("CONVERSION_BASED_UNIT", vec![s(name), r(factor)]),
+        Record::new(kind, vec![]),
+        Record::new("NAMED_UNIT", vec![r(powers)]),
+    ]))
+}
+
+/// The radian, shared.
+fn radian(w: &mut Writer) -> Result<u64, P21Error> {
+    w.add(Instance::complex(vec![
         Record::new("NAMED_UNIT", vec![Param::Derived]),
         Record::new("PLANE_ANGLE_UNIT", vec![]),
         Record::new("SI_UNIT", vec![Param::Unset, Param::Enum("RADIAN".into())]),
-    ]))?;
+    ]))
+}
+
+/// The writer's length unit, the radian and the steradian.
+fn units(w: &mut Writer) -> Result<[u64; 3], P21Error> {
+    let length = length_unit(w)?;
+    let rad = radian(w)?;
     let sr = w.add(Instance::complex(vec![
         Record::new("NAMED_UNIT", vec![Param::Derived]),
         Record::new(
@@ -1251,7 +1320,7 @@ fn units(w: &mut Writer) -> Result<[u64; 3], P21Error> {
         ),
         Record::new("SOLID_ANGLE_UNIT", vec![]),
     ]))?;
-    Ok([mm, rad, sr])
+    Ok([length, rad, sr])
 }
 
 /// The material `m` as the properties of `of` (a part's `PRODUCT_DEFINITION`, an occurrence or a
@@ -1726,7 +1795,12 @@ fn instances(
     let mut held: BTreeMap<usize, pmi::Held<'_>> = BTreeMap::new();
     for &pi in &order {
         if let Some(p) = parts.get(pi) {
-            let mut checked = pmi::check(&p.bodies, &p.pmi, opts.validation.is_some());
+            let mut checked = pmi::check(
+                &p.bodies,
+                &p.pmi,
+                opts.length_unit,
+                opts.validation.is_some(),
+            );
             checked.within_own(&p.pmi, first);
             refused(pi, &checked)?;
             pmi::needs(pi, &p.pmi, &checked.records, first, &mut needs);
@@ -1878,7 +1952,7 @@ fn instances(
             Some((p, b?))
         })?;
     }
-    let mut w = Writer::new();
+    let mut w = Writer::in_unit(opts.length_unit);
     let (pctx, pdctx) = application(&mut w, taken.edition)?;
     let unit_ids = units(&mut w)?;
     let ctx = context(&mut w, unit_ids, uncertainty)?;
@@ -2372,7 +2446,7 @@ fn instances(
                 pd: d,
                 pctx,
                 pds,
-                mm: unit_ids[0],
+                length: unit_ids[0],
                 rad: unit_ids[1],
                 ctx,
                 solid_rep,
@@ -2503,7 +2577,7 @@ fn instances(
                 reps,
                 pds,
                 ctx,
-                mm: unit_ids[0],
+                length: unit_ids[0],
             };
             let (left, sampled) = items.write(&mut w, cx)?;
             for _ in 0..sampled {
@@ -2643,7 +2717,7 @@ fn instances(
             pctx,
             pdctx,
             ctx,
-            mm: unit_ids[0],
+            length: unit_ids[0],
             rad: unit_ids[1],
             validation: opts.validation,
             zone,

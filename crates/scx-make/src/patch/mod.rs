@@ -653,6 +653,15 @@ pub enum PatchRefusal {
         /// The surface's parameters there.
         uv: [f64; 2],
     },
+    /// The surface through a network's curves runs through itself (#4531) without turning back: one
+    /// part of it is proved to stand out of another on both sides. Every curve is met. Not every such
+    /// surface is found (module docs of `gordon`, "It runs on").
+    SurfaceCrossesItself {
+        /// The surface's parameters about where the two parts meet, one place on each.
+        at: [[f64; 2]; 2],
+        /// By how much at least, in mm.
+        by: f64,
+    },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
     /// points included: the largest bound reached. Or a held loft whose curves were brought to
     /// one weight isn't proved within the zone of a curve as it was given: that curve's bound.
@@ -1010,6 +1019,7 @@ impl PatchError {
             | R::StrengthOutOfRange { .. }
             | R::StrengthFolds { .. }
             | R::SurfaceTurnsBack { .. }
+            | R::SurfaceCrossesItself { .. }
             | R::PastTolerance { .. }
             | R::Domain(_)
             | R::CornerDerivative { .. }
@@ -1058,6 +1068,9 @@ impl PatchError {
             Self::Refused(PatchRefusal::StrengthOutOfRange { .. }) => "patch_strength_range",
             Self::Refused(PatchRefusal::StrengthFolds { .. }) => "patch_strength_folds",
             Self::Refused(PatchRefusal::SurfaceTurnsBack { .. }) => "patch_surface_turns_back",
+            Self::Refused(PatchRefusal::SurfaceCrossesItself { .. }) => {
+                "patch_surface_crosses_itself"
+            }
             Self::Refused(PatchRefusal::Domain(_)) => "patch_coons_domain",
             Self::Refused(PatchRefusal::CornerDerivative { .. }) => "patch_corner_derivative",
             Self::Refused(PatchRefusal::Twist { .. }) => "patch_twist",
@@ -1300,8 +1313,34 @@ fn looped(
     arcs: ArcForm<'_>,
     sections: bool,
 ) -> Result<Vec<Side>, PatchError> {
+    looped_paid(sides, zone, arcs, sections, &mut |_| Ok(()))
+}
+
+/// The knots a side's form is made from: a spline's inside the side, and those its two cuts read.
+fn form_knots(s: &PatchSide) -> usize {
+    match &s.curve {
+        Curve::Nurbs(c) => {
+            let (knots, over) = (c.knots(), s.interval);
+            let inside = knots.partition_point(|k| *k <= over.max())
+                - knots.partition_point(|k| *k < over.min());
+            inside + 2 * (c.degree() + 1)
+        }
+        _ => 1,
+    }
+}
+
+/// [`looped`], `pay` asked before each side is made into its form, for the knots it is made from
+/// ([`form_knots`]), and again before it is put in standard form.
+fn looped_paid(
+    sides: &[PatchSide],
+    zone: f64,
+    arcs: ArcForm<'_>,
+    sections: bool,
+    pay: &mut dyn FnMut(usize) -> Result<(), PatchError>,
+) -> Result<Vec<Side>, PatchError> {
     let mut forms = Vec::with_capacity(sides.len());
     for (k, s) in sides.iter().enumerate() {
+        pay(form_knots(s))?;
         let form = form_of(k, s, zone, true, arcs)?;
         forms.push(match (&s.curve, arcs) {
             (Curve::Circle(c), ArcForm::Exact) if sections => {
@@ -1372,6 +1411,7 @@ fn looped(
         let (Some(&p), Some(&q)) = (corners.get(k), corners.get((k + 1) % n)) else {
             return Err(defect("a side's corners"));
         };
+        pay(1)?;
         let (work, rho) = standard(&unit(&homogeneous(&rail)?)?)?;
         let work = with_ends(&work, lift(p, 1.0), lift(q, 1.0))?;
         out.push(Side {

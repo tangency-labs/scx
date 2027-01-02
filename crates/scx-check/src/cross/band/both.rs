@@ -236,7 +236,7 @@ fn settled(
 ) -> Result<bool, Stopped> {
     let mut sides = surfaces.map(|surface| Side {
         surface,
-        kept: AlongKept::new(surface),
+        kept: AlongKept::over_halves(surface),
     });
     let mut stack = vec![uv];
     let mut count = 0usize;
@@ -976,7 +976,7 @@ mod tests {
                     let j = Joint::new(image(order[0]), image(order[1]));
                     let mut sides = order.map(|k| Side {
                         surface: &nets[k],
-                        kept: AlongKept::new(&nets[k]),
+                        kept: AlongKept::over_halves(&nets[k]),
                     });
                     let far = reach(&mut sides, &j, order.map(|k| cells[k])).unwrap();
                     assert!(far >= past, "{far} from {from} to {to}");
@@ -1209,7 +1209,7 @@ mod tests {
         for at in [[0.1, 0.9], [0.9, 0.1]] {
             let mut sides = p.nets.each_ref().map(|surface| Side {
                 surface,
-                kept: AlongKept::new(surface),
+                kept: AlongKept::over_halves(surface),
             });
             assert_eq!(reach(&mut sides, &j, at.map(cell)), None);
         }

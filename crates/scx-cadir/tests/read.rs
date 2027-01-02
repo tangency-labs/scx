@@ -1174,3 +1174,282 @@ fn a_rational_edge_with_a_weight_zero_by_its_domain_is_refused_early() {
         assert!((volume(&l.body) - 6000.0).abs() < 1e-9 * 6000.0, "{w:?}");
     }
 }
+
+/// `m` with its edge `of` written a second time as `copy`, which the uses `by` run on: alike, or
+/// (`back`) the other way, its line from the other end.
+fn written_twice(m: &mut Model, of: &str, copy: &str, by: &dyn Fn(&Coedge) -> bool, back: bool) {
+    let mut e = m.edges.iter().find(|e| e.id == of).unwrap().clone();
+    e.id = copy.into();
+    if back {
+        let at = |v: &str| m.vertices.iter().find(|x| x.id == *v).unwrap().point;
+        let (from, to) = (at(&e.end), at(&e.start));
+        let line = format!("{copy}_line");
+        m.curves.push(Curve {
+            id: line.clone(),
+            carrier: CurveCarrier::Line {
+                origin: from,
+                direction: sub(to, from),
+            },
+        });
+        e.carrier = EdgeCarrier::Curve(line);
+        core::mem::swap(&mut e.start, &mut e.end);
+    }
+    m.edges.push(e);
+    for c in m.coedges.iter_mut().filter(|c| c.edge == of && by(c)) {
+        c.edge = copy.into();
+        if back {
+            c.sense = turned(c.sense);
+        }
+    }
+}
+
+const fn turned(s: Sense) -> Sense {
+    match s {
+        Sense::Forward => Sense::Reversed,
+        Sense::Reversed => Sense::Forward,
+    }
+}
+
+/// `m` read as a solid with one edge of four fins, its import and full check clean, of `counts` and
+/// `volume`.
+#[track_caller]
+fn touches_along_one_edge(m: &Model, want: (usize, usize, usize), volume_of: f64, what: &str) {
+    let r = read_model(m, Gaps::AsWritten);
+    let (out, refused) = only(&r);
+    assert!(refused.is_empty(), "{what}: {refused:?}");
+    let l = out.as_ref().unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    assert_eq!(l.kind, SolidOrSheet::Solid, "{what}");
+    assert!(l.findings.is_clean(), "{what}: {:?}", l.findings);
+    let full = run(|cx| scx_check::check(&l.body, cx, scx_check::Scope::Full)).unwrap();
+    assert!(full.is_clean(), "{what}: {full:?}");
+    assert_eq!(counts(&l.body), want, "{what}");
+    let four: Vec<_> = (l.body.edges().filter(|e| e.fins().len() == 4))
+        .map(|e| e.id())
+        .collect();
+    assert_eq!(four.len(), 1, "{what}");
+    // both of the model's edges name it
+    let named = l.edges.iter().filter(|e| e.1 == four[0]).count();
+    assert_eq!(named, 2, "{what}");
+    let v = volume(&l.body);
+    assert!((v - volume_of).abs() < 1e-9 * volume_of, "{what}: {v}");
+}
+
+/// A wall 1 x 10 x 10 and a plate 10 x 10 x 1 that touch along a line, one shell: the line is written
+/// once for each of them, alike or from the other end. Either way it is one edge, as in a STEP
+/// import, and the body of volume 200 is clean. Written from the other end it came in as two edges
+/// in one place, with three findings.
+#[test]
+fn a_solid_that_touches_itself_along_a_line_is_clean_whichever_way_the_line_is_written() {
+    let corners = |lo: [f64; 3], hi: [f64; 3]| {
+        (0..8).map(move |i: usize| {
+            core::array::from_fn(|k| if (i >> k) & 1 == 0 { lo[k] } else { hi[k] })
+        })
+    };
+    let mut points: Vec<[f64; 3]> = corners([0.0, 0.0, 0.0], [1.0, 10.0, 10.0]).collect();
+    points.extend(corners([1.0, 0.0, -1.0], [11.0, 10.0, 0.0]));
+    // the plate's corners on the line are the wall's 1 and 3
+    let of_plate = |i: usize| match i {
+        4 => 1,
+        6 => 3,
+        i => 8 + i,
+    };
+    let plate: Vec<Vec<usize>> = (CUBE_FACES.iter())
+        .map(|f| f.iter().map(|&i| of_plate(i)).collect())
+        .collect();
+    let faces: Vec<&[usize]> = (CUBE_FACES.iter().copied())
+        .chain(plate.iter().map(Vec::as_slice))
+        .collect();
+    let mut m = polyhedron(LengthUnit::Millimetre, &points, &faces);
+    m.vertices.retain(|v| v.id != "v12" && v.id != "v14");
+    let line = (m.edges.iter())
+        .find(|e| e.start == "v1" && e.end == "v3")
+        .unwrap()
+        .id
+        .clone();
+    for back in [false, true] {
+        let mut m = m.clone();
+        let of_plate = |c: &Coedge| c.owner_loop[1..].parse::<usize>().unwrap() >= 6;
+        written_twice(&mut m, &line, "copy", &of_plate, back);
+        touches_along_one_edge(&m, (14, 23, 12), 200.0, &format!("back {back}"));
+    }
+}
+
+/// A plate 18 x 12 x 4 with two round posts on it, 6 high, of radius 4 about (0, 0) and 3 about
+/// (7, 0): they touch along x = 4, y = 0. The first post's wall is one face whose seam lies there,
+/// the other's two halves that meet there.
+fn two_posts_that_touch() -> Model {
+    let mut m = polyhedron(
+        LengthUnit::Millimetre,
+        &(0..8)
+            .map(|i: usize| {
+                [
+                    [-6.0, 12.0][i & 1],
+                    [-6.0, 6.0][(i >> 1) & 1],
+                    [0.0, 4.0][(i >> 2) & 1],
+                ]
+            })
+            .collect::<Vec<_>>(),
+        &CUBE_FACES,
+    );
+    let frame = |x: f64, z: f64| Frame {
+        origin: [x, 0.0, z],
+        axis: [0.0, 0.0, 1.0],
+        x: [1.0, 0.0, 0.0],
+    };
+    for (id, x, z) in [
+        ("p0", 4.0, 4.0),
+        ("p1", 4.0, 10.0),
+        ("q0", 10.0, 4.0),
+        ("q1", 10.0, 10.0),
+    ] {
+        m.vertices.push(Vertex {
+            id: id.into(),
+            point: [x, 0.0, z],
+            tolerance: None,
+        });
+    }
+    let circle = |x, z, radius| CurveCarrier::Circle {
+        frame: frame(x, z),
+        radius,
+    };
+    let up = |x| CurveCarrier::Line {
+        origin: [x, 0.0, 4.0],
+        direction: [0.0, 0.0, 1.0],
+    };
+    for (id, start, end, carrier) in [
+        ("a0", "p0", "p0", circle(0.0, 4.0, 4.0)),
+        ("a1", "p1", "p1", circle(0.0, 10.0, 4.0)),
+        ("touch", "p0", "p1", up(4.0)),
+        ("b0", "p0", "q0", circle(7.0, 4.0, 3.0)),
+        ("c0", "q0", "p0", circle(7.0, 4.0, 3.0)),
+        ("b1", "p1", "q1", circle(7.0, 10.0, 3.0)),
+        ("c1", "q1", "p1", circle(7.0, 10.0, 3.0)),
+        ("far", "q0", "q1", up(10.0)),
+    ] {
+        m.curves.push(Curve {
+            id: format!("{id}_"),
+            carrier,
+        });
+        m.edges.push(Edge {
+            id: id.into(),
+            carrier: EdgeCarrier::Curve(format!("{id}_")),
+            start: start.into(),
+            end: end.into(),
+            tolerance: None,
+        });
+    }
+    let (f, r) = (Sense::Forward, Sense::Reversed);
+    let ring = |m: &mut Model, face: &str, name: &str, uses: &[(&str, Sense)]| {
+        let id = format!("{face}_{name}");
+        let coedges: Vec<String> = (0..uses.len()).map(|k| format!("{id}_{k}")).collect();
+        for (c, &(edge, sense)) in coedges.iter().zip(uses) {
+            m.coedges.push(Coedge {
+                id: c.clone(),
+                owner_loop: id.clone(),
+                edge: edge.into(),
+                sense,
+                pcurve: None,
+            });
+        }
+        m.loops.push(Loop {
+            id: id.clone(),
+            face: face.into(),
+            boundary: Boundary::Ring(coedges),
+        });
+        id
+    };
+    let wall = |x, radius| SurfaceCarrier::Cylinder {
+        frame: frame(x, 4.0),
+        radius,
+    };
+    let top = |x| SurfaceCarrier::Plane {
+        frame: frame(x, 10.0),
+    };
+    type Uses<'a> = &'a [(&'a str, Sense)];
+    let faces: [(&str, SurfaceCarrier, Uses<'_>); 5] = [
+        (
+            "wall_a",
+            wall(0.0, 4.0),
+            &[("a0", f), ("touch", f), ("a1", r), ("touch", r)],
+        ),
+        ("top_a", top(0.0), &[("a1", f)]),
+        (
+            "wall_b",
+            wall(7.0, 3.0),
+            &[("b0", f), ("far", f), ("b1", r), ("touch", r)],
+        ),
+        (
+            "wall_c",
+            wall(7.0, 3.0),
+            &[("c0", f), ("touch", f), ("c1", r), ("far", r)],
+        ),
+        ("top_b", top(7.0), &[("b1", f), ("c1", f)]),
+    ];
+    for (id, carrier, uses) in faces {
+        m.surfaces.push(Surface {
+            id: format!("{id}_"),
+            carrier,
+        });
+        let outer = ring(&mut m, id, "rim", uses);
+        m.faces.push(Face {
+            id: id.into(),
+            shell: "s".into(),
+            surface: format!("{id}_"),
+            sense: f,
+            loops: FaceLoops::Classified {
+                outer,
+                inner: vec![],
+            },
+            tolerance: None,
+        });
+        m.shells[0].faces.push(id.into());
+    }
+    // the plate's top, which the posts stand on
+    let feet = vec![
+        ring(&mut m, "f1", "foot_a", &[("a0", r)]),
+        ring(&mut m, "f1", "foot_b", &[("c0", r), ("b0", r)]),
+    ];
+    let FaceLoops::Classified { inner, .. } = &mut m.faces[1].loops else {
+        unreachable!()
+    };
+    *inner = feet;
+    m
+}
+
+/// Where a round post's seam lies on the line along which another post touches it, and each post has
+/// its own copy of that line, the seam bounds the first post's material: the solid is read with one
+/// edge of four fins there, clean, `18 * 12 * 4 + 6 pi (4^2 + 3^2)`. The seam was taken for a slit in
+/// its face, and the body was refused (`RadialOrder`). So it is with the copy written from the other
+/// end, and with a body whose faces all look inwards.
+#[test]
+fn a_post_whose_seam_lies_where_another_touches_it_is_read_clean() {
+    let volume = 864.0 + 150.0 * PI;
+    for inward in [false, true] {
+        for (copied, back) in [
+            ("wall_a", false),
+            ("wall_a", true),
+            ("wall_b", false),
+            ("wall_b", true),
+        ] {
+            let mut m = two_posts_that_touch();
+            let first = |c: &Coedge| c.owner_loop.starts_with("wall_a");
+            let by = |c: &Coedge| first(c) == (copied == "wall_a");
+            written_twice(&mut m, "touch", "copy", &by, back);
+            if inward {
+                for f in &mut m.faces {
+                    f.sense = turned(f.sense);
+                }
+                for c in &mut m.coedges {
+                    c.sense = turned(c.sense);
+                }
+                for l in &mut m.loops {
+                    if let Boundary::Ring(r) = &mut l.boundary {
+                        r.reverse();
+                    }
+                }
+            }
+            let what = format!("{copied} back {back} inward {inward}");
+            touches_along_one_edge(&m, (12, 20, 11), volume, &what);
+        }
+    }
+}

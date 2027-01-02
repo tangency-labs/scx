@@ -27,6 +27,7 @@ mod path_sweep;
 mod pin_stations;
 mod point_path;
 mod project;
+mod smooth_chain;
 mod space_path;
 mod turned_back;
 
@@ -54,6 +55,7 @@ pub use point_path::{
     edge_path, edge_segs, face_section_along,
 };
 pub use project::{ProjectCause, Projection, project_onto_face};
+pub use smooth_chain::{Arms, smooth_chain};
 pub use space_path::{
     ArcTable, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_SPAN_CHORDS, MAX_TURN_CHORDS, MIN_CHORD_TURN,
     PathSeg, SpaceBezier, catmull_rom, runs_square_to,

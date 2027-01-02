@@ -91,7 +91,7 @@ fn flag(is: bool) -> Param {
 
 /// The `BOX_DOMAIN` of a half space. The schema lets nothing else use it.
 fn box_domain(w: &mut Writer, of: &BoxDomain) -> Option<u64> {
-    let [x, y, z] = of.size.map(Param::Real);
+    let [x, y, z] = of.size.map(|x| Param::Real(w.length(x)));
     let corner = p42::point(w, of.corner).ok()?;
     let domain = Instance::simple("BOX_DOMAIN", vec![r(corner), x, y, z]);
     w.add_distinct(domain).ok()
@@ -234,5 +234,11 @@ pub(super) fn checked(
     if !made.same_content(body.body) {
         return Ok(Err(TreeCause::Mismatch));
     }
-    sweep::commit(w, &ex, id, cx).map(Ok)
+    let again = |own: &mut Writer, cx: &mut Cx<'_>, work: &mut _| {
+        records(own, body.name, tree, uncertainty, cx, work).ok()
+    };
+    match sweep::in_unit_of(w, (ex, id), cx, again)? {
+        Some((ex, id)) => sweep::commit(w, &ex, id, cx).map(Ok),
+        None => Ok(Err(TreeCause::Unverified)),
+    }
 }

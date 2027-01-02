@@ -34,6 +34,9 @@
 //! - [`NurbsCurve::linear_runs`] answers degree 1 too (every span straight, runs merged while
 //!   they stay one line); the pin refuses degrees below 2.
 
+use std::borrow::Cow;
+use std::cell::LazyCell;
+
 use scx_num::cert::Owed;
 
 use crate::{Approach, NurbsCurve, Result};
@@ -148,25 +151,7 @@ impl NurbsCurve<3> {
     /// every point within `tolerance` of the first.
     #[must_use]
     pub fn is_line(&self, tolerance: f64) -> bool {
-        let pts = self.points();
-        let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else {
-            return false;
-        };
-        let interior = pts.get(1..pts.len() - 1).unwrap_or(&[]);
-        if dist(a, b) <= tolerance && interior.iter().any(|&q| dist(a, q) > tolerance) {
-            return false;
-        }
-        // Lengthen the segment so small hooks at the ends still project onto it.
-        let mut line = sub(b, a);
-        let length = norm(line);
-        if let Some(unit) = unit(line) {
-            line = unit;
-        }
-        let b_out = add(a, scale(line, length + tolerance));
-        let a_out = add(b, scale(line, -(length + tolerance)));
-        interior
-            .iter()
-            .all(|&q| perpendicular(q, a_out, b_out).is_some_and(|d| d <= tolerance))
+        on_line(self.points(), tolerance)
     }
 
     /// Whether the curve lies in a plane within `tolerance` (the pin's `is_planar`): the
@@ -422,6 +407,21 @@ impl NurbsCurve<3> {
         let pts = self.points();
         let knots = self.knots();
         let mut runs: Vec<LinearRun> = Vec::new();
+        let cut = LazyCell::new(|| self.points_when_cut());
+        // Whether the curve trimmed to `[a, b]` is a line.
+        // perf: read on the curve's own points where the trim keeps them (a joined path's ends
+        // are knots of full multiplicity): a trim copies the curve, and one or two per span were
+        // quadratic in the spans. Joining straight spans still reads the run again at each.
+        let is_line = |a: f64, b: f64| -> Result<bool> {
+            if a <= self.domain().min() && b >= self.domain().max() {
+                return Ok(self.is_line(tolerance));
+            }
+            let own = self.uncut_points(a, b);
+            match own.and_then(|own| cut.as_ref()?.get(own)) {
+                Some(q) => Ok(on_line(q, tolerance)),
+                None => Ok(self.trimmed(span(a, b)?)?.is_line(tolerance)),
+            }
+        };
         for (tl, tr, _) in self.spans() {
             // The span's points P[i - p..=i] for its knot index i.
             let i = knots.partition_point(|&k| k <= tl) - 1;
@@ -432,11 +432,11 @@ impl NurbsCurve<3> {
                 }
                 _ => false,
             });
-            let straight = !turns && self.trimmed(span(tl, tr)?)?.is_line(tolerance);
+            let straight = !turns && is_line(tl, tr)?;
             match runs.last_mut() {
                 Some(run) if run.linear && straight => {
                     let start = run.range[0];
-                    if self.trimmed(span(start, tr)?)?.is_line(tolerance) {
+                    if is_line(start, tr)? {
                         run.range[1] = tr;
                     } else {
                         run.range[1] = tl;
@@ -462,6 +462,42 @@ impl NurbsCurve<3> {
         }
         Ok(runs)
     }
+
+    /// The control points as a cut gives them: a rational curve's divided by their weights again.
+    /// `None` where one of them is not finite: a cut errs there, so the curve is to be cut.
+    fn points_when_cut(&self) -> Option<Cow<'_, [[f64; 3]]>> {
+        let Some((weighted, weights)) = self.weighted_points().zip(self.weights()) else {
+            return Some(Cow::Borrowed(self.points()));
+        };
+        (weighted.iter().zip(weights))
+            .map(|(q, &w)| {
+                let point = q.map(|x| x / w);
+                point.iter().all(|x| x.is_finite()).then_some(point)
+            })
+            .collect()
+    }
+}
+
+/// [`NurbsCurve::is_line`] of the control points `pts`.
+fn on_line(pts: &[[f64; 3]], tolerance: f64) -> bool {
+    let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else {
+        return false;
+    };
+    let interior = pts.get(1..pts.len() - 1).unwrap_or(&[]);
+    if dist(a, b) <= tolerance && interior.iter().any(|&q| dist(a, q) > tolerance) {
+        return false;
+    }
+    // Lengthen the segment so small hooks at the ends still project onto it.
+    let mut line = sub(b, a);
+    let length = norm(line);
+    if let Some(unit) = unit(line) {
+        line = unit;
+    }
+    let b_out = add(a, scale(line, length + tolerance));
+    let a_out = add(b, scale(line, -(length + tolerance)));
+    interior
+        .iter()
+        .all(|&q| perpendicular(q, a_out, b_out).is_some_and(|d| d <= tolerance))
 }
 
 /// The span `[a, b]` as an extent.
@@ -534,4 +570,70 @@ fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let n = norm(a);
     let u = scale(a, 1.0 / n);
     (n > 0.0 && u.iter().all(|x| x.is_finite())).then_some(u)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{KnotVector, NurbsError};
+
+    /// The points [`NurbsCurve::linear_runs`] reads between two joints are the trimmed curve's to
+    /// the bit, also where a rational curve's stored point differs by a rounding from its numerator
+    /// over its weight, which is what a cut keeps.
+    #[test]
+    fn a_rational_curve_is_read_on_the_points_a_cut_gives() {
+        let joints = (1..6).flat_map(|i| [f64::from(i); 2]);
+        let knots = [0.0; 3].into_iter().chain(joints).chain([6.0; 3]).collect();
+        let knots = KnotVector::new(2, knots).unwrap();
+        let of = |i: usize| (i as f64, 1.0 + i as f64 * 0.37);
+        let (points, weights) = (0..knots.point_count())
+            .map(of)
+            .map(|(x, w)| ([0.1 + x, 0.7 * x, 0.3], w))
+            .unzip();
+        let c = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let cut = c.points_when_cut().unwrap();
+        assert_ne!(*cut, *c.points(), "no point shows the difference");
+        for a in 0..6_u8 {
+            for b in a + 1..=6 {
+                if b - a == 6 {
+                    continue;
+                }
+                let (a, b) = (f64::from(a), f64::from(b));
+                let want = c.trimmed(span(a, b).unwrap()).unwrap();
+                let own = c.uncut_points(a, b).unwrap();
+                assert_eq!(cut[own], *want.points(), "[{a}, {b}]");
+            }
+        }
+    }
+
+    /// A moved curve's points can be finite where its numerators over its weights are not. A cut
+    /// refuses such a curve, and so do its runs, also where every range ends at full knots. The
+    /// whole curve is not cut, so a curve of one span is read as it is.
+    #[test]
+    fn a_curve_that_no_cut_takes_has_no_runs() {
+        let x = 0.06 * f64::MAX;
+        let moved = |knots: Vec<f64>| {
+            let knots = KnotVector::new(1, knots).unwrap();
+            let points: Vec<[f64; 3]> = (0..knots.point_count())
+                .map(|i| [x, i as f64, 0.0])
+                .collect();
+            let weights = vec![0.1; points.len()];
+            let c = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+            c.moved([f64::MAX - x, 0.0, 0.0]).unwrap()
+        };
+        let two = moved(vec![0.0, 0.0, 1.0, 2.0, 2.0]);
+        assert!(two.points().iter().flatten().all(|x| x.is_finite()));
+        let refused = NurbsError::PointNotFinite { index: 0 };
+        assert_eq!(two.trimmed(span(0.0, 1.0).unwrap()).unwrap_err(), refused);
+        assert_eq!(two.linear_runs(1e-5).unwrap_err(), refused);
+        let one = moved(vec![0.0, 0.0, 1.0, 1.0]);
+        let range = [0.0, 1.0];
+        assert_eq!(
+            one.linear_runs(1e-5).unwrap(),
+            [LinearRun {
+                range,
+                linear: true
+            }]
+        );
+    }
 }

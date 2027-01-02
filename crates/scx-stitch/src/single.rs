@@ -25,7 +25,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 
 use crate::error::{StitchDefect, StitchError, StitchUnsupported, too_large};
-use crate::report::{NoItems, StitchReport, Stitched, Want};
+use crate::report::{NoItems, OneSided, StitchReport, Stitched, Want, Wanted};
 use crate::stitch::{EdgeNames, gathered, same_document, stitched};
 
 /// Work charged per entity read or copied.
@@ -123,8 +123,8 @@ impl Outcome for Sewn {
 ///   [`StitchRefusal::NotSolid`](crate::StitchRefusal::NotSolid).
 /// - [`StitchUnsupported::Loose`] for a body with a wire edge or a lone vertex: a piece
 ///   holds faces only, and sewing would lose them.
-pub fn sew(body: &Brep, want: Want, cx: &mut Cx<'_>) -> Result<Sewn, StitchError> {
-    sewn(body, want, None, cx)
+pub fn sew(body: &Brep, want: impl Into<Wanted>, cx: &mut Cx<'_>) -> Result<Sewn, StitchError> {
+    sewn(body, want.into(), None, cx)
 }
 
 /// [`sew`] within `gap`: open edges and their vertices reach at least `gap`, so ends and
@@ -152,14 +152,19 @@ pub fn sew(body: &Brep, want: Want, cx: &mut Cx<'_>) -> Result<Sewn, StitchError
 pub fn sew_within(
     body: &Brep,
     gap: Length,
-    want: Want,
+    want: impl Into<Wanted>,
     cx: &mut Cx<'_>,
 ) -> Result<Sewn, StitchError> {
     let g = gap.mm();
-    sewn(body, want, (g.is_finite() && g > 0.0).then_some(g), cx)
+    sewn(
+        body,
+        want.into(),
+        (g.is_finite() && g > 0.0).then_some(g),
+        cx,
+    )
 }
 
-fn sewn(body: &Brep, want: Want, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<Sewn, StitchError> {
+fn sewn(body: &Brep, want: Wanted, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<Sewn, StitchError> {
     same_document(&[body], cx)?;
     for shell in body.shells() {
         let rec = shell.record();
@@ -177,7 +182,10 @@ fn sewn(body: &Brep, want: Want, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<Se
     let mut budget = cx.budget();
     let open = open_edges(body);
     let solid = body.regions().any(scx_brep::Region::is_solid);
-    if open.is_empty() && (want == Want::Sheets || solid) {
+    // (neither of the two that want a solid asks it of a ring)
+    let as_solid = matches!(want.want, Want::Solid | Want::AsSaved);
+    let looks = want.one_sided == OneSided::Sew && !as_solid;
+    if open.is_empty() && (want.want == Want::Sheets || solid) && !looks {
         let (sewn, changes) = body
             .edit()
             .finish(cx.doc)

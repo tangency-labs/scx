@@ -5,6 +5,7 @@
 use std::f64::consts::PI;
 use std::fmt::Write;
 
+use scx_boolean::BooleanError;
 use scx_brep::op::Removal;
 use scx_num::budget::Exhausted;
 use scx_num::error::ErrorKind;
@@ -598,7 +599,10 @@ fn a_build_that_does_not_end() {
             }
         };
         assert_eq!(why.kind(), ErrorKind::Exhausted, "{why}");
-        if let BuildError::Tree { entity, .. } = why {
+        if let BuildError::Tree { entity, cause } = why {
+            // the whole limit, not what the operations before left of it
+            let spent = BooleanError::Exhausted { limit };
+            assert_eq!(cause, TreeFault::Boolean(Box::new(spent)));
             nodes.push(entity);
         }
     }

@@ -109,7 +109,7 @@ use std::cmp::Ordering;
 use std::marker::PhantomData;
 
 use scx_curve::{Curve, Curve2};
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1627,21 +1627,17 @@ fn intersect_here(
             // The general method can spend all it is given on such a pair and still miss, so it has
             // a most of its own. That is one number, not a share of what is left: a grant that pays
             // for the answer gives the same one at the same work (row PF6291).
-            let most = budget.remaining().min(closed_walk::GENERAL_FIRST);
-            let caller = most < closed_walk::GENERAL_FIRST;
+            let most = closed_walk::GENERAL_FIRST;
             let mut own = budget.part(most);
             let found = traced_here(
                 a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, &mut own, stop,
             );
-            budget.record(own.used().min(most));
-            let ended = if caller {
-                SsiError::Budget(Exhausted {
-                    limit: budget.limit(),
-                })
-            } else {
-                tube::ceiling(a, b)
+            // Refused where the caller has no more: then the end is the caller's.
+            let ended = match budget.charge(own.charged().min(most)) {
+                Err(e) => (true, e.into()),
+                Ok(()) => (false, tube::ceiling(a, b)),
             };
-            or_closed(found, (caller, ended), || closed(budget))
+            or_closed(found, ended, || closed(budget))
         }
         None => traced_here(
             a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,

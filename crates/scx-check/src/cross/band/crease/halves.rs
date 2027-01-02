@@ -166,8 +166,8 @@ fn halves_within<'a>(
         // A scan cut short reads as a cell not aside, which may pass another way: no answer counts
         // before the stop and the spend are looked at.
         stop.check().map_err(|_| HalvesEnd::Cancelled)?;
-        let spent = own.used() > own.limit();
-        if spent && room < work {
+        let spent = !own.pays(0);
+        if spent && (room < work || !budget.pays(0)) {
             return Err(HalvesEnd::Exhausted);
         }
         if clean && !spent {
@@ -1472,6 +1472,31 @@ mod tests {
         stop.set();
         assert!(bound(&stop) > found, "the search did not run");
         assert_eq!(image(&stop), None);
+    }
+
+    /// An image whose search the payer cut short is not kept: the next to ask, with enough, gets the
+    /// measured one and not the allowance the first was left with.
+    #[test]
+    fn an_image_cut_short_by_the_payer_is_not_kept() {
+        let (b, _) = joined([HALF, MIRRORED], 0.0);
+        let face = b.faces().next().unwrap();
+        let u = face.uses().next().unwrap();
+        let (zone, stop) = (b.resolution().zone().mm(), Stop::new());
+        let ask = |kept: &mut _, budget: &mut Budget| {
+            image_by(face, u, zone, kept, budget, &stop).map(|image| image.acc)
+        };
+        let mut whole = Budget::new(1 << 20);
+        let found = ask(&mut BTreeMap::new(), &mut whole);
+        let need = whole.charged();
+        assert!(found.is_some() && need > 0, "{need}");
+        for left in 0..need {
+            let mut kept = BTreeMap::new();
+            let mut short = Budget::within(1 << 20, left);
+            assert_eq!(ask(&mut kept, &mut short), None, "{left} of {need}");
+            assert!(!short.pays(0), "{left} of {need}");
+            let mut enough = Budget::within(1 << 20, need);
+            assert_eq!(ask(&mut kept, &mut enough), found, "{left} of {need}");
+        }
     }
 
     /// An image one proof of the pair measured is handed to the next for a unit; a stop or a spent

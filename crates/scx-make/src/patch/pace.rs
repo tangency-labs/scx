@@ -34,6 +34,7 @@ use super::across::{BREAK_GAP, Mesh};
 use super::gordon::{collapsed, unit_of};
 use super::{H, PatchError, PatchRefusal, at, defect, ends, homogeneous, lift, project};
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::GAUSS_LEGENDRE_3;
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{self, End};
@@ -44,12 +45,6 @@ use scx_surface::certificate::SpanBound;
 
 /// The first steps of the length table over each span between a curve's knots.
 const PACE_STEPS: usize = 32;
-/// The Gauss-Legendre points and weights on `[-1, 1]` a step's length is integrated at.
-const GAUSS: [(f64, f64); 3] = [
-    (-0.774_596_669_241_483_4, 5.0 / 9.0),
-    (0.0, 8.0 / 9.0),
-    (0.774_596_669_241_483_4, 5.0 / 9.0),
-];
 /// How many stored numbers, table entries or steps of a walk one unit of the budget reads.
 const READS_A_UNIT: usize = 32;
 
@@ -115,11 +110,11 @@ fn told_apart(xs: &[f64], keep: &[f64]) -> Vec<f64> {
 /// How far, over the coarse length of the whole curve, a step's length may be from its halves'.
 const STEP_ERROR: f64 = 1e-11;
 
-/// The length of `c` between its unit parameters `a` and `b`, by [`GAUSS`].
+/// The length of `c` between its unit parameters `a` and `b`, by [`GAUSS_LEGENDRE_3`].
 fn stretch(c: &NurbsCurve<3>, a: f64, b: f64) -> Result<f64, PatchError> {
     let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
     let mut sum = 0.0;
-    for (x, weight) in GAUSS {
+    for (x, weight) in GAUSS_LEGENDRE_3 {
         sum += weight * half * speed(c, mid + half * x, Approach::Above)?;
     }
     Ok(sum)
@@ -212,6 +207,11 @@ impl Pace {
     fn even(&self, zone: f64) -> bool {
         let mut at = self.own.iter().zip(&self.share);
         at.all(|(s, x)| (s - x).abs() * self.length <= zone)
+    }
+
+    /// The curve's length.
+    pub(super) const fn length(&self) -> f64 {
+        self.length
     }
 
     pub(super) fn share_at(&self, own: f64) -> f64 {

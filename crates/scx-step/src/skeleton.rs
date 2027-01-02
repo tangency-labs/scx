@@ -29,7 +29,8 @@ pub enum ShellRole {
     /// in no body, whatever the file names it: an outer shell bounding material of its own
     /// (a lump) where every edge its faces use has two uses or more, else a sheet's, decided
     /// where the body is assembled, from those uses (rows PF3605 and PF3606; the pin's
-    /// `Assembly::closed` over `Kind::Model`). The assembly makes the shells that do not
+    /// `Assembly::closed` over `Kind::Model`). Shells that stay open and share edges are one
+    /// shell there. The assembly makes the shells that do not
     /// close [`ShellRole::Sheet`] and keeps this role on those that do. One that faces inward
     /// in another is that one's hollow, told where the body is finished
     /// ([`Note::ClosedShellWithin`](crate::Note::ClosedShellWithin)).
@@ -771,7 +772,10 @@ fn by_kind(
                 .into_iter()
                 .map(|s| shell(ex, s, ShellRole::Model, costs, each).map_err(|x| x.within(id)))
                 .collect::<Result<Vec<_>>>()?;
-            if closed_models == ClosedModels::Surfaces && shells.iter().all(|s| s.closed) {
+            // Several open shells may close together ([`crate::build`]'s `together`).
+            let as_surface = shells.iter().all(|s| s.closed)
+                || (shells.len() > 1 && shells.iter().all(|s| !s.closed));
+            if closed_models == ClosedModels::Surfaces && as_surface {
                 for s in &mut shells {
                     s.role = ShellRole::Surface;
                 }

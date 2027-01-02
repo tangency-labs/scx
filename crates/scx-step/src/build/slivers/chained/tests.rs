@@ -2,7 +2,7 @@
 //! What the question for a face beside a chain charges, and how it ends on a short budget and on a
 //! stop: by the units spent, not the clock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use scx_brep::Document;
@@ -187,6 +187,7 @@ fn reading<R>(ex: &Exchange, f: impl FnOnce(&mut Reading<'_>) -> R) -> R {
             None,
         ),
         joins: Joins::default(),
+        left: BTreeSet::new(),
         poly_sides: BTreeMap::new(),
         next_side: 0,
         short_side: f64::INFINITY,

@@ -59,7 +59,7 @@ use super::cornered::{Part, unite};
 use super::ends::turned;
 use super::mitred;
 use super::ring::{Flat, Ring};
-use super::walls::crossing::Asks;
+use super::walls::crossing::{self, Asks};
 use super::walls::{SweepFaces, reach};
 use super::within::{Within, part};
 use crate::Made;
@@ -185,6 +185,11 @@ type Reached = (Vec<Option<Bend>>, Vec<Option<f64>>);
 /// [`reached`], and how long the legs' mitre past each bend's axis is where the legs are mitred
 /// there ([`mitred::mitres`]): decided from the profile and the path alone. Such a bend is not
 /// reached: the walls hold it, with the stretch it is in.
+///
+/// None is for a section that leans to the path ([`leans`]): cut along the axis, its sides would be
+/// revolved as if drawn in a plane through it ([`carried`]), which makes the upright section's
+/// body. The walls sweep it as it lies, and refuse it where a bend carries it both ways across its
+/// own plane, past the axis (`along::one_way`): there it passes back through what it swept.
 fn bends_reached(
     profile: &Region,
     plane: &Frame,
@@ -192,6 +197,10 @@ fn bends_reached(
     zone: f64,
     closed: bool,
 ) -> Result<Reached, MakeError> {
+    if leans(plane, path)? {
+        let none = path.joints().map(|_| None);
+        return Ok((none.collect(), path.joints().map(|_| None).collect()));
+    }
     let capped = super::walls::capped(path, closed, zone, lever(profile));
     let axes = axes(profile, plane, path, zone, &capped)?;
     let seen: Vec<_> = axes.iter().map(|b| b.as_ref().map(Bend::seen)).collect();
@@ -210,6 +219,18 @@ fn bends_reached(
         })
         .collect();
     Ok((bends, mitres))
+}
+
+/// Whether a section in `plane` leans to `path`, as the walls read it (`walls::Plan`'s `oblique`):
+/// its plane is not square to the start's tangent within [`G1_TANGENTS`], either way round. Along a
+/// path without a corner it then leans alike everywhere, and its plane holds no bend's axis.
+///
+/// # Errors
+///
+/// A [`Defect`] when the start's station does not place.
+fn leans(plane: &Frame, path: &Path) -> Result<bool, MakeError> {
+    let (n, t) = (plane.z().as_vec(), station(path, 0.0)?.tangent.as_vec());
+    Ok((n - t).length().min((n + t).length()) > G1_TANGENTS)
 }
 
 /// [`Refusal::TightArc`] at the first arc piece of `path` whose axis the profile placed in
@@ -322,7 +343,7 @@ pub(super) fn takes(
     closed: bool,
 ) -> Result<bool, MakeError> {
     let pieces: Vec<(Piece, bool)> = path.joints().map(|(p, _, c)| (*p, c.is_some())).collect();
-    if pieces.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) {
+    if pieces.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) || leans(plane, path)? {
         return Ok(false);
     }
     // no corner at either end of a bend: a bend at an end of an open path has no stretch on
@@ -2489,6 +2510,31 @@ pub(super) fn plain(
 ) -> Result<Made<SweepFaces>, MakeError> {
     let res = cx.doc.resolution();
     let zone = res.zone().mm();
+    // A section whose plane faces back along the path (round a closed path the other way, or drawn
+    // from behind) is the same points mirrored in the plane turned over, as the walls take it
+    // (`walls::built`): [`carried`] lays the section's y axis by a turn from its x axis, which
+    // holds only for one facing on. Laid so, one facing back was turned round its bends upside
+    // down, its legs the right way up.
+    if plane.z().as_vec().dot(station(path, 0.0)?.tangent.as_vec()) < 0.0 {
+        let count: usize = core::iter::once(profile.outer())
+            .chain(profile.holes())
+            .map(|l| l.segments().len())
+            .sum();
+        let mut budget = cx.budget();
+        let paid = crossing::charge(&mut Asks::new(&mut budget), count as u64, cx.stop);
+        cx.scratch.note_charged(budget.used().min(budget.limit()));
+        paid?;
+        let mirror = super::placed::mirrored(profile, res, |at| {
+            MakeError::Unsupported(Unsupported::Segment(at))
+        })
+        .map_err(|e| crate::pieces::error_of_held(e, profile))?;
+        let back = super::placed::turned_over(plane)?;
+        let stored = super::walls::Profile::Region(profile).stored_joins(joins);
+        let mut made = plain(&mirror, &stored, &back, path, buried, cx)
+            .map_err(|e| crate::pieces::error_as_held(e, &mirror, profile))?;
+        crate::pieces::sweep_as_held(&mirror, profile, &mut made.faces);
+        return Ok(made);
+    }
     let closed = path.is_closed(res);
     let (bends, _) = bends_reached(profile, plane, path, zone, closed)?;
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
