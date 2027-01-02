@@ -3530,7 +3530,6 @@ pub(crate) fn bores_meet(
         return Ok(false);
     }
     let wall = -t;
-    let zone = body.resolution().zone().mm();
     let work = &mut work_of(look, cx.stop);
     pay(work, count(body.face_slots()))?;
     let mut bores: Vec<Bore> = Vec::new();
@@ -3542,24 +3541,63 @@ pub(crate) fn bores_meet(
             bores.extend(Bore::of(f, work)?);
         }
     }
-    let mut near = Vec::new();
-    for (i, a) in bores.iter().enumerate() {
-        let others = bores.get(i + 1..).unwrap_or_default();
-        pay(work, count(others.len()))?;
-        for b in others {
-            let Some((p, q)) = nearest(a, b, wall) else {
+    near_bores_meet(body, opened, &mut NearBores::of(&bores, wall), look, cx)
+}
+
+/// The pairs of `bores` whose axes pass nearer than their radii grown by `wall`, in order, each
+/// looked for when it is asked for: none is kept.
+struct NearBores<'a> {
+    bores: &'a [Bore],
+    wall: f64,
+    /// The places of the pair to compare next, the first before the second.
+    at: (usize, usize),
+}
+
+impl<'a> NearBores<'a> {
+    const fn of(bores: &'a [Bore], wall: f64) -> Self {
+        let at = (0, 1);
+        Self { bores, wall, at }
+    }
+
+    /// The next pair near enough, with the point that shares the gap between the two axes out as
+    /// the grown radii do. Each comparison is paid for, and the stop looked at, before it is made.
+    fn next(
+        &mut self,
+        work: &mut CapWork<'_>,
+    ) -> Result<Option<(&'a Bore, &'a Bore, Point3)>, OffsetError> {
+        while let Some(a) = self.bores.get(self.at.0) {
+            let Some(b) = self.bores.get(self.at.1) else {
+                self.at = (self.at.0 + 1, self.at.0 + 2);
                 continue;
             };
-            let (ra, rb) = (a.radius + wall, b.radius + wall);
-            // The point that shares the gap out as the grown radii do.
+            pay(work, 1)?;
+            self.at.1 += 1;
+            let Some((p, q)) = nearest(a, b, self.wall) else {
+                continue;
+            };
+            let (ra, rb) = (a.radius + self.wall, b.radius + self.wall);
             if (q - p).length() < ra + rb {
-                near.push((a, b, p + (q - p) * (ra / (ra + rb))));
+                return Ok(Some((a, b, p + (q - p) * (ra / (ra + rb)))));
             }
         }
+        Ok(None)
     }
-    if near.is_empty() {
+}
+
+/// [`bores_meet`] of the body `near` was read from. The pockets are read once, at the first pair near
+/// enough, and the pairs after it are looked for only until one is proved to overlap.
+fn near_bores_meet(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    near: &mut NearBores<'_>,
+    look: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let (bores, wall) = (near.bores, near.wall);
+    let zone = body.resolution().zone().mm();
+    let Some(first) = near.next(&mut work_of(look, cx.stop))? else {
         return Ok(false);
-    }
+    };
     let Some(found) = pockets(body, look, cx)? else {
         return Ok(false);
     };
@@ -3593,17 +3631,18 @@ pub(crate) fn bores_meet(
         return Ok(false);
     };
     let mut overlap = false;
-    for (a, b, start) in near {
+    let mut pair = Some(first);
+    while let Some((a, b, start)) = pair {
         pay(work, 1)?;
-        let (Some(of_a), Some(of_b)) = (plain.get(&a.face), plain.get(&b.face)) else {
-            continue;
-        };
-        pay(work, count(inset.len()))?;
-        let limits = [inset.as_slice(), of_a, of_b].concat();
-        if witness(&limits, start, zone, work)?.is_some() {
-            overlap = true;
-            break;
+        if let (Some(of_a), Some(of_b)) = (plain.get(&a.face), plain.get(&b.face)) {
+            pay(work, count(inset.len()))?;
+            let limits = [inset.as_slice(), of_a, of_b].concat();
+            if witness(&limits, start, zone, work)?.is_some() {
+                overlap = true;
+                break;
+            }
         }
+        pair = near.next(work)?;
     }
     if !overlap {
         return Ok(false);
@@ -4346,6 +4385,70 @@ mod tests {
             assert_eq!(pins.len(), 2);
             Ok(())
         });
+    }
+
+    /// Two banks of `n` bores of radius 0.1 through a block 100 x 40 x 100, one along z and one along x, each bore
+    /// of one 1 off the nearest of the other: with the wall 1, every bore of one bank is near every one of the
+    /// other. The bores of a bank are parallel, so the first is near none of its own and is proved to overlap
+    /// the first of the other bank: `n` comparisons of the `n (2n - 1)` there are.
+    #[test]
+    fn bores_are_compared_up_to_the_first_two_that_meet() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let none = BTreeSet::new();
+        let banks = |n: u32, cx: &mut Cx<'_>| {
+            let block = scx_make::block(&Frame::WORLD, [100.0, 40.0, 100.0].map(mm), cx);
+            let at = |i| 40.0 + f64::from(i);
+            let along_z = (0..n).map(|i| ([at(i), 19.5, 0.0], Vec3::Z, Vec3::X));
+            let along_x = (0..n).map(|i| ([0.0, 20.5, at(i)], Vec3::X, Vec3::Y));
+            along_z
+                .chain(along_x)
+                .fold(block.unwrap().body, |b, (from, along, x)| {
+                    let at = Frame::new(from.into(), along, x).unwrap();
+                    let tool = scx_make::cylinder(&at, mm(0.1), mm(100.0), cx).unwrap();
+                    boolean(&b, &tool.body, BooleanOp::Subtract, cx)
+                        .unwrap()
+                        .body
+                })
+        };
+        for n in [2, 4, 8, 16] {
+            let body = banks(n, cx);
+            let free = Stop::new();
+            let mut all = Budget::unlimited();
+            let work = &mut work_of(&mut all, &free);
+            let bores: Vec<Bore> = (body.faces())
+                .filter_map(|f| Bore::of(f, work).unwrap())
+                .collect();
+            let (n, held) = (n as usize, bores.len());
+            assert_eq!(held, 2 * n);
+            // Every pair before the next one has been compared.
+            let compared = |near: &NearBores<'_>| {
+                let (i, j) = near.at;
+                (0..i).map(|k| held - 1 - k).sum::<usize>() + j - i - 1
+            };
+            let mut near = NearBores::of(&bores, 1.0);
+            let meet = near_bores_meet(&body, &none, &mut near, &mut Budget::unlimited(), cx);
+            assert_eq!((meet, compared(&near)), (Ok(true), n));
+            assert!(bores_meet(&body, &none, -1.0, &mut Budget::unlimited(), cx).unwrap());
+
+            // Asked for to the end, each comparison is one unit, and a spent budget ends it where it is spent.
+            let pairs = n * (2 * n - 1);
+            let (mut near, mut look) = (NearBores::of(&bores, 1.0), Budget::unlimited());
+            while near.next(&mut work_of(&mut look, &free)).unwrap().is_some() {}
+            assert_eq!(look.used(), pairs as u64);
+            let (mut near, mut short) = (NearBores::of(&bores, 0.01), Budget::new(n as u64));
+            let ended = near.next(&mut work_of(&mut short, &free)).err();
+            assert_eq!((ended, compared(&near)), (Some(OffsetError::Exhausted), n));
+
+            // A stop set between two pairs is seen before the next comparison.
+            let (stop, mut look) = (Stop::new(), Budget::unlimited());
+            let mut near = NearBores::of(&bores, 1.0);
+            assert!(near.next(&mut work_of(&mut look, &stop)).unwrap().is_some());
+            stop.set();
+            let ended = near.next(&mut work_of(&mut look, &stop)).err();
+            assert_eq!((ended, compared(&near)), (Some(OffsetError::Stopped), n));
+        }
     }
 
     /// Row PF5346: a stop set while the split runs ends it as a stop, not a decline that
