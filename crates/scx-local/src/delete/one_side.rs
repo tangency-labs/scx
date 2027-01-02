@@ -30,7 +30,7 @@ use crate::error::LocalError;
 const STRIP: f64 = 1.0 / 1024.0;
 
 /// The most parts a face or an edge is read in; past it nothing is shown.
-const PARTS: usize = 4096;
+const PARTS: usize = 1024;
 
 /// A flat seen from the side a face beside it lies on.
 pub(super) struct OneSide<'a> {
@@ -53,6 +53,13 @@ struct Part {
     over: Extent2d,
     height: Ivl,
     slopes: [Ivl; 2],
+}
+
+impl Part {
+    /// How wide the two slopes are, which the signs asked for are read from.
+    fn unsure(&self) -> f64 {
+        self.slopes.iter().map(|d| d.hi - d.lo).sum()
+    }
 }
 
 /// The ways along the parameters a height climbs: up and down `u`, up and down `v`.
@@ -158,6 +165,8 @@ impl OneSide<'_> {
         work: &mut Work<'_, '_>,
     ) -> Result<bool, LocalError> {
         f.read_region_within(work.budget, work.stop)?;
+        // the whole box reads the uses' stored numbers once more
+        interrupted::pay_face(work, f)?;
         let Some(whole) = f.uv_whole() else {
             return Ok(false);
         };
@@ -199,6 +208,8 @@ impl OneSide<'_> {
             if side == Some(UvSide::Outside) {
                 continue;
             }
+            // cut the way that tells more of the slopes: on a ring round the rim the height and its
+            // slopes do not change along the rim
             let mut best: Option<(f64, [Part; 2])> = None;
             for axis in [ParamAxis::U, ParamAxis::V] {
                 let Some([a, b]) = halves(part.over, axis) else {
@@ -210,7 +221,7 @@ impl OneSide<'_> {
                 ) else {
                     return Ok(false);
                 };
-                let wide = (a.height.hi - a.height.lo).max(b.height.hi - b.height.lo);
+                let wide = a.unsure().max(b.unsure());
                 if best.as_ref().is_none_or(|(w, _)| wide < *w) {
                     best = Some((wide, [a, b]));
                 }

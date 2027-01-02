@@ -549,7 +549,8 @@ fn both_attempts_are_on_one_grant() {
         two = join(&two, &rod(&at(x, 15.0, 5.0, UP, X), 5.0, 10.0));
         two = join(&two, &ball(x, 15.0, 15.0, 5.0, UP, X));
     }
-    for b in [join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X)), two] {
+    let one = join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X));
+    for b in [one, two, on_a_ring(-0.5)] {
         let gone = balls(&b);
         let on = |limit: u64| {
             let settings = Settings::new().with_budget(limit);
