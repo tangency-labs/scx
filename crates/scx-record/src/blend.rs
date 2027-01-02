@@ -43,10 +43,10 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
-    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, HoldLine, KnotLine, Law, LawRound, LeadIn,
-    Measure, NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff,
-    SavedFullness, SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, Spine, Support,
-    Undecided,
+    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, HoldLine, HoldSection, KnotLine, Law,
+    LawRound, LeadIn, Measure, NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho,
+    RolledOff, SavedFullness, SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, Spine,
+    Support, Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface};
 
@@ -1412,8 +1412,12 @@ pub(crate) fn put_hold_line<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), 
 
 /// The face [`put_hold_line`] wrote, asked what one newly made is asked
 /// ([`Blend::with_hold_line`], [`BlendNet::from_hold_line`]), within the reader's budget
-/// ([`Source::work`]).
-pub(crate) fn take_hold_line<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
+/// ([`Source::work`]), using `section`.
+pub(crate) fn take_hold_line<R: Source>(
+    r: &mut R,
+    at: usize,
+    section: HoldSection,
+) -> Result<Surface, ReadError> {
     let run = |r: &mut R| -> Result<Extent1d, ReadError> {
         let (lo, hi) = (r.f64()?, r.f64()?);
         face_range(lo, hi, at)
@@ -1428,6 +1432,7 @@ pub(crate) fn take_hold_line<R: Source>(r: &mut R, at: usize) -> Result<Surface,
         cliff_curve: Curve::take(r)?,
         cliff_span: [r.f64()?, r.f64()?],
         min_effective_r: Length::from_mm(r.f64()?),
+        section,
     };
     let (budget, stop) = r.work();
     let blend = blend

@@ -1115,17 +1115,21 @@ impl Document {
   stored after its vertex table from format version 15 (PF2820), so a saved and reloaded body
   keeps the volume bound its mass report and certificate read. A record of version 14 or older
   has no list and reads with none.
-- A blend face whose round is held on an edge (`HoldLine`) is written as the record kind
-  `blend_hold_line` (format version 41): the blend, which support is kept, the edge's curve, its run
-  and the least radius along it, then the net with its run and tolerance, the placing, and the part
-  of the section the face is over. Reading asks of it all that building it does, and pays for that
-  from the reader's budget: the ball at each of 65 stations has its centre in the plane square to
-  the edge, the least radius is the least of theirs, and samples on each span of the net lie within
-  its tolerance of the sections there. A section is the ball's great arc between its two contacts;
-  where the radius varies along the edge that is not the envelope of the rolling balls. Nothing is
-  proved between the samples, and nothing is said of the clearance from the faces that meet at the
-  edge. An older header with that kind in it is refused. A held blend that is
-  not a face's has no record.
+- A blend face whose round is held on an edge (`HoldLine`) is written as `blend_hold_line`
+  (format version 41, `HoldSection::GreatCircle`) or `blend_hold_envelope` (format version 43,
+  `HoldSection::Envelope`): the blend, which support is kept, the edge's curve, its run and the
+  least radius along it, then the net with its run and tolerance, the placing, and the part of the
+  section the face is over. Reading asks of it all that building it does, and pays for that from
+  the reader's budget: the ball at each of 65 stations has its centre in the plane square to the
+  edge, the least radius is the least of theirs, and samples on each span of the net lie within its
+  tolerance of the sections there. Under `HoldSection::Envelope` (newly built faces, written as
+  `blend_hold_envelope`), each section is the shorter arc of the rolling-ball envelope's
+  characteristic circle `(X - C) . C' + r r' = 0` on the ball (reducing to the great arc when
+  `r' = 0`); under `HoldSection::GreatCircle` (faces saved under format versions 41–42 as
+  `blend_hold_line`, preserved when read and rewritten), each section is the ball's great arc
+  between its two contacts. Nothing is proved between the samples, and nothing is said of the
+  clearance from the faces that meet at the edge or whether neighbouring balls fold. An older
+  header with a kind it did not write is refused. A held blend that is not a face's has no record.
 - A proof that is owed (`scx_num::cert::Owed`) is stored by the fixed number of its kind, in two bytes
   from format version 42 and in one before it; the text form stores its word. The numbers run to 65535,
   are never reused, and those given before version 42 are unchanged. A new kind needs no new format
