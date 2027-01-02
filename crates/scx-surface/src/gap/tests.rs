@@ -6916,3 +6916,57 @@ fn a_torus_search_that_far_ends_early_is_fars_alone() {
         assert_eq!((got, budget.used()), far, "{case}");
     }
 }
+
+/// A torus's gap ends where who pays for it has no more, one unit past it: a thin one's in the first
+/// search by `far` alone, at the end of that search's share and in the second one by both bounds.
+/// With enough to pay from it is the gap of a budget of its own limit, unit for unit.
+#[test]
+fn a_torus_s_gap_ends_where_its_payer_has_no_more() {
+    let limit = 50_000;
+    let stop = Stop::new();
+    // `far` alone answers the first two. The third needs the second search. The tubes of the last two
+    // are not thin: they are searched once, for more work than the first search may take.
+    for (r, lean, tube, knots, long) in [
+        (300.0, 0.05, 0.02, 0, false),
+        (4.0, 1.5, 0.02, 8, false),
+        (2.82, 0.0, 0.18, 0, true),
+        (2.8, 0.0, 0.2, 0, true),
+        (3.1, 0.01, 0.2, 1, true),
+    ] {
+        let (c, o, s) = spline_round_a_ring(r, lean, tube, knots);
+        let ask = |mut budget: Budget| {
+            let got = curve_surface_gap(&c, &o, &s, Aim::Width(1e-6), &mut budget, &stop);
+            (got, budget.charged())
+        };
+        let whole = ask(Budget::new(limit));
+        let full = whole.1;
+        assert!(whole.0.is_ok(), "{r}: {whole:?}");
+        assert_eq!(full > FAR_FIRST, long, "{r}: {full}");
+        for left in [full, full + 1, limit] {
+            assert_eq!(ask(Budget::within(limit, left)), whole, "{r}: {left}");
+        }
+        // the first search's share ends a few units past `FAR_FIRST`
+        let share = FAR_FIRST..FAR_FIRST + 12;
+        for left in [0, 1, 2, 100, full / 2, full - 1].into_iter().chain(share) {
+            if left >= full {
+                continue;
+            }
+            // the caller's own budget pays, as it does in an operation
+            let mut caller = Budget::new(left);
+            let mut part = Budget::within(limit, caller.remaining());
+            let got = curve_surface_gap(&c, &o, &s, Aim::Width(1e-6), &mut part, &stop);
+            assert!(
+                matches!(
+                    got,
+                    Err(GapError::Undecided {
+                        why: Short::Exhausted(e),
+                        ..
+                    }) if e.limit == limit
+                ),
+                "{r}: {left} of {full}: {got:?}"
+            );
+            assert_eq!(part.charged(), left + 1, "{r}: {left} of {full}");
+            assert!(caller.charge(part.charged()).is_err());
+        }
+    }
+}

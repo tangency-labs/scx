@@ -2372,8 +2372,9 @@ pub fn curve_surface_gap(
 /// A thin torus ([`THIN`]) is searched twice where the first search, past its first points, does
 /// not end within [`FAR_FIRST`] units: then it is given up and the gap searched afresh by both
 /// of the tube's bounds ([`by_both`]), for both brackets. Both searches are charged. A budget
-/// that does not cover two such searches is spent on the first alone. `carry_on` may be asked in
-/// each search, of a bracket of its own: it answers the same for the same bracket.
+/// whose limit does not cover two such searches is spent on the first alone. Where who pays for it
+/// has less than its limit ([`Budget::within`]), either search ends there. `carry_on` may be asked
+/// in each search, of a bracket of its own: it answers the same for the same bracket.
 ///
 /// # Errors
 ///
@@ -2533,7 +2534,8 @@ pub fn curve_surface_gap_then(
         &mut own,
         stop,
     );
-    budget.record(own.charged().min(share));
+    // The unit that did not fit the share was not done.
+    let paid = budget.charge(own.charged().min(share));
     let Err(GapError::Undecided {
         reached: by_far,
         why: Short::Exhausted(_),
@@ -2541,6 +2543,11 @@ pub fn curve_surface_gap_then(
     else {
         return got;
     };
+    // Where who pays for `budget` had less than the share, a second search would only charge again.
+    paid.map_err(|e| GapError::Undecided {
+        reached: by_far,
+        why: Short::Exhausted(e),
+    })?;
     let both = Kind::Torus {
         major,
         minor,
