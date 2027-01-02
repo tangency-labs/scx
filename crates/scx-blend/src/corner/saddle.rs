@@ -57,7 +57,8 @@
 //! and which no pass builds, and an odd round of one convexity that is tighter than the pair's, as
 //! its patch ([`crate::tight`]) has no wall to end on. So is a reach that the coordinates' rounding
 //! leaves on either side of one resolution. Past the thickness by a resolution or more, the rounding
-//! taken off, the corner is dropped as before.
+//! taken off, the corner is dropped as before. Not covered: an odd edge that leans (scx#4966), and a
+//! plate turned out of the axes and metres off, which is refused at some angles (scx#4967).
 //!
 //! **Nets** (rows `PF7351`, `PF7566`, `PF7638`). A corner of one convexity and unequal radii is
 //! taken beside nets too, flat or curved, with geometry promotion on or off: no net is read as
@@ -964,7 +965,7 @@ fn left_of(body: &Brep, e: EdgeId, reach: f64, tol: f64) -> LeftOf {
         return LeftOf::Past;
     }
     // A coordinate's own rounding moves the length by as much of it as the edge runs along that
-    // axis: nothing where both ends have it alike, wherever the body stands.
+    // axis: nothing where both ends have it alike, however far off the body stands along it.
     let along: f64 = [(p.x, q.x), (p.y, q.y), (p.z, q.z)]
         .iter()
         .map(|(a, b)| (b - a).abs() / len * a.abs().max(b.abs()))
@@ -1855,9 +1856,9 @@ mod tests {
         )
     }
 
-    /// What is left of an upright 2 long (row `PF14138`), read on its own ends: the same wherever
-    /// the plate stands beside it, and where it stands far along the upright too, but for a reach
-    /// whose distance from one resolution the coordinates' rounding hides, which is refused.
+    /// What is left of an upright 2 long (row `PF14138`), read on its own ends: the same with the
+    /// plate 10 m and 1 km off beside it, and 1 km off along the upright too, but for a reach whose
+    /// distance from one resolution the coordinates' rounding hides, which is refused.
     #[test]
     fn what_is_left_of_an_upright_is_read_on_its_own_ends() {
         let tol = block(26.0, 18.0, 2.0).resolution().approx().mm();

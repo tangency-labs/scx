@@ -1527,8 +1527,8 @@ fn placed(b: &Brep, maps: &[scx_num::math::Affine]) -> Brep {
     draft.finish(&doc).unwrap().0
 }
 
-/// Row `PF14138`: where the plate stands does not count. A hair inside one resolution of the
-/// thickness, under it and over, it is the thickness that is built, far from the origin too, where
+/// Row `PF14138`: a plate along the axes builds the same at the origin, 10 m and 1 km off. A
+/// hair inside one resolution of the thickness, under it and over, the thickness is built, where
 /// the top rounds ran straight on once more: only the upright's own ends are measured, and they differ
 /// in `z` alone. Turned far off, where the coordinates' rounding hides the last of that hair, the
 /// call is refused or right.
