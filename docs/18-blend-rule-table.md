@@ -165,12 +165,16 @@ Pure geometric predicates only (exact common-ball verification across all incide
 
 Every test body below is exercised in `crates/scx-blend/src/state_machine.rs` (including square,
 turned frame `origin=(3,7,11), x=(0.8,0.6,0), z=(0.48,-0.64,0.6)`, and `nurbs_twin` where
-applicable):
+applicable). Each analytical volume below is explicitly marked as either **pre-blend** ($V_0$) or
+**post-blend** ($V$). Rows in §§2–6 that are marked `Open — no reader` (or live rows without a
+dedicated 3D test body yet, such as `PastWallInFarBoundarySharedCorner` and
+`PastSharpOutTypedAngleChamfer` end-to-end bodies) remain **Open** for body-level coverage while
+their rule cells are exhaustively verified by zero-body Cartesian unit tests.
 
 1. **Body 1 — Build-order invariance (`cut-then-wall` vs `wall-then-cut`):**
    - Geometry: `100 × 40 × 30` block; behind `y = 4`, left half `x ∈ [0, 50]` cut to `z = 10`,
      right half `x ∈ [50, 100]` wall raised to `z = 50`; front top edge `(y = 0, z = 30)` at `r = 6`.
-   - Unblended solid volume:
+   - Pre-blend solid volume:
      $$V_0 = 100 \cdot 40 \cdot 30 - 50 \cdot 36 \cdot 20 + 50 \cdot 36 \cdot 20 = 120{,}000\text{ mm}^3.$$
    - Expected rule: `FootFact::MultiBorderAlongLength` -> `StripFootRule::MultiBorderComposite`,
      `StripPairRule::OneSideEvent(MultiBorderComposite)`, identical across `cut-then-wall`,
@@ -179,23 +183,30 @@ applicable):
 2. **Body 2 — Pick-order invariance (`[front, back]` vs `[back, front]`):**
    - Geometry: `60 × 40 × 10` plate + `4 × 4 × 5` square post at `y ∈ [3, 7]`; front (`y = 0`) and
      back (`y = 40`) top edges rounded at `r = 4`.
-   - Unblended solid volume: $V_0 = 60 \cdot 40 \cdot 10 + 4 \cdot 4 \cdot 5 = 24{,}080\text{ mm}^3$.
+   - Pre-blend solid volume: $V_0 = 60 \cdot 40 \cdot 10 + 4 \cdot 4 \cdot 5 = 24{,}080\text{ mm}^3$.
    - Expected rule: front edge -> `ObstacleFact::Boss` (`S8KeepFeature`); back edge (33 mm away) ->
      `ObstacleFact::Clear` (`None`) in BOTH pick orders.
 
 3. **Body 3a — Subsurface hollow broken open:**
    - Geometry: `60 × 40 × 20` block minus blind circular shaft (`R = 1.5`, axis `(30, 3)`, `z ∈ [0, 19]`,
      ending 1 mm beneath top); front top edge rounded at `r = 6`.
-   - Unblended solid volume:
+   - Pre-blend solid volume:
      $$V_0 = 60 \cdot 40 \cdot 20 - \pi \cdot 1.5^2 \cdot 19 = 48{,}000 - 42.75\pi \approx 47{,}865.697\text{ mm}^3.$$
    - Expected rule: `ObstacleFact::SubsurfaceHollowBrokenOpen` -> `ObstacleRule::S8BreakIntoHollow`
-     (square & turned; `ImpossibleForBendSense` on `ConcaveFill`).
+     on the single closest side (`top`) in BOTH square and turned frames (`ImpossibleForBendSense`
+     on `ConcaveFill`).
 
-4. **Body 3b — Recessed pocket wholly inside blend strip:**
-   - Geometry: `60 × 40 × 20` block minus `4 × 2 × 2` pocket on top face (`y ∈ [1.5, 3.5]`, `z ∈ [18, 20]`);
-     front top edge rounded at `r = 6`.
-   - Unblended solid volume: $V_0 = 60 \cdot 40 \cdot 20 - 4 \cdot 2 \cdot 2 = 47{,}984\text{ mm}^3$.
-   - Expected rule: `ObstacleFact::VoidWholeInsideStrip` -> `ObstacleRule::S8KeepHoleWhole` (never `Boss`!).
+4. **Body 3b — Recessed pocket wholly inside blend strip (`1` deep and `2` deep) & `4 × 4` partial hole:**
+   - Geometry (pocket): `60 × 40 × 20` block minus `4 × 2 × 1` (or `4 × 2 × 2`) pocket on top face
+     (`y ∈ [1.5, 3.5]`); front top edge rounded at `r = 6`.
+     Pre-blend solid volume: $V_0 = 47{,}992\text{ mm}^3$ (`1` deep) / $47{,}984\text{ mm}^3$ (`2` deep).
+     Expected rule: `S1Plain` + `ObstacleFact::VoidWholeInsideStrip` (`S8KeepHoleWhole`, never `Boss`)
+     in BOTH square and turned frames.
+   - Geometry (partial hole): `60 × 40 × 20` block minus `4 × 4` through-hole (`y ∈ [4, 8]`); front
+     top edge rounded at `r = 6`.
+     Pre-blend solid volume: $V_0 = 60 \cdot 40 \cdot 20 - 4 \cdot 4 \cdot 20 = 47{,}680\text{ mm}^3$.
+     Expected rule: `S1Plain` + `ObstacleFact::VoidPartialInStrip` (`S8TrimHoleMouth`) in BOTH square
+     and turned frames.
 
 5. **Body 4 — Explicit `Undecided` (never `S1Plain`):**
    - Geometry: `60 × 40 × 10` plate with four `R = 10` vertical corner rounds; straight top edge
@@ -203,22 +214,33 @@ applicable):
      `ObstacleFact::Undecided` checks.
    - Pre-blend rounded-plate volume:
      $$V_0 = \left(60 \cdot 40 - (4 - \pi) \cdot 10^2\right) \cdot 10 = 20{,}000 + 1{,}000\pi \approx 23{,}141.593\text{ mm}^3.$$
-   - Expected rule: whenever `refined.verdict == PlanVerdict::Undecided`, emits
-     `PlanStage::UndecidedNoPath` and `PlanDispatch::UndecidedNoPath` (never `S1CoreDraft`/`S1Plain`).
+   - Expected rule: whenever `refined.verdict == PlanVerdict::Undecided` or any edge carries an
+     undecided foot/obstacle/reason, emits `PlanStage::UndecidedNoPath` and
+     `PlanDispatch::UndecidedNoPath` (never `S1CoreDraft`/`S1Plain`).
 
 6. **Whole-part sphere limit (`F3WholePartLimit`):**
    - Geometry: `10 × 10 × 10` cube, all 12 edges rounded at `r = 5`.
-   - Exact blended volume: $V = \frac{4}{3}\pi \cdot 5^3 = \frac{500}{3}\pi \approx 523.599\text{ mm}^3$.
+   - Post-blend exact volume: $V = \frac{4}{3}\pi \cdot 5^3 = \frac{500}{3}\pi \approx 523.599\text{ mm}^3$.
 
 7. **Rod with flat (`TightCurvature` non-inversion check):**
    - Geometry: `R = 10`, `L = 30` cylinder with flat at `x = 9.6`, rounded at `r ∈ {9.4, 9.6, 9.7}`.
-   - Unblended volume:
-     $$V_0 = 30 \cdot \left(\pi R^2 - R^2 \arccos(0.96) + 9.6\sqrt{R^2 - 9.6^2}\right) \approx 9{,}392.421\text{ mm}^3.$$
+   - Pre-blend volume:
+     $$V_0 = 30 \cdot \left(\pi R^2 - R^2 \arccos(0.96) + 9.6\sqrt{R^2 - 9.6^2}\right) \approx 9{,}379.796\text{ mm}^3.$$
    - Expected rule: `r <= R` never refuses as `TightCurvatureUnbuildable`.
 
 8. **4-plane crossing hipped roof (`ThreeOrMoreGeneral`, not `ThreeOrMoreExact`):**
    - Geometry: intersection of triangular prisms $z \le 10 - |x|$ and $z \le 10 - \frac{1}{2}|y|$
      meeting at apex `(0, 0, 10)`, all 4 apex edges at `r = 1`.
-   - Unblended volume:
+   - Pre-blend volume:
      $$V_0 = \int_0^{10} (2(10 - z))(4(10 - z))\,dz = \frac{8}{3} \cdot 10^3 = \frac{8000}{3} \approx 2{,}666.667\text{ mm}^3.$$
    - Expected rule: `CornerFact::ThreeOrMoreGeneral` (no common tangent sphere across slopes $1$ and $1/2$).
+
+9. **Split sharp + smooth border along one foot (`MultiBorderAlongLength`, Pass-3 Point 1):**
+   - Geometry: `100 × 40 × 30` block, top `4` wide (`y ∈ [0, 4]`); behind `y = 4`, left half
+     `x ∈ [0, 50]` is cut straight down to `z = 10`, and right half `x ∈ [50, 100]` rolls smoothly
+     over an `r = 10` round (`y ∈ [4, 14]`) down to `z = 10`; front top edge `(y = 0, z = 30)` at `r = 6`.
+   - Pre-blend solid volume:
+     $$V_0 = 100 \cdot 40 \cdot 10 + 100 \cdot 4 \cdot 20 + 50 \cdot \left(10 \cdot 10 + \frac{\pi}{4} \cdot 10^2\right) = 53{,}000 + 1{,}250\pi \approx 56{,}926.991\text{ mm}^3.$$
+   - Expected rule: top side sees disjoint `hop = 0` smooth + sharp stretches ->
+     `FootFact::MultiBorderAlongLength` (`StripFootRule::MultiBorderComposite`), and front wall side
+     does NOT falsely emit `SubsurfaceHollowBrokenOpen` (identical in square & turned frames).

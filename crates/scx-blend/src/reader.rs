@@ -15,18 +15,19 @@
 //! - Pre-read builder payloads for whole-body builders already on `main` (`taken_whole`,
 //!   `used_up`, `keep_features`).
 //!
-//! **Currently live vs. reserved rule-table rows (review #5):**
-//! - Live readers populate: all `FootFact` variants except `PastSharpOutUnheldOrTangentChain`
-//!   outside open tangent-chain cliffs; `ObstacleFact::{Clear, Boss, Wall, VoidPartialInStrip}`;
-//!   `EndFact::{EntersSolid, EndTurnGt10Deg, EndTurnLe10Deg, WideningOpening, RisingTopBesideEnd,
-//!   OnEarlierRound, RunsIntoCorner, ClosedLoop}`; `FitFact::{BandsApart, ParallelRibOverlap,
+//! **Currently live vs. reserved rule-table rows (`is_reader_implemented`, 47 live + 10 open):**
+//! - Live readers populate: all `FootFact` variants except `FeetMeet`; all 8 `ObstacleFact`
+//!   variants (`Clear`, `Boss`, `Wall`, `VoidWholeInsideStrip`, `VoidPartialInStrip`,
+//!   `SubsurfaceHollowBrokenOpen`, `MultipleObstacles`, `Undecided`); `EndFact::{EntersSolid,
+//!   EndTurnGt10Deg, EndTurnLe10Deg, WideningOpening, RisingTopBesideEnd, OnEarlierRound,
+//!   RunsIntoCorner, ClosedLoop}`; `FitFact::{BandsApart, ParallelRibOverlap,
 //!   LowStepMixedOverlapIsolated, LowStepMixedOverlapAtCorner, FaceUsedUpExact,
-//!   FaceConsumedBySingleEdge, WholePartConsumed}`; and all 7 `CornerFact` variants.
-//! - Reserved rows whose dedicated readers are not built yet (`StandingOverEnd`,
-//!   `SeparatedByShortSharpPiece`, `UsedUpBeforeTurn`, `EndsCrossOnStrip`,
-//!   `NarrowFlatEqualOverlap`, `NarrowFlatUnequalOverlap`, `TwoRoundsCantBothHoldFarEdge`,
-//!   `LowStepNarrowLowerFlat`, `GeneralMixedBandOverlap`, `VoidWholeInsideStrip`) remain closed
-//!   and exhaustively tested in [`crate::rules`]; any body needing them routes cleanly to
+//!   FaceConsumedBySingleEdge, WholePartConsumed}`; and all 8 `CornerFact` variants.
+//! - Open rows whose dedicated readers are not built yet (exact 10): `FootFact::FeetMeet`,
+//!   `EndFact::{StandingOverEnd, SeparatedByShortSharpPiece, UsedUpBeforeTurn, EndsCrossOnStrip}`,
+//!   and `FitFact::{NarrowFlatEqualOverlap, NarrowFlatUnequalOverlap,
+//!   TwoRoundsCantBothHoldFarEdge, LowStepNarrowLowerFlat, GeneralMixedBandOverlap}`. They remain
+//!   closed and exhaustively tested in [`crate::rules`]; any body needing them routes cleanly to
 //!   [`crate::blend_with`] whole under Option (a).
 //!
 //! Whenever a required fact cannot be determined, [`read_facts`] returns
@@ -655,7 +656,9 @@ pub(crate) fn read_facts_on_body(
             }
 
             // Record smooth continuation faces per `(edge, side)` so a cliff found on a smooth
-            // target face records `hop = 1` (enabling `SmoothThenSharpOut` / `SmoothThenWallIn`).
+            // target face records `hop = 1` (enabling `SmoothThenSharpOut` / `SmoothThenWallIn`),
+            // and measure the actual canonical `[t0, t1]` span of the smooth seam along `ef.edge`
+            // so a split sharp+smooth face cleanly separates into disjoint stretches (Pass-3 Pt 1a).
             let mut smooth_targets: BTreeMap<(EdgeId, FaceId), usize> = BTreeMap::new();
             for sl in &refined.smooth_slivers {
                 cx.stop.check().map_err(|_| InsertError::Stopped)?;
@@ -663,30 +666,40 @@ pub(crate) fn read_facts_on_body(
                 if let Some(&idx) = edge_to_idx.get(&sl.blend_edge)
                     && let Some(ef) = edge_facts.get_mut(idx)
                 {
-                    if sl.consumed_slivers.contains(&ef.faces[0]) {
-                        push_foot_stretch(
-                            ef,
-                            0,
-                            FootStretchFact {
-                                t0: 0.0,
-                                t1: 1.0,
-                                hop: 0,
-                                fact: FootFact::PastSmoothBorder,
-                            },
-                        );
-                        smooth_targets.insert((sl.blend_edge, sl.target_face), 0);
+                    let side_opt = if sl.consumed_slivers.contains(&ef.faces[0]) {
+                        Some(0)
                     } else if !ef.is_free_sheet_edge && sl.consumed_slivers.contains(&ef.faces[1]) {
+                        Some(1)
+                    } else {
+                        None
+                    };
+                    if let Some(side) = side_opt {
+                        let primary_face = if side == 0 { ef.faces[0] } else { ef.faces[1] };
+                        let next_face = sl
+                            .consumed_slivers
+                            .iter()
+                            .copied()
+                            .find(|&f| f != primary_face)
+                            .unwrap_or(sl.target_face);
+                        let (t0, t1) = canonical_smooth_seam_span(
+                            body,
+                            ef.edge,
+                            primary_face,
+                            next_face,
+                            budget,
+                            cx.stop,
+                        )?;
                         push_foot_stretch(
                             ef,
-                            1,
+                            side,
                             FootStretchFact {
-                                t0: 0.0,
-                                t1: 1.0,
+                                t0,
+                                t1,
                                 hop: 0,
                                 fact: FootFact::PastSmoothBorder,
                             },
                         );
-                        smooth_targets.insert((sl.blend_edge, sl.target_face), 1);
+                        smooth_targets.insert((sl.blend_edge, sl.target_face), side);
                     }
                 }
             }
@@ -1336,6 +1349,97 @@ fn canonical_cliff_span(
     }
 }
 
+/// Canonical normalized arc-fraction `[t0, t1]` in `[0.0, 1.0]` along `edge_id` for the smooth
+/// seam edge(s) connecting `primary_face` and `next_face` (Pass-3 Point 1a).
+fn canonical_smooth_seam_span(
+    body: &Brep,
+    edge_id: EdgeId,
+    primary_face: FaceId,
+    next_face: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(f64, f64), ReaderError> {
+    let Some(ev) = body.edge(edge_id) else {
+        return Ok((0.0, 1.0));
+    };
+    let EdgeShape::Curve { curve, interval } = ev.shape() else {
+        return Ok((0.0, 1.0));
+    };
+    let t_min = interval.min();
+    let t_max = interval.max();
+    let span = t_max - t_min;
+    if span <= 1.0e-12 {
+        return Ok((0.0, 1.0));
+    }
+    let p_start = curve.point(t_min);
+    let p_end = curve.point(t_max);
+    let key_s = (
+        quantize_coord(p_start.x),
+        quantize_coord(p_start.y),
+        quantize_coord(p_start.z),
+    );
+    let key_e = (
+        quantize_coord(p_end.x),
+        quantize_coord(p_end.y),
+        quantize_coord(p_end.z),
+    );
+    let reverse = key_e < key_s;
+
+    let project_frac = |pt: Point3| -> f64 {
+        let mut best_u = 0.0_f64;
+        let mut best_d2 = f64::INFINITY;
+        for k in 0..=32_usize {
+            let u = (k as f64) / 32.0;
+            let q = curve.point(t_min + u * span);
+            let diff = pt - q;
+            let d2 = diff.dot(diff);
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_u = u;
+            }
+        }
+        if reverse { 1.0 - best_u } else { best_u }
+    };
+
+    let mut lo = 1.0_f64;
+    let mut hi = 0.0_f64;
+    if let Some(pf) = body.face(primary_face) {
+        for lp in pf.loops() {
+            for u in lp.uses() {
+                stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                let seam_edge = u.edge();
+                if !seam_edge.fins().any(|fin| fin.face == next_face) {
+                    continue;
+                }
+                if let EdgeShape::Curve {
+                    curve: sc,
+                    interval: siv,
+                } = seam_edge.shape()
+                {
+                    let s_lo = siv.min();
+                    let s_span = siv.max() - s_lo;
+                    for k in 0..=8_usize {
+                        let q = sc.point(s_lo + s_span * ((k as f64) / 8.0));
+                        let frac = project_frac(q);
+                        if frac < lo {
+                            lo = frac;
+                        }
+                        if frac > hi {
+                            hi = frac;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if lo > hi {
+        Ok((0.0, 1.0))
+    } else {
+        Ok((lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0)))
+    }
+}
+
 /// Canonically sort and deduplicate `stretches` by `(hop, fact, quantized t0, quantized t1)`.
 fn canonicalize_foot_stretches(stretches: &mut Vec<FootStretchFact>) {
     stretches.sort_by(|a, b| {
@@ -1354,9 +1458,27 @@ fn canonicalize_foot_stretches(stretches: &mut Vec<FootStretchFact>) {
     });
 }
 
-/// Order-independent reduction of per-stretch foot facts into one closed [`FootFact`] (Body 1 &
-/// Body 4: strictly independent of input face/edge IDs and build order).
+/// Whether two canonical arc-fraction stretches `[t0, t1]` overlap over a non-degenerate span
+/// (disjoint stretches meeting only at a boundary point such as `[0.0, 0.5]` and `[0.5, 1.0]`
+/// return `false`).
+fn stretches_overlap(a: &FootStretchFact, b: &FootStretchFact) -> bool {
+    a.t0.max(b.t0) < a.t1.min(b.t1) - 1.0e-3
+}
+
+/// Order-independent reduction of per-stretch foot facts into one closed [`FootFact`] (Pass-2
+/// Body 1 & Body 4; Pass-3 Points 2 & 3):
+/// - Any `FootFact::Undecided` entry ALWAYS wins (`Undecided` is never hidden behind a found
+///   border!).
+/// - `SmoothThenSharpOut` / `SmoothThenWallIn` ONLY emit when a `hop >= 1` sharp/wall stretch
+///   overlaps a `hop == 0` `PastSmoothBorder` stretch (and there is no competing `hop == 0`
+///   border kind).
+/// - Two or more distinct `hop == 0` border kinds (including disjoint `[0.0, 0.5]` smooth +
+///   `[0.5, 1.0]` sharp) ALWAYS reduce to `FootFact::MultiBorderAlongLength`.
 fn reduce_foot_stretches(stretches: &[FootStretchFact], default_foot: FootFact) -> FootFact {
+    // Pass-3 Point 3: `Undecided` beside any found border MUST NEVER disappear.
+    if stretches.iter().any(|s| s.fact == FootFact::Undecided) {
+        return FootFact::Undecided;
+    }
     if stretches
         .iter()
         .any(|s| s.fact == FootFact::TightCurvatureUnbuildable)
@@ -1370,15 +1492,31 @@ fn reduce_foot_stretches(stretches: &[FootStretchFact], default_foot: FootFact) 
         return FootFact::TightCurvatureBridgeable;
     }
 
-    let mut distinct_borders: Vec<FootFact> = Vec::new();
-    let mut has_undecided = false;
+    let is_sharp_out = |f: FootFact| {
+        matches!(
+            f,
+            FootFact::PastSharpOutHoldableConstantR
+                | FootFact::PastSharpOutHoldableVaryingR
+                | FootFact::PastSharpOutTypedAngleChamfer
+                | FootFact::PastSharpOutUnheldOrTangentChain
+        )
+    };
+    let is_wall_in = |f: FootFact| {
+        matches!(
+            f,
+            FootFact::PastWallInFarBoundaryHoldable
+                | FootFact::PastWallInFarBoundarySharedCorner
+                | FootFact::PastWallInInterior
+        )
+    };
+
+    let mut hop0_borders: Vec<&FootStretchFact> = Vec::new();
+    let mut hop1_borders: Vec<&FootStretchFact> = Vec::new();
     for st in stretches {
         match st.fact {
             FootFact::OnOwnFace | FootFact::AtFreeSheetEdge => {}
-            FootFact::Undecided => {
-                has_undecided = true;
-            }
-            FootFact::PastSmoothBorder
+            FootFact::Undecided
+            | FootFact::PastSmoothBorder
             | FootFact::PastSharpOutHoldableConstantR
             | FootFact::PastSharpOutHoldableVaryingR
             | FootFact::PastSharpOutTypedAngleChamfer
@@ -1392,70 +1530,72 @@ fn reduce_foot_stretches(stretches: &[FootStretchFact], default_foot: FootFact) 
             | FootFact::FeetMeet
             | FootFact::TightCurvatureBridgeable
             | FootFact::TightCurvatureUnbuildable => {
-                if !distinct_borders.contains(&st.fact) {
-                    distinct_borders.push(st.fact);
+                if st.hop == 0 {
+                    hop0_borders.push(st);
+                } else {
+                    hop1_borders.push(st);
                 }
             }
         }
     }
 
-    let has_smooth = distinct_borders.contains(&FootFact::PastSmoothBorder);
-    let non_smooth: Vec<FootFact> = distinct_borders
-        .iter()
-        .copied()
-        .filter(|&f| f != FootFact::PastSmoothBorder)
-        .collect();
-
-    if has_smooth && !non_smooth.is_empty() {
-        let all_sharp_out = non_smooth.iter().all(|f| {
-            matches!(
-                f,
-                FootFact::PastSharpOutHoldableConstantR
-                    | FootFact::PastSharpOutHoldableVaryingR
-                    | FootFact::PastSharpOutTypedAngleChamfer
-                    | FootFact::PastSharpOutUnheldOrTangentChain
-            )
-        });
-        let all_wall_in = non_smooth.iter().all(|f| {
-            matches!(
-                f,
-                FootFact::PastWallInFarBoundaryHoldable
-                    | FootFact::PastWallInFarBoundarySharedCorner
-                    | FootFact::PastWallInInterior
-            )
-        });
-        if all_sharp_out {
-            return FootFact::SmoothThenSharpOut;
+    let mut distinct_hop0: Vec<FootFact> = Vec::new();
+    for st in &hop0_borders {
+        if !distinct_hop0.contains(&st.fact) {
+            distinct_hop0.push(st.fact);
         }
-        if all_wall_in {
-            return FootFact::SmoothThenWallIn;
-        }
-        return FootFact::MultiBorderAlongLength;
     }
 
-    if distinct_borders.len() >= 2 {
+    // Pass-3 Point 2: `SmoothThenSharpOut` / `SmoothThenWallIn` ONLY when a `hop >= 1`
+    // sharp/wall border lies behind an overlapping `hop == 0` smooth border, with no other
+    // distinct `hop == 0` border kind competing along the edge.
+    let hop0_only_smooth = distinct_hop0.as_slice() == [FootFact::PastSmoothBorder];
+    if hop0_only_smooth && !hop1_borders.is_empty() {
+        let overlapping_hop1: Vec<FootFact> = hop1_borders
+            .iter()
+            .filter(|h1| hop0_borders.iter().any(|h0| stretches_overlap(h0, h1)))
+            .map(|h1| h1.fact)
+            .collect();
+        if !overlapping_hop1.is_empty() {
+            if overlapping_hop1.iter().all(|&f| is_sharp_out(f)) {
+                return FootFact::SmoothThenSharpOut;
+            }
+            if overlapping_hop1.iter().all(|&f| is_wall_in(f)) {
+                return FootFact::SmoothThenWallIn;
+            }
+            return FootFact::MultiBorderAlongLength;
+        }
+    }
+
+    // Combine any remaining distinct border kinds across `hop == 0` (and any non-overlapping
+    // `hop >= 1` stretches). Two or more distinct kinds ALWAYS reduce to `MultiBorderAlongLength`.
+    let mut distinct_all = distinct_hop0;
+    for st in &hop1_borders {
+        if !distinct_all.contains(&st.fact) {
+            distinct_all.push(st.fact);
+        }
+    }
+    if distinct_all.len() >= 2 {
         return FootFact::MultiBorderAlongLength;
     }
-    if let Some(&only) = distinct_borders.first() {
+    if let Some(&only) = distinct_all.first() {
         return only;
-    }
-    if has_undecided {
-        return FootFact::Undecided;
     }
     default_foot
 }
 
 /// Order-independent reduction of obstacle kinds observed under one foot into a closed
-/// [`ObstacleFact`] (never silently drops a second obstacle of a different kind!).
+/// [`ObstacleFact`] (never silently drops a second obstacle of a different kind, and never hides
+/// `ObstacleFact::Undecided` behind a found obstacle — Pass-3 Point 3!).
 fn reduce_obstacle_stretches(obstacles: &[ObstacleFact]) -> ObstacleFact {
+    // Pass-3 Point 3: `Undecided` beside any found obstacle MUST NEVER disappear.
+    if obstacles.contains(&ObstacleFact::Undecided) {
+        return ObstacleFact::Undecided;
+    }
     let mut concrete: Vec<ObstacleFact> = Vec::new();
-    let mut has_undecided = false;
     for &obs in obstacles {
         match obs {
-            ObstacleFact::Clear => {}
-            ObstacleFact::Undecided => {
-                has_undecided = true;
-            }
+            ObstacleFact::Clear | ObstacleFact::Undecided => {}
             ObstacleFact::MultipleObstacles => return ObstacleFact::MultipleObstacles,
             ObstacleFact::Boss
             | ObstacleFact::Wall
@@ -1473,9 +1613,6 @@ fn reduce_obstacle_stretches(obstacles: &[ObstacleFact]) -> ObstacleFact {
     }
     if let Some(&only) = concrete.first() {
         return only;
-    }
-    if has_undecided {
-        return ObstacleFact::Undecided;
     }
     ObstacleFact::Clear
 }
@@ -1688,32 +1825,53 @@ fn classify_foreign_obstacle(
         return Ok((side, kind));
     }
 
-    // `obs_face` touches NEITHER support face directly.
-    // Body 3: test whether `obs_face` lies strictly on the material side of BOTH supports
-    // (`h_0 < -res_mm && h_1 < -res_mm` on `BendSense::ConvexCut`) -> `SubsurfaceHollowBrokenOpen`!
-    let mut best_pair: Option<(Point3, Point3, f64)> = None;
-    if let Some(of) = body.face(obs_face) {
+    // `obs_face` touches NEITHER support face along a shared edge.
+    // Pass-3 Points 1b & 4.1:
+    // 1. Find the true rotation- and seam-azimuth-invariant closest point `(p_obs, p_edge)` on
+    //    `obs_face` to `ef.edge` (refined across all boundary edge curves + interior projection).
+    // 2. Check whether `obs_face` shares ANY vertex with either support face (e.g., an exterior
+    //    vertical divider wall meeting the top face at a corner vertex is NEVER a subsurface
+    //    hollow).
+    // 3. Classify `SubsurfaceHollowBrokenOpen` ONLY when:
+    //    - `ef.is_convex` (convex blend cuts into solid),
+    //    - `obs_face` shares neither an edge nor a vertex with `ef.faces[0]` / `ef.faces[1]`,
+    //    - `h0 < -res_mm && h1 < -res_mm` (strictly buried behind BOTH support planes), AND
+    //    - `(p_obs - p_edge) · n_obs > res_mm` (moving from `p_edge` through solid to `p_obs`
+    //      exits the solid into an interior hollow rather than meeting an exterior wall!).
+    let mut shares_vertex_with = |support: FaceId| -> Result<bool, ReaderError> {
+        let (Some(sf), Some(of)) = (body.face(support), body.face(obs_face)) else {
+            return Ok(false);
+        };
+        let mut sup_verts: BTreeSet<VertexId> = BTreeSet::new();
+        for lp in sf.loops() {
+            for u in lp.uses() {
+                stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                let [v0, v1] = u.edge().ends();
+                sup_verts.insert(v0);
+                sup_verts.insert(v1);
+            }
+        }
         for lp in of.loops() {
             for u in lp.uses() {
                 stop.check().map_err(|_| InsertError::Stopped)?;
                 budget.charge(1).map_err(InsertError::Exhausted)?;
-                for sample_pt in [Some(u.edge().start().point()), u.edge().middle()]
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Some((_, pe)) =
-                        closest_point_on_edge_curve(body, ef.edge, sample_pt, budget, stop)?
-                    {
-                        let diff = sample_pt - pe;
-                        let d2 = diff.dot(diff);
-                        if best_pair.is_none_or(|(_, _, cur)| d2 < cur) {
-                            best_pair = Some((sample_pt, pe, d2));
-                        }
-                    }
+                let [v0, v1] = u.edge().ends();
+                if sup_verts.contains(&v0) || sup_verts.contains(&v1) {
+                    return Ok(true);
                 }
             }
         }
-    }
+        Ok(false)
+    };
+    let shares_v0 = shares_vertex_with(ef.faces[0])?;
+    let shares_v1 = if ef.is_free_sheet_edge {
+        false
+    } else {
+        shares_vertex_with(ef.faces[1])?
+    };
+
+    let best_pair = closest_point_on_face_to_edge(body, obs_face, ef.edge, budget, stop)?;
 
     if let Some((p_obs, p_edge, _)) = best_pair
         && !ef.is_free_sheet_edge
@@ -1722,14 +1880,176 @@ fn classify_foreign_obstacle(
     {
         let h0 = (p_obs - p_edge).dot(n0);
         let h1 = (p_obs - p_edge).dot(n1);
-        let side = usize::from(h1.abs() < h0.abs());
-        if ef.is_convex && h0 < -res_mm && h1 < -res_mm {
+        let a0 = h0.abs();
+        let a1 = h1.abs();
+        let side = usize::from(a1 + 1.0e-4 < a0);
+        let exits_into_hollow = face_outward_normal_near(body, obs_face, p_obs)
+            .is_some_and(|n_obs| (p_obs - p_edge).dot(n_obs) > res_mm);
+        if ef.is_convex
+            && !shares_v0
+            && !shares_v1
+            && h0 < -res_mm
+            && h1 < -res_mm
+            && exits_into_hollow
+        {
             return Ok((side, ObstacleFact::SubsurfaceHollowBrokenOpen));
         }
         return Ok((side, ObstacleFact::Wall));
     }
 
     Ok((0, ObstacleFact::Wall))
+}
+
+/// Rotation- and seam-azimuth-invariant closest point `(p_obs, p_edge, dist_sq)` between
+/// `obs_face` (all boundary edge curves + interior surface projection) and `blend_edge`.
+fn closest_point_on_face_to_edge(
+    body: &Brep,
+    obs_face: FaceId,
+    blend_edge: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point3, Point3, f64)>, ReaderError> {
+    let Some(of) = body.face(obs_face) else {
+        return Ok(None);
+    };
+    let mut best: Option<(Point3, Point3, f64)> = None;
+    let phi = 0.5 * (5.0_f64.sqrt() - 1.0);
+
+    for lp in of.loops() {
+        for u in lp.uses() {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
+            let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                continue;
+            };
+            let lo = interval.min();
+            let hi = interval.max();
+            let span = hi - lo;
+            if span <= 1.0e-12 {
+                let p = curve.point(lo);
+                if let Some((_, pe)) =
+                    closest_point_on_edge_curve(body, blend_edge, p, budget, stop)?
+                {
+                    let diff = p - pe;
+                    let d2 = diff.dot(diff);
+                    if best.is_none_or(|(_, _, cur)| d2 < cur) {
+                        best = Some((p, pe, d2));
+                    }
+                }
+                continue;
+            }
+            let n = 16_usize;
+            let mut best_k = 0_usize;
+            let mut best_edge_d2 = f64::INFINITY;
+            for k in 0..=n {
+                let t = lo + span * ((k as f64) / (n as f64));
+                let p = curve.point(t);
+                if let Some((_, pe)) =
+                    closest_point_on_edge_curve(body, blend_edge, p, budget, stop)?
+                {
+                    let diff = p - pe;
+                    let d2 = diff.dot(diff);
+                    if d2 < best_edge_d2 {
+                        best_edge_d2 = d2;
+                        best_k = k;
+                    }
+                    if best.is_none_or(|(_, _, cur)| d2 < cur) {
+                        best = Some((p, pe, d2));
+                    }
+                }
+            }
+            // Refine around `best_k` with golden-section search so the minimum is invariant to
+            // periodic seam azimuth and rigid-body rotation.
+            let step = span / (n as f64);
+            let mut a = (lo + step * (best_k as f64) - step).max(lo);
+            let mut b = (lo + step * (best_k as f64) + step).min(hi);
+            for _ in 0..16_usize {
+                stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                let c = b - phi * (b - a);
+                let d = a + phi * (b - a);
+                let pc = curve.point(c);
+                let pd = curve.point(d);
+                let dc = closest_point_on_edge_curve(body, blend_edge, pc, budget, stop)?.map_or(
+                    f64::INFINITY,
+                    |(_, pe)| {
+                        let diff = pc - pe;
+                        let d2 = diff.dot(diff);
+                        if best.is_none_or(|(_, _, cur)| d2 < cur) {
+                            best = Some((pc, pe, d2));
+                        }
+                        d2
+                    },
+                );
+                let dd = closest_point_on_edge_curve(body, blend_edge, pd, budget, stop)?.map_or(
+                    f64::INFINITY,
+                    |(_, pe)| {
+                        let diff = pd - pe;
+                        let d2 = diff.dot(diff);
+                        if best.is_none_or(|(_, _, cur)| d2 < cur) {
+                            best = Some((pd, pe, d2));
+                        }
+                        d2
+                    },
+                );
+                if dc < dd {
+                    b = d;
+                } else {
+                    a = c;
+                }
+            }
+        }
+    }
+
+    // Also probe `obs_face` interior by projecting samples along `blend_edge` onto `obs_face`
+    // (handles buried horizontal bores whose closest point lies in the cylinder interior rather
+    // than on its end rims).
+    if let Some(ev) = body.edge(blend_edge)
+        && let EdgeShape::Curve { curve, interval } = ev.shape()
+    {
+        let uvb = of.uv_box();
+        let seed = match of.surface() {
+            scx_surface::Surface::Nurbs(n) => {
+                let d = n.domain();
+                scx_num::vector2d::Point2::new(
+                    0.5 * (d.min().x + d.max().x),
+                    0.5 * (d.min().y + d.max().y),
+                )
+            }
+            _ => uvb.map_or_else(
+                || scx_num::vector2d::Point2::new(0.0, 0.0),
+                |b| {
+                    scx_num::vector2d::Point2::new(
+                        0.5 * (b.min().x + b.max().x),
+                        0.5 * (b.min().y + b.max().y),
+                    )
+                },
+            ),
+        };
+        let lo = interval.min();
+        let span = interval.max() - lo;
+        for k in 0..=8_usize {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
+            let pe = curve.point(lo + span * ((k as f64) / 8.0));
+            if let Some(uv) =
+                crate::tier3::gear1::project_point_onto_surface_fast(of.surface(), pe, seed)
+                && matches!(
+                    of.contains_uv(uv),
+                    Some(scx_brep::UvSide::Inside | scx_brep::UvSide::Near)
+                )
+            {
+                let p_obs = of.surface().point(uv);
+                let diff = p_obs - pe;
+                let d2 = diff.dot(diff);
+                if best.is_none_or(|(_, _, cur)| d2 < cur) {
+                    best = Some((p_obs, pe, d2));
+                }
+            }
+        }
+    }
+
+    Ok(best)
 }
 
 /// Footprint reach on a support face for `ef` (in mm): `r / tan(dihedral / 2)` for a circular
@@ -2378,5 +2698,114 @@ mod tests {
         let ins = err.into_insert_error();
         assert_eq!(ins.name(), "blend_unread_missing_edge");
         assert!(!scx_brep::Located::loci(&ins).is_empty());
+    }
+
+    #[test]
+    fn pass3_point2_reduce_foot_stretches_respects_hop_and_disjoint_vs_overlapping_intervals() {
+        // (a) Disjoint `hop = 0` stretches `[0.0, 0.5]` smooth + `[0.5, 1.0]` sharp
+        //     MUST reduce to `MultiBorderAlongLength` (NOT `SmoothThenSharpOut`!).
+        let disjoint_sm_sh = [
+            FootStretchFact {
+                t0: 0.0,
+                t1: 0.5,
+                hop: 0,
+                fact: FootFact::PastSmoothBorder,
+            },
+            FootStretchFact {
+                t0: 0.5,
+                t1: 1.0,
+                hop: 0,
+                fact: FootFact::PastSharpOutHoldableConstantR,
+            },
+        ];
+        assert_eq!(
+            reduce_foot_stretches(&disjoint_sm_sh, FootFact::OnOwnFace),
+            FootFact::MultiBorderAlongLength
+        );
+        // Same in reverse order (strictly order-independent).
+        let disjoint_sh_sm = [disjoint_sm_sh[1].clone(), disjoint_sm_sh[0].clone()];
+        assert_eq!(
+            reduce_foot_stretches(&disjoint_sh_sm, FootFact::OnOwnFace),
+            FootFact::MultiBorderAlongLength
+        );
+
+        // (b) Sequential `hop = 0` smooth `[0.0, 1.0]` + `hop = 1` sharp `[0.0, 1.0]`
+        //     MUST reduce to `SmoothThenSharpOut`.
+        let sequential_sharp = [
+            FootStretchFact {
+                t0: 0.0,
+                t1: 1.0,
+                hop: 0,
+                fact: FootFact::PastSmoothBorder,
+            },
+            FootStretchFact {
+                t0: 0.0,
+                t1: 1.0,
+                hop: 1,
+                fact: FootFact::PastSharpOutHoldableConstantR,
+            },
+        ];
+        assert_eq!(
+            reduce_foot_stretches(&sequential_sharp, FootFact::OnOwnFace),
+            FootFact::SmoothThenSharpOut
+        );
+
+        // (c) Sequential `hop = 0` smooth `[0.0, 1.0]` + `hop = 1` wall `[0.0, 1.0]`
+        //     MUST reduce to `SmoothThenWallIn`.
+        let sequential_wall = [
+            FootStretchFact {
+                t0: 0.0,
+                t1: 1.0,
+                hop: 0,
+                fact: FootFact::PastSmoothBorder,
+            },
+            FootStretchFact {
+                t0: 0.0,
+                t1: 1.0,
+                hop: 1,
+                fact: FootFact::PastWallInInterior,
+            },
+        ];
+        assert_eq!(
+            reduce_foot_stretches(&sequential_wall, FootFact::OnOwnFace),
+            FootFact::SmoothThenWallIn
+        );
+    }
+
+    #[test]
+    fn pass3_point3_undecided_beside_found_border_or_obstacle_never_disappears() {
+        let foot_with_undecided = [
+            FootStretchFact {
+                t0: 0.0,
+                t1: 0.5,
+                hop: 0,
+                fact: FootFact::PastSharpOutHoldableConstantR,
+            },
+            FootStretchFact {
+                t0: 0.5,
+                t1: 1.0,
+                hop: 0,
+                fact: FootFact::Undecided,
+            },
+        ];
+        assert_eq!(
+            reduce_foot_stretches(&foot_with_undecided, FootFact::OnOwnFace),
+            FootFact::Undecided
+        );
+
+        let obs_with_undecided = [ObstacleFact::Boss, ObstacleFact::Undecided];
+        assert_eq!(
+            reduce_obstacle_stretches(&obs_with_undecided),
+            ObstacleFact::Undecided
+        );
+        let obs_multi_with_undecided = [
+            ObstacleFact::Boss,
+            ObstacleFact::VoidWholeInsideStrip,
+            ObstacleFact::Undecided,
+        ];
+        assert_eq!(
+            reduce_obstacle_stretches(&obs_multi_with_undecided),
+            ObstacleFact::Undecided
+        );
     }
 }

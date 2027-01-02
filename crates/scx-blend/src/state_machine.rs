@@ -625,8 +625,11 @@ pub fn plan_execution_with_policy(
                 .feet
                 .iter()
                 .any(|fd| fd.obstacle == ObstacleRule::NoPathUndecided)
-    }) || (!facts.gear1_clear
-        && facts.refined.verdict == PlanVerdict::Undecided);
+    }) || facts
+        .edges
+        .iter()
+        .any(|ef| !ef.undecided_reasons.is_empty())
+        || (!facts.gear1_clear && facts.refined.verdict == PlanVerdict::Undecided);
 
     if has_undecided {
         // Order 11: `UndecidedNoPath` (replaces `S1CoreDraft` so undecided never claims `S1Plain`).
@@ -3903,5 +3906,474 @@ mod tests {
         assert!(plan.stages.contains(&PlanStage::S8ForeignWall {
             covers_all_edges: true
         }));
+    }
+
+    #[test]
+    fn pass3_point3_state_machine_emits_undecided_even_when_verdict_is_events_found() {
+        // Zero-body check: even when `refined.verdict == PlanVerdict::EventsFound`, any edge
+        // carrying `FootFact::Undecided`, `ObstacleFact::Undecided`, or a non-empty
+        // `undecided_reasons` MUST emit `PlanStage::UndecidedNoPath` and
+        // `PlanDispatch::UndecidedNoPath`!
+        let mut ef = mk_edge(
+            1,
+            [FootFact::PastSharpOutHoldableConstantR, FootFact::OnOwnFace],
+            [ObstacleFact::Undecided, ObstacleFact::Clear],
+        );
+        ef.undecided_reasons = vec![crate::reader::EdgeUndecidedCause::UnverifiedObstacleBounds];
+        let facts = PartFacts {
+            edges: vec![ef],
+            fits: vec![NetworkFitFact {
+                fact: FitFact::BandsApart,
+                edges: vec![EdgeId::from_raw(1)],
+                face: None,
+            }],
+            refined: RefinedPlan {
+                verdict: PlanVerdict::EventsFound,
+                ..RefinedPlan::default()
+            },
+            ..PartFacts::default()
+        };
+        let plan = plan_execution(&facts, &BlendOptions::default());
+        assert_eq!(plan.dispatch, PlanDispatch::UndecidedNoPath);
+        assert!(plan.stages.contains(&PlanStage::UndecidedNoPath));
+        assert!(!plan.stages.contains(&PlanStage::S1CoreDraft));
+    }
+
+    #[test]
+    fn pass3_point1_split_sharp_and_smooth_border_square_and_turned() {
+        // PR #4510 Pass-3 Point 1:
+        // Block 100×40×30, top 4 wide (`y in [0, 4]`). Behind it (`y > 4`):
+        // - left half `x in [0, 50]` cut straight down to `z = 10` (sharp border at `y = 4, z = 30`)
+        // - right half `x in [50, 100]` rolls over smoothly with `r = 10` into the `z = 10` drop
+        // Front top edge (`y = 0, z = 30`) rounded with `r = 6`, in BOTH square and turned frames.
+        // Expected:
+        // - Top side emits BOTH smooth (`PastSmoothBorder`) and sharp (`PastSharpOutHoldableConstantR`)
+        //   stretches -> `FootFact::MultiBorderAlongLength` (`StripFootRule::MultiBorderComposite`)!
+        // - Front wall side MUST NOT falsely emit `SubsurfaceHollowBrokenOpen`!
+        let turned = Frame::from_axes(
+            Point3::new(3.0, 7.0, 11.0),
+            Vec3::new(0.8, 0.6, 0.0),
+            Vec3::new(0.48, -0.64, 0.6),
+        )
+        .unwrap();
+
+        let mut summary_by_frame = Vec::new();
+        for (label, frame) in [("square", Frame::WORLD), ("turned", turned)] {
+            let to_world = |lx: f64, ly: f64, lz: f64| -> Point3 {
+                frame.origin()
+                    + frame.x().as_vec() * lx
+                    + frame.y().as_vec() * ly
+                    + frame.z().as_vec() * lz
+            };
+            let local_frame = |lx: f64, ly: f64, lz: f64| -> Frame {
+                Frame::from_axes(to_world(lx, ly, lz), frame.x().as_vec(), frame.z().as_vec())
+                    .unwrap()
+            };
+
+            // Build right half: 100×40×30 block cut down to z = 10 behind y = 14 on x in [50, 100],
+            // then round the sharp edge at `(x in [50, 100], y = 14, z = 30)` with r = 10 so the
+            // round starts smoothly at `y = 4, z = 30` and drops to `z = 20` at `y = 14` (and down
+            // to `z = 10`); and cut left half `x in [0, 50], y >= 4` straight down to `z = 10`.
+            let body = run_cx(|cx| {
+                let base = block(
+                    &frame,
+                    [
+                        Length::from_mm(100.0),
+                        Length::from_mm(40.0),
+                        Length::from_mm(30.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                // Cut behind `y = 14` across the full width down to `z = 10`.
+                let back_cut = block(
+                    &local_frame(-1.0, 14.0, 10.0),
+                    [
+                        Length::from_mm(102.0),
+                        Length::from_mm(27.0),
+                        Length::from_mm(21.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                let stepped = boolean(&base, &back_cut, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body;
+                // Round the step edge at `(y = 14, z = 30)` with `r = 10` so top ends smoothly at `y = 4`.
+                let step_mid = to_world(50.0, 14.0, 30.0);
+                let step_edge = stepped
+                    .edges()
+                    .find(|e| e.middle().is_some_and(|m| (m - step_mid).length() < 0.2))
+                    .unwrap()
+                    .id();
+                let rounded = blend_with(
+                    &stepped,
+                    &[BlendAsk {
+                        edges: vec![step_edge],
+                        size: Size::Radius(Length::from_mm(10.0)),
+                        section: Section::Circle,
+                    }],
+                    &BlendOptions::default(),
+                    cx,
+                )
+                .unwrap()
+                .done
+                .body;
+                // Cut left half `x in [0, 50], y >= 4` straight down to `z = 10`.
+                let left_cut = block(
+                    &local_frame(-1.0, 4.0, 10.0),
+                    [
+                        Length::from_mm(51.0),
+                        Length::from_mm(37.0),
+                        Length::from_mm(21.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                boolean(&rounded, &left_cut, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            });
+
+            let front_mid = to_world(50.0, 0.0, 30.0);
+            let front_edge = body
+                .edges()
+                .find(|e| e.middle().is_some_and(|m| (m - front_mid).length() < 0.2))
+                .unwrap()
+                .id();
+            let (facts, plan) = run_cx(|cx| {
+                plan_blend_rules(
+                    &body,
+                    &[BlendAsk {
+                        edges: vec![front_edge],
+                        size: Size::Radius(Length::from_mm(6.0)),
+                        section: Section::Circle,
+                    }],
+                    &BlendOptions::default(),
+                    &CpuSpatialOracle,
+                    cx,
+                )
+                .unwrap()
+            });
+
+            let ef = &facts.edges[0];
+            let ed = &plan.edge_decisions[0];
+            assert!(
+                !facts.refined.cliff_hold_lines.is_empty(),
+                "{label}: sharp half MUST emit cliff_hold_lines (smooth_slivers={}, undecided={:?})",
+                facts.refined.smooth_slivers.len(),
+                ef.undecided_reasons
+            );
+            assert!(
+                !facts.refined.smooth_slivers.is_empty(),
+                "{label}: smooth half MUST emit smooth_slivers"
+            );
+            assert!(
+                ef.feet.contains(&FootFact::MultiBorderAlongLength),
+                "{label}: split sharp+smooth top MUST reduce to MultiBorderAlongLength, got feet={:?} stretches={:?}",
+                ef.feet,
+                ef.foot_stretches
+            );
+            assert!(
+                !ef.obstacles
+                    .contains(&ObstacleFact::SubsurfaceHollowBrokenOpen),
+                "{label}: body has NO hollow — must NEVER emit SubsurfaceHollowBrokenOpen! got obstacles={:?}",
+                ef.obstacles
+            );
+            assert_eq!(
+                ed.pair_rule,
+                StripPairRule::OneSideEvent(StripFootRule::MultiBorderComposite),
+                "{label}: expected OneSideEvent(MultiBorderComposite), got {:?}",
+                ed.pair_rule
+            );
+            let mut sorted_feet = ed.feet;
+            sorted_feet.sort();
+            summary_by_frame.push((sorted_feet, ed.pair_rule, plan.dispatch.clone()));
+        }
+        assert_eq!(
+            summary_by_frame[0], summary_by_frame[1],
+            "Pass-3 Point 1 split sharp+smooth must classify identically in square vs. turned frames"
+        );
+    }
+
+    #[test]
+    fn pass3_point4_rotation_invariance_shaft_4x4_hole_and_4x2_pocket() {
+        // PR #4510 Pass-3 Point 4:
+        // Exact square vs. turned (origin `(3, 7, 11)`) path equality on all 3 bodies:
+        //   (4.1) Blind circular shaft from below ending 1 mm under top (`r = 6`)
+        //         -> `SubsurfaceHollowBrokenOpen` on ONE side ONLY (identical square & turned!)
+        //   (4.2) 4×4 through-hole from `y = 4` to `y = 8` behind edge (`r = 6`)
+        //         -> `S1Plain + S8TrimHoleMouth` in BOTH square and turned!
+        //   (4.3) 4×2 pocket, `1` deep, `y in [1.5, 3.5]` behind edge (`r = 6`)
+        //         -> `S1Plain + S8KeepHoleWhole` in BOTH square and turned!
+        let turned = Frame::from_axes(
+            Point3::new(3.0, 7.0, 11.0),
+            Vec3::new(0.8, 0.6, 0.0),
+            Vec3::new(0.48, -0.64, 0.6),
+        )
+        .unwrap();
+
+        let run_case = |label: &str, frame: Frame, kind: u8| {
+            let to_world = |lx: f64, ly: f64, lz: f64| -> Point3 {
+                frame.origin()
+                    + frame.x().as_vec() * lx
+                    + frame.y().as_vec() * ly
+                    + frame.z().as_vec() * lz
+            };
+            let local_frame = |lx: f64, ly: f64, lz: f64| -> Frame {
+                Frame::from_axes(to_world(lx, ly, lz), frame.x().as_vec(), frame.z().as_vec())
+                    .unwrap()
+            };
+            let body = run_cx(|cx| {
+                let plate = block(
+                    &frame,
+                    [
+                        Length::from_mm(60.0),
+                        Length::from_mm(40.0),
+                        Length::from_mm(20.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                let tool = match kind {
+                    0 => {
+                        cylinder(
+                            &local_frame(30.0, 3.0, -1.0),
+                            Length::from_mm(1.5),
+                            Length::from_mm(20.0),
+                            cx,
+                        )
+                        .unwrap()
+                        .body
+                    }
+                    1 => {
+                        block(
+                            &local_frame(28.0, 4.0, -1.0),
+                            [
+                                Length::from_mm(4.0),
+                                Length::from_mm(4.0),
+                                Length::from_mm(22.0),
+                            ],
+                            cx,
+                        )
+                        .unwrap()
+                        .body
+                    }
+                    _ => {
+                        block(
+                            &local_frame(28.0, 1.5, 19.0),
+                            [
+                                Length::from_mm(4.0),
+                                Length::from_mm(2.0),
+                                Length::from_mm(2.0),
+                            ],
+                            cx,
+                        )
+                        .unwrap()
+                        .body
+                    }
+                };
+                boolean(&plate, &tool, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            });
+            let front_mid = to_world(30.0, 0.0, 20.0);
+            let front_edge = body
+                .edges()
+                .find(|e| e.middle().is_some_and(|m| (m - front_mid).length() < 0.2))
+                .unwrap()
+                .id();
+            let (facts, plan) = run_cx(|cx| {
+                plan_blend_rules(
+                    &body,
+                    &[BlendAsk {
+                        edges: vec![front_edge],
+                        size: Size::Radius(Length::from_mm(6.0)),
+                        section: Section::Circle,
+                    }],
+                    &BlendOptions::default(),
+                    &CpuSpatialOracle,
+                    cx,
+                )
+                .unwrap()
+            });
+            let mut sorted_feet = plan.edge_decisions[0].feet;
+            sorted_feet.sort();
+            (
+                label.to_string(),
+                sorted_feet,
+                plan.edge_decisions[0].pair_rule,
+                plan.dispatch,
+                facts.edges[0].undecided_reasons.clone(),
+                facts.refined.undecided.clone(),
+            )
+        };
+
+        // 4.1 Blind shaft ending 1 mm under top.
+        let s1 = run_case("shaft_square", Frame::WORLD, 0);
+        let t1 = run_case("shaft_turned", turned, 0);
+        assert_eq!(
+            (s1.1, s1.2, s1.3.clone()),
+            (t1.1, t1.2, t1.3.clone()),
+            "4.1 blind shaft square vs turned mismatch!\nsquare={s1:?}\nturned={t1:?}"
+        );
+        let hollow_sides =
+            s1.1.iter()
+                .filter(|fd| fd.obstacle == ObstacleRule::S8BreakIntoHollow)
+                .count();
+        assert_eq!(
+            hollow_sides, 1,
+            "4.1 blind shaft must mark S8BreakIntoHollow on exactly 1 side, got {:?}",
+            s1.1
+        );
+
+        // 4.2 4×4 hole from y = 4 to y = 8 behind edge.
+        let s2 = run_case("hole4x4_square", Frame::WORLD, 1);
+        let t2 = run_case("hole4x4_turned", turned, 1);
+        assert_eq!(
+            (s2.1, s2.2, s2.3.clone()),
+            (t2.1, t2.2, t2.3.clone()),
+            "4.2 4x4 hole square vs turned mismatch!\nsquare={s2:?}\nturned={t2:?}"
+        );
+        assert!(
+            s2.1.iter().all(|fd| fd.foot == StripFootRule::S1Plain)
+                && s2
+                    .1
+                    .iter()
+                    .any(|fd| fd.obstacle == ObstacleRule::S8TrimHoleMouth),
+            "4.2 4x4 hole expected S1Plain + S8TrimHoleMouth, got {s2:?}"
+        );
+
+        // 4.3 4×2 pocket, 1 deep, y in [1.5, 3.5] behind edge.
+        let s3 = run_case("pocket4x2_square", Frame::WORLD, 2);
+        let t3 = run_case("pocket4x2_turned", turned, 2);
+        assert_eq!(
+            (s3.1, s3.2, s3.3.clone()),
+            (t3.1, t3.2, t3.3.clone()),
+            "4.3 4x2 pocket square vs turned mismatch!\nsquare={s3:?}\nturned={t3:?}"
+        );
+        assert!(
+            s3.1.iter().all(|fd| fd.foot == StripFootRule::S1Plain)
+                && s3
+                    .1
+                    .iter()
+                    .any(|fd| fd.obstacle == ObstacleRule::S8KeepHoleWhole),
+            "4.3 4x2 pocket expected S1Plain + S8KeepHoleWhole, got {s3:?}"
+        );
+
+        // Also test 100×40×10 plate (exact + nurbs_twin) for 4×4 hole (4..8) & 4×2 1-deep pocket (1.5..3.5).
+        let run_plate10 = |label: &str, frame: Frame, is_hole: bool, as_nurbs: bool| {
+            let to_world = |lx: f64, ly: f64, lz: f64| -> Point3 {
+                frame.origin()
+                    + frame.x().as_vec() * lx
+                    + frame.y().as_vec() * ly
+                    + frame.z().as_vec() * lz
+            };
+            let local_frame = |lx: f64, ly: f64, lz: f64| -> Frame {
+                Frame::from_axes(to_world(lx, ly, lz), frame.x().as_vec(), frame.z().as_vec())
+                    .unwrap()
+            };
+            let exact = run_cx(|cx| {
+                let plate = block(
+                    &frame,
+                    [
+                        Length::from_mm(100.0),
+                        Length::from_mm(40.0),
+                        Length::from_mm(10.0),
+                    ],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                let tool = if is_hole {
+                    block(
+                        &local_frame(48.0, 4.0, -1.0),
+                        [
+                            Length::from_mm(4.0),
+                            Length::from_mm(4.0),
+                            Length::from_mm(12.0),
+                        ],
+                        cx,
+                    )
+                    .unwrap()
+                    .body
+                } else {
+                    block(
+                        &local_frame(48.0, 1.5, 9.0),
+                        [
+                            Length::from_mm(4.0),
+                            Length::from_mm(2.0),
+                            Length::from_mm(2.0),
+                        ],
+                        cx,
+                    )
+                    .unwrap()
+                    .body
+                };
+                boolean(&plate, &tool, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            });
+            let body = if as_nurbs {
+                scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body
+            } else {
+                exact
+            };
+            let front_mid = to_world(50.0, 0.0, 10.0);
+            let front_edge = body
+                .edges()
+                .find(|e| e.middle().is_some_and(|m| (m - front_mid).length() < 0.2))
+                .unwrap()
+                .id();
+            let (facts, plan) = run_cx(|cx| {
+                plan_blend_rules(
+                    &body,
+                    &[BlendAsk {
+                        edges: vec![front_edge],
+                        size: Size::Radius(Length::from_mm(6.0)),
+                        section: Section::Circle,
+                    }],
+                    &BlendOptions::default(),
+                    &CpuSpatialOracle,
+                    cx,
+                )
+                .unwrap()
+            });
+            let mut sorted_feet = plan.edge_decisions[0].feet;
+            sorted_feet.sort();
+            (
+                label.to_string(),
+                sorted_feet,
+                plan.edge_decisions[0].pair_rule,
+                plan.dispatch,
+                facts.edges[0].undecided_reasons.clone(),
+                facts.refined.undecided.clone(),
+            )
+        };
+
+        for (is_hole, name, expected_obs) in [
+            (true, "hole4x4_p10", ObstacleRule::S8TrimHoleMouth),
+            (false, "pocket4x2_p10", ObstacleRule::S8KeepHoleWhole),
+        ] {
+            for as_nurbs in [false, true] {
+                let tag = if as_nurbs { "nurbs" } else { "exact" };
+                let sq = run_plate10(&format!("{name}_{tag}_sq"), Frame::WORLD, is_hole, as_nurbs);
+                let tr = run_plate10(&format!("{name}_{tag}_tr"), turned, is_hole, as_nurbs);
+                assert_eq!(
+                    (sq.1, sq.2, sq.3.clone()),
+                    (tr.1, tr.2, tr.3.clone()),
+                    "{name}_{tag} square vs turned mismatch!\nsquare={sq:?}\nturned={tr:?}"
+                );
+                assert!(
+                    sq.1.iter().all(|fd| fd.foot == StripFootRule::S1Plain)
+                        && sq.1.iter().any(|fd| fd.obstacle == expected_obs),
+                    "{name}_{tag} expected S1Plain + {expected_obs:?} (not NoPathUndecided), got sq={sq:?}"
+                );
+            }
+        }
     }
 }
