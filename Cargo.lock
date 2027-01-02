@@ -1050,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "scx-spatial-gpu"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "scx-algo",
  "scx-num",

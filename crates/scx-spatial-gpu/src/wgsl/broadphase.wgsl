@@ -104,8 +104,15 @@ const BVH_LEAF_MASK: u32 = 0x80000000u;
 const ROLE_PRIMARY_SUPPORT: u32 = 0u;
 const ROLE_SMOOTH_CONT: u32 = 1u;
 const ROLE_HOLD_LINE_EDGE: u32 = 2u;
-const ROLE_FOREIGN_OBSTACLE: u32 = 3u;
-const ROLE_EXEMPT_END_FACE: u32 = 4u;
+const ROLE_EXEMPT_END_FACE: u32 = 3u;
+const ROLE_FOREIGN_OBSTACLE: u32 = 4u;
+const KIND_PLANE: u32 = 0u;
+const KIND_CYLINDER: u32 = 1u;
+const KIND_CONE: u32 = 2u;
+const KIND_SPHERE: u32 = 3u;
+const KIND_TORUS: u32 = 4u;
+const KIND_LINE_SEG: u32 = 5u;
+const KIND_ARC_SEG: u32 = 6u;
 const GROUP_NONE: u32 = 0xffffffffu;
 const MAX_ACTIVE_SITES: u32 = 32u;
 const MAX_BVH_STACK: u32 = 64u;
@@ -145,10 +152,15 @@ fn cell_bounds(cell: OctreeCellKey) -> array<vec3<f32>, 2> {
         params.root_min_z + f32(coords.z) * cell_step,
     );
     let hi_raw = lo_raw + vec3<f32>(cell_step, cell_step, cell_step);
-    let scale = max(
+    let root_scale = max(
+        max(abs(params.root_min_x), max(abs(params.root_min_y), abs(params.root_min_z))),
+        abs(params.root_size),
+    );
+    let box_scale = max(
         max(abs(lo_raw.x), max(abs(lo_raw.y), abs(lo_raw.z))),
         max(abs(hi_raw.x), max(abs(hi_raw.y), abs(hi_raw.z))),
     );
+    let scale = max(root_scale, box_scale);
     let eps = f32_ulp_margin(scale);
     return array<vec3<f32>, 2>(lo_raw - vec3<f32>(eps), hi_raw + vec3<f32>(eps));
 }
@@ -161,39 +173,40 @@ fn box_to_box_min_dist(a_lo: vec3<f32>, a_hi: vec3<f32>, b_lo: vec3<f32>, b_hi: 
 fn analytic_lower_bound(center: vec3<f32>, radius_bound: f32, site: FlatAnalyticSite) -> f32 {
     let scale = max(
         max(abs(center.x), max(abs(center.y), abs(center.z))),
-        max(abs(site.a.x), max(abs(site.a.y), abs(site.a.z))),
+        max(
+            max(abs(site.a.x), max(abs(site.a.y), abs(site.a.z))),
+            max(abs(site.b.x), max(abs(site.b.y), abs(site.b.z))),
+        ),
     );
     let eps = f32_ulp_margin(scale) + max(site.c.x, 0.0);
     let kind = site.kind;
-    if (kind == 0u) {
-        // Plane
+    if (kind == KIND_PLANE) {
         let d = abs(dot(center - site.a.xyz, site.b.xyz));
         return max(0.0, d - radius_bound - eps);
-    } else if (kind == 1u) {
-        // Cylinder
+    } else if (kind == KIND_CYLINDER) {
         let v = center - site.a.xyz;
         let perp = v - site.b.xyz * dot(v, site.b.xyz);
         let d = abs(length(perp) - site.a.w);
         return max(0.0, d - radius_bound - eps);
-    } else if (kind == 3u) {
-        // Sphere
+    } else if (kind == KIND_SPHERE) {
         let d = abs(length(center - site.a.xyz) - site.a.w);
         return max(0.0, d - radius_bound - eps);
-    } else if (kind == 4u) {
-        // Torus
+    } else if (kind == KIND_TORUS) {
         let v = center - site.a.xyz;
         let axial = dot(v, site.b.xyz);
         let radial = length(v - site.b.xyz * axial);
         let q = vec2<f32>(radial - site.a.w, axial);
         let d = abs(length(q) - site.b.w);
         return max(0.0, d - radius_bound - eps);
-    } else if (kind == 5u) {
-        // Line segment
+    } else if (kind == KIND_LINE_SEG) {
         let ab = site.b.xyz - site.a.xyz;
         let denom = max(dot(ab, ab), 1.0e-12);
         let t = clamp(dot(center - site.a.xyz, ab) / denom, 0.0, 1.0);
         let d = length(center - (site.a.xyz + ab * t));
         return max(0.0, d - radius_bound - eps);
+    } else if (kind == KIND_CONE || kind == KIND_ARC_SEG) {
+        // Conservative zero lower bound for analytic kinds handled by exact refinement on CPU.
+        return 0.0;
     }
     return 0.0;
 }
@@ -209,9 +222,16 @@ fn broadphase_wavefront(@builtin(global_invocation_id) gid: vec3<u32>) {
     let lo = bounds[0];
     let hi = bounds[1];
     let center = 0.5 * (lo + hi);
-    let half_ext = 0.5 * (hi.x - lo.x);
-    let diag_rad = half_ext * 1.7320508;
-    let cell_scale = max(abs(center.x), max(abs(center.y), abs(center.z)));
+    let half_ext = 0.5 * max(hi.x - lo.x, max(hi.y - lo.y, hi.z - lo.z));
+    let diag_rad = half_ext * 1.732051;
+    let root_scale = max(
+        max(abs(params.root_min_x), max(abs(params.root_min_y), abs(params.root_min_z))),
+        abs(params.root_size),
+    );
+    let cell_scale = max(
+        max(abs(center.x), max(abs(center.y), abs(center.z))),
+        root_scale,
+    );
     let cell_ulp = f32_ulp_margin(cell_scale);
 
     // Conservative site activation within the cell's inflated ball radius (max_r_eff).

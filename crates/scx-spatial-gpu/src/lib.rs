@@ -120,6 +120,75 @@ impl GpuQueryUniforms {
         write_u32(&mut out, 44, self.pad0);
         out
     }
+
+    /// Decode from 48 little-endian bytes produced by [`Self::to_le_bytes`].
+    #[must_use]
+    pub const fn from_le_bytes(bytes: [u8; 48]) -> Self {
+        let [
+            b0,
+            b1,
+            b2,
+            b3,
+            b4,
+            b5,
+            b6,
+            b7,
+            b8,
+            b9,
+            b10,
+            b11,
+            b12,
+            b13,
+            b14,
+            b15,
+            b16,
+            b17,
+            b18,
+            b19,
+            b20,
+            b21,
+            b22,
+            b23,
+            b24,
+            b25,
+            b26,
+            b27,
+            b28,
+            b29,
+            b30,
+            b31,
+            b32,
+            b33,
+            b34,
+            b35,
+            b36,
+            b37,
+            b38,
+            b39,
+            b40,
+            b41,
+            b42,
+            b43,
+            b44,
+            b45,
+            b46,
+            b47,
+        ] = bytes;
+        Self {
+            root_min_x: f32::from_le_bytes([b0, b1, b2, b3]),
+            root_min_y: f32::from_le_bytes([b4, b5, b6, b7]),
+            root_min_z: f32::from_le_bytes([b8, b9, b10, b11]),
+            root_size: f32::from_le_bytes([b12, b13, b14, b15]),
+            max_r_eff: f32::from_le_bytes([b16, b17, b18, b19]),
+            band_margin: f32::from_le_bytes([b20, b21, b22, b23]),
+            site_count: u32::from_le_bytes([b24, b25, b26, b27]),
+            cell_count: u32::from_le_bytes([b28, b29, b30, b31]),
+            node_count: u32::from_le_bytes([b32, b33, b34, b35]),
+            analytic_count: u32::from_le_bytes([b36, b37, b38, b39]),
+            max_candidates: u32::from_le_bytes([b40, b41, b42, b43]),
+            pad0: u32::from_le_bytes([b44, b45, b46, b47]),
+        }
+    }
 }
 
 /// Atomic counter & overflow-status block (`@group(0) @binding(6)`, 16 bytes, 16-byte aligned)
@@ -306,19 +375,26 @@ const _: () = {
 
 /// Packed, little-endian `std430` storage buffers ready to upload to a GPU compute pipeline
 /// executing [`BROADPHASE_WGSL`].
+///
+/// Every storage buffer (`bvh_nodes`, `analytic_sites`, `proxy_tris`, `site_meta`,
+/// `active_cells`) is guaranteed to contain at least one element (`>= stride_bytes`) so WebGPU
+/// bind-group creation never fails on analytic-only or spline-only scenes. When the logical input
+/// slice is empty, [`GpuStorageBuffers::pack`] writes a single zero-initialized sentinel element
+/// while keeping the corresponding logical count in [`GpuQueryUniforms`] equal to `0` so
+/// [`BROADPHASE_WGSL`] never reads the sentinel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuStorageBuffers {
     /// `@binding(0)` uniform buffer (`48` bytes).
     pub uniforms: [u8; 48],
-    /// `@binding(1)` flat BVH node buffer (`32 * nodes.len()` bytes).
+    /// `@binding(1)` flat BVH node buffer (`32 * nodes.len().max(1)` bytes).
     pub bvh_nodes: Vec<u8>,
-    /// `@binding(2)` analytic site buffer (`64 * analytic.len()` bytes).
+    /// `@binding(2)` analytic site buffer (`64 * analytic.len().max(1)` bytes).
     pub analytic_sites: Vec<u8>,
-    /// `@binding(3)` proxy triangle buffer (`48 * tris.len()` bytes).
+    /// `@binding(3)` proxy triangle buffer (`48 * tris.len().max(1)` bytes).
     pub proxy_tris: Vec<u8>,
-    /// `@binding(4)` site metadata buffer (`32 * sites.len()` bytes).
+    /// `@binding(4)` site metadata buffer (`32 * sites.len().max(1)` bytes).
     pub site_meta: Vec<u8>,
-    /// `@binding(5)` active wavefront octree cell buffer (`16 * cells.len()` bytes).
+    /// `@binding(5)` active wavefront octree cell buffer (`16 * cells.len().max(1)` bytes).
     pub active_cells: Vec<u8>,
     /// `@binding(6)` zero-initialized atomic counter + overflow flags (`16` bytes).
     pub counter_init: [u8; 16],
@@ -329,6 +405,11 @@ pub struct GpuStorageBuffers {
 impl GpuStorageBuffers {
     /// Pack a [`SpatialBandSnapshot`] and wavefront cell frontier into exact `std430` byte
     /// buffers with zero `unsafe`.
+    ///
+    /// Empty storage buffers (for example `bvh_nodes` and `proxy_tris` on an analytic-only body)
+    /// are padded with one zero-initialized element so every binding satisfies WebGPU's non-empty
+    /// storage-buffer requirement, while [`GpuQueryUniforms`] preserves the exact logical `0`
+    /// count.
     #[must_use]
     pub fn pack(
         snapshot: &SpatialBandSnapshot,
@@ -351,30 +432,53 @@ impl GpuStorageBuffers {
             pad0: 0,
         };
 
-        let mut bvh_nodes = Vec::with_capacity(snapshot.nodes.len() * size_of::<FlatBvhNode>());
-        for n in &snapshot.nodes {
-            bvh_nodes.extend_from_slice(&n.to_le_bytes());
+        let mut bvh_nodes =
+            Vec::with_capacity(snapshot.nodes.len().max(1) * size_of::<FlatBvhNode>());
+        if snapshot.nodes.is_empty() {
+            bvh_nodes.resize(size_of::<FlatBvhNode>(), 0);
+        } else {
+            for n in &snapshot.nodes {
+                bvh_nodes.extend_from_slice(&n.to_le_bytes());
+            }
         }
 
         let mut analytic_sites =
-            Vec::with_capacity(snapshot.primitives.len() * size_of::<FlatAnalyticSite>());
-        for a in &snapshot.primitives {
-            analytic_sites.extend_from_slice(&a.to_le_bytes());
+            Vec::with_capacity(snapshot.primitives.len().max(1) * size_of::<FlatAnalyticSite>());
+        if snapshot.primitives.is_empty() {
+            analytic_sites.resize(size_of::<FlatAnalyticSite>(), 0);
+        } else {
+            for a in &snapshot.primitives {
+                analytic_sites.extend_from_slice(&a.to_le_bytes());
+            }
         }
 
-        let mut proxy_tris = Vec::with_capacity(snapshot.tris.len() * size_of::<FlatProxyTri>());
-        for t in &snapshot.tris {
-            proxy_tris.extend_from_slice(&t.to_le_bytes());
+        let mut proxy_tris =
+            Vec::with_capacity(snapshot.tris.len().max(1) * size_of::<FlatProxyTri>());
+        if snapshot.tris.is_empty() {
+            proxy_tris.resize(size_of::<FlatProxyTri>(), 0);
+        } else {
+            for t in &snapshot.tris {
+                proxy_tris.extend_from_slice(&t.to_le_bytes());
+            }
         }
 
-        let mut site_meta = Vec::with_capacity(snapshot.sites.len() * size_of::<SiteMeta>());
-        for s in &snapshot.sites {
-            site_meta.extend_from_slice(&s.to_le_bytes());
+        let mut site_meta = Vec::with_capacity(snapshot.sites.len().max(1) * size_of::<SiteMeta>());
+        if snapshot.sites.is_empty() {
+            site_meta.resize(size_of::<SiteMeta>(), 0);
+        } else {
+            for s in &snapshot.sites {
+                site_meta.extend_from_slice(&s.to_le_bytes());
+            }
         }
 
-        let mut cells_bytes = Vec::with_capacity(size_of_val(active_cells));
-        for c in active_cells {
-            cells_bytes.extend_from_slice(&c.to_le_bytes());
+        let mut cells_bytes =
+            Vec::with_capacity(active_cells.len().max(1) * size_of::<OctreeCellKey>());
+        if active_cells.is_empty() {
+            cells_bytes.resize(size_of::<OctreeCellKey>(), 0);
+        } else {
+            for c in active_cells {
+                cells_bytes.extend_from_slice(&c.to_le_bytes());
+            }
         }
 
         let dispatch_workgroups_x = (active_cells.len() as u32)
@@ -755,6 +859,784 @@ mod tests {
             assert!(
                 BROADPHASE_WGSL.contains(&binding),
                 "missing binding declaration `{binding}` in broadphase.wgsl"
+            );
+        }
+    }
+
+    #[test]
+    fn wgsl_role_and_kind_constants_match_rust_enums() {
+        use std::collections::BTreeMap;
+
+        let mut consts: BTreeMap<&str, u32> = BTreeMap::new();
+        for raw_line in BROADPHASE_WGSL.lines() {
+            let line = raw_line.split("//").next().unwrap_or("").trim();
+            let Some(rest) = line.strip_prefix("const ") else {
+                continue;
+            };
+            let Some((lhs, rhs)) = rest.split_once('=') else {
+                continue;
+            };
+            let Some((name, ty)) = lhs.split_once(':') else {
+                continue;
+            };
+            if ty.trim() != "u32" {
+                continue;
+            }
+            let val_str = rhs
+                .trim()
+                .trim_end_matches(';')
+                .trim()
+                .trim_end_matches('u');
+            let parsed = if let Some(hex) = val_str.strip_prefix("0x") {
+                u32::from_str_radix(hex, 16).ok()
+            } else {
+                val_str.parse::<u32>().ok()
+            };
+            if let Some(v) = parsed {
+                consts.insert(name.trim(), v);
+            }
+        }
+
+        let role_expected = [
+            ("ROLE_PRIMARY_SUPPORT", SiteRole::PrimarySupport.as_raw()),
+            ("ROLE_SMOOTH_CONT", SiteRole::SmoothContinuation.as_raw()),
+            ("ROLE_HOLD_LINE_EDGE", SiteRole::HoldLineEdge.as_raw()),
+            ("ROLE_EXEMPT_END_FACE", SiteRole::ExemptEndFace.as_raw()),
+            ("ROLE_FOREIGN_OBSTACLE", SiteRole::ForeignObstacle.as_raw()),
+        ];
+        for (name, expected) in role_expected {
+            assert_eq!(
+                consts.get(name).copied(),
+                Some(expected),
+                "WGSL constant {name} must equal Rust SiteRole raw value {expected}"
+            );
+        }
+
+        let kind_expected = [
+            ("KIND_PLANE", AnalyticKind::Plane.as_raw()),
+            ("KIND_CYLINDER", AnalyticKind::Cylinder.as_raw()),
+            ("KIND_CONE", AnalyticKind::Cone.as_raw()),
+            ("KIND_SPHERE", AnalyticKind::Sphere.as_raw()),
+            ("KIND_TORUS", AnalyticKind::Torus.as_raw()),
+            ("KIND_LINE_SEG", AnalyticKind::LineSeg.as_raw()),
+            ("KIND_ARC_SEG", AnalyticKind::ArcSeg.as_raw()),
+        ];
+        for (name, expected) in kind_expected {
+            assert_eq!(
+                consts.get(name).copied(),
+                Some(expected),
+                "WGSL constant {name} must equal Rust AnalyticKind raw value {expected}"
+            );
+        }
+
+        assert_eq!(consts.get("GROUP_NONE").copied(), Some(u32::MAX));
+        assert_eq!(
+            consts.get("MAX_ACTIVE_SITES").copied(),
+            Some(super::BROADPHASE_MAX_ACTIVE_SITES)
+        );
+        assert_eq!(consts.get("MAX_BVH_STACK").copied(), Some(64));
+    }
+
+    fn wgsl_f32_ulp_margin(scale: f32) -> f32 {
+        scale.abs().max(1.0) * 1.907_348_6e-6_f32 + 1.0e-6_f32
+    }
+
+    fn wgsl_cell_bounds(
+        params: &super::GpuQueryUniforms,
+        cell: OctreeCellKey,
+    ) -> ([f32; 3], [f32; 3]) {
+        let coords = wgsl_morton_decode_3d(cell.morton_lo, cell.morton_hi);
+        let shift = cell.level.min(16);
+        let cell_step = params.root_size / (1_u32 << shift) as f32;
+        let lo_raw = [
+            params.root_min_x + coords[0] as f32 * cell_step,
+            params.root_min_y + coords[1] as f32 * cell_step,
+            params.root_min_z + coords[2] as f32 * cell_step,
+        ];
+        let hi_raw = [
+            lo_raw[0] + cell_step,
+            lo_raw[1] + cell_step,
+            lo_raw[2] + cell_step,
+        ];
+        let root_scale = params
+            .root_min_x
+            .abs()
+            .max(params.root_min_y.abs().max(params.root_min_z.abs()))
+            .max(params.root_size.abs());
+        let box_scale = lo_raw[0]
+            .abs()
+            .max(lo_raw[1].abs().max(lo_raw[2].abs()))
+            .max(hi_raw[0].abs().max(hi_raw[1].abs().max(hi_raw[2].abs())));
+        let eps = wgsl_f32_ulp_margin(root_scale.max(box_scale));
+        (
+            [lo_raw[0] - eps, lo_raw[1] - eps, lo_raw[2] - eps],
+            [hi_raw[0] + eps, hi_raw[1] + eps, hi_raw[2] + eps],
+        )
+    }
+
+    #[test]
+    fn wgsl_cell_bounds_encloses_f64_across_levels_0_to_16_on_large_root() {
+        let roots = [
+            ([-1_000.0_f64, -1_000.0, -1_000.0], 2_000.0_f64),
+            ([99_000.0_f64, -50_000.0, 25_000.0], 2_000.0_f64),
+        ];
+        for (root_min, root_size) in roots {
+            let params = super::GpuQueryUniforms {
+                root_min_x: scx_algo::spatial::f64_to_f32_down(root_min[0]),
+                root_min_y: scx_algo::spatial::f64_to_f32_down(root_min[1]),
+                root_min_z: scx_algo::spatial::f64_to_f32_down(root_min[2]),
+                root_size: scx_algo::spatial::f64_to_f32_up(root_size),
+                max_r_eff: 1.0,
+                band_margin: 0.0,
+                site_count: 0,
+                cell_count: 0,
+                node_count: 0,
+                analytic_count: 0,
+                max_candidates: 0,
+                pad0: 0,
+            };
+            for level in 0..=16_u32 {
+                let n = 1_u32 << level;
+                let max_c = n - 1;
+                let mid = n / 2;
+                let mid_m1 = mid.saturating_sub(1);
+                let coords = [
+                    (0, 0, 0),
+                    (mid, mid, mid),
+                    (mid_m1, mid, (mid + 1).min(max_c)),
+                    (max_c, max_c, max_c),
+                ];
+                for (ix, iy, iz) in coords {
+                    let key = OctreeCellKey::new(morton_encode_3d(ix, iy, iz), level);
+                    let Some(exact) = key.bounds(root_min, root_size) else {
+                        assert!(key.bounds(root_min, root_size).is_some());
+                        continue;
+                    };
+                    let (gpu_lo, gpu_hi) = wgsl_cell_bounds(&params, key);
+                    let exact_lo = [exact.min().x, exact.min().y, exact.min().z];
+                    let exact_hi = [exact.max().x, exact.max().y, exact.max().z];
+                    for axis in 0..3 {
+                        assert!(
+                            f64::from(gpu_lo[axis]) <= exact_lo[axis],
+                            "root={root_min:?} level={level} ({ix},{iy},{iz}) axis={axis}: \
+                             gpu_lo={} > exact_lo={}",
+                            gpu_lo[axis],
+                            exact_lo[axis]
+                        );
+                        assert!(
+                            f64::from(gpu_hi[axis]) >= exact_hi[axis],
+                            "root={root_min:?} level={level} ({ix},{iy},{iz}) axis={axis}: \
+                             gpu_hi={} < exact_hi={}",
+                            gpu_hi[axis],
+                            exact_hi[axis]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_storage_buffers_pack_pads_empty_buffers_with_sentinel() {
+        let prim = FlatAnalyticSite {
+            a: [0.0, 0.0, 0.0, 0.0],
+            b: [0.0, 0.0, 1.0, 0.0],
+            c: [0.0, 2.0, 2.0, 0.0],
+            site_id: 0,
+            entity_raw: 1,
+            kind: AnalyticKind::Plane.as_raw(),
+            role_and_flags: SiteRole::PrimarySupport.as_raw(),
+        };
+        let meta = SiteMeta {
+            site_id: 0,
+            entity_raw: 1,
+            role: SiteRole::PrimarySupport.as_raw(),
+            flags: 0,
+            r_eff_min: 2.0,
+            r_eff_max: 2.0,
+            chord_margin: 0.0,
+            group_id: 0,
+        };
+        let analytic_only = SpatialBandSnapshot {
+            root_min: [-10.0, -10.0, -10.0],
+            root_size: 20.0,
+            max_r_eff: 2.0,
+            nodes: Vec::new(),
+            tris: Vec::new(),
+            primitives: vec![prim],
+            sites: vec![meta],
+            active_band_boxes: vec![[-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]],
+        };
+        let query = OracleQuery::default();
+        let packed = GpuStorageBuffers::pack(&analytic_only, &[], &query, 1024);
+        let uniforms = super::GpuQueryUniforms::from_le_bytes(packed.uniforms);
+
+        assert_eq!(uniforms.node_count, 0);
+        assert_eq!(uniforms.analytic_count, 1);
+        assert_eq!(uniforms.site_count, 1);
+        assert_eq!(uniforms.cell_count, 0);
+        assert_eq!(packed.dispatch_workgroups_x, 0);
+
+        // Empty storage buffers are padded with one zero sentinel element (`>= stride_bytes`).
+        assert_eq!(packed.bvh_nodes.len(), GPU_BUFFER_SPECS[1].stride_bytes);
+        assert!(packed.bvh_nodes.iter().all(|&b| b == 0));
+        assert_eq!(packed.proxy_tris.len(), GPU_BUFFER_SPECS[3].stride_bytes);
+        assert!(packed.proxy_tris.iter().all(|&b| b == 0));
+        assert_eq!(packed.active_cells.len(), GPU_BUFFER_SPECS[5].stride_bytes);
+        assert!(packed.active_cells.iter().all(|&b| b == 0));
+
+        // Also check empty analytic + empty sites case.
+        let empty_snap = SpatialBandSnapshot {
+            root_min: [0.0, 0.0, 0.0],
+            root_size: 10.0,
+            max_r_eff: 1.0,
+            nodes: Vec::new(),
+            tris: Vec::new(),
+            primitives: Vec::new(),
+            sites: Vec::new(),
+            active_band_boxes: Vec::new(),
+        };
+        let packed_empty = GpuStorageBuffers::pack(&empty_snap, &[], &query, 64);
+        let u_empty = super::GpuQueryUniforms::from_le_bytes(packed_empty.uniforms);
+        assert_eq!(u_empty.analytic_count, 0);
+        assert_eq!(u_empty.site_count, 0);
+        assert_eq!(
+            packed_empty.analytic_sites.len(),
+            GPU_BUFFER_SPECS[2].stride_bytes
+        );
+        assert!(packed_empty.analytic_sites.iter().all(|&b| b == 0));
+        assert_eq!(
+            packed_empty.site_meta.len(),
+            GPU_BUFFER_SPECS[4].stride_bytes
+        );
+        assert!(packed_empty.site_meta.iter().all(|&b| b == 0));
+    }
+
+    fn v3_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    }
+
+    fn v3_add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+        [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+    }
+
+    fn v3_scale(a: [f32; 3], s: f32) -> [f32; 3] {
+        [a[0] * s, a[1] * s, a[2] * s]
+    }
+
+    fn v3_dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    fn v3_len(a: [f32; 3]) -> f32 {
+        v3_dot(a, a).sqrt()
+    }
+
+    fn wgsl_box_to_box_min_dist(
+        a_lo: [f32; 3],
+        a_hi: [f32; 3],
+        b_lo: [f32; 3],
+        b_hi: [f32; 3],
+    ) -> f32 {
+        let dx = (b_lo[0] - a_hi[0]).max(a_lo[0] - b_hi[0]).max(0.0_f32);
+        let dy = (b_lo[1] - a_hi[1]).max(a_lo[1] - b_hi[1]).max(0.0_f32);
+        let dz = (b_lo[2] - a_hi[2]).max(a_lo[2] - b_hi[2]).max(0.0_f32);
+        v3_len([dx, dy, dz])
+    }
+
+    fn wgsl_analytic_lower_bound(
+        center: [f32; 3],
+        radius_bound: f32,
+        site: &FlatAnalyticSite,
+    ) -> f32 {
+        let scale = center[0]
+            .abs()
+            .max(center[1].abs().max(center[2].abs()))
+            .max(
+                site.a[0]
+                    .abs()
+                    .max(site.a[1].abs().max(site.a[2].abs()))
+                    .max(site.b[0].abs().max(site.b[1].abs().max(site.b[2].abs()))),
+            );
+        let eps = wgsl_f32_ulp_margin(scale) + site.c[0].max(0.0_f32);
+        let sa = [site.a[0], site.a[1], site.a[2]];
+        let sb = [site.b[0], site.b[1], site.b[2]];
+        match site.kind {
+            0 => {
+                let d = v3_dot(v3_sub(center, sa), sb).abs();
+                (d - radius_bound - eps).max(0.0_f32)
+            }
+            1 => {
+                let v = v3_sub(center, sa);
+                let perp = v3_sub(v, v3_scale(sb, v3_dot(v, sb)));
+                let d = (v3_len(perp) - site.a[3]).abs();
+                (d - radius_bound - eps).max(0.0_f32)
+            }
+            3 => {
+                let d = (v3_len(v3_sub(center, sa)) - site.a[3]).abs();
+                (d - radius_bound - eps).max(0.0_f32)
+            }
+            4 => {
+                let v = v3_sub(center, sa);
+                let axial = v3_dot(v, sb);
+                let radial = v3_len(v3_sub(v, v3_scale(sb, axial)));
+                let qx = radial - site.a[3];
+                let d = ((qx * qx + axial * axial).sqrt() - site.b[3]).abs();
+                (d - radius_bound - eps).max(0.0_f32)
+            }
+            5 => {
+                let ab = v3_sub(sb, sa);
+                let denom = v3_dot(ab, ab).max(1.0e-12_f32);
+                let t = (v3_dot(v3_sub(center, sa), ab) / denom).clamp(0.0_f32, 1.0_f32);
+                let d = v3_len(v3_sub(center, v3_add(sa, v3_scale(ab, t))));
+                (d - radius_bound - eps).max(0.0_f32)
+            }
+            _ => 0.0_f32,
+        }
+    }
+
+    /// Pure-Rust `f32` mirror of `broadphase_wavefront` in `broadphase.wgsl`.
+    fn run_wgsl_f32_mirror(
+        snapshot: &SpatialBandSnapshot,
+        active_cells: &[OctreeCellKey],
+        query: &OracleQuery,
+        max_candidates: u32,
+    ) -> (
+        Vec<scx_algo::spatial::CandidateSitePair>,
+        GpuCandidateCounter,
+    ) {
+        const BVH_LEAF_MASK: u32 = 0x8000_0000;
+        const ROLE_PRIMARY_SUPPORT: u32 = 0;
+        const ROLE_SMOOTH_CONT: u32 = 1;
+        const ROLE_EXEMPT_END_FACE: u32 = 3;
+        const GROUP_NONE: u32 = u32::MAX;
+        const MAX_ACTIVE_SITES: usize = 32;
+        const MAX_BVH_STACK: usize = 64;
+
+        let packed = GpuStorageBuffers::pack(snapshot, active_cells, query, max_candidates);
+        let params = super::GpuQueryUniforms::from_le_bytes(packed.uniforms);
+        let mut counter = GpuCandidateCounter::default();
+        let mut out_candidates = Vec::new();
+
+        for idx in 0..(params.cell_count as usize) {
+            let Some(&cell) = active_cells.get(idx) else {
+                break;
+            };
+            let (lo, hi) = wgsl_cell_bounds(&params, cell);
+            let center = [
+                0.5_f32 * (lo[0] + hi[0]),
+                0.5_f32 * (lo[1] + hi[1]),
+                0.5_f32 * (lo[2] + hi[2]),
+            ];
+            let half_ext = 0.5_f32 * (hi[0] - lo[0]).max((hi[1] - lo[1]).max(hi[2] - lo[2]));
+            let diag_rad = half_ext * 1.732_051_f32;
+            let root_scale = params
+                .root_min_x
+                .abs()
+                .max(params.root_min_y.abs().max(params.root_min_z.abs()))
+                .max(params.root_size.abs());
+            let cell_scale = center[0]
+                .abs()
+                .max(center[1].abs().max(center[2].abs()))
+                .max(root_scale);
+            let cell_ulp = wgsl_f32_ulp_margin(cell_scale);
+
+            let mut active_ids = [0_u32; MAX_ACTIVE_SITES];
+            let mut active_len: usize = 0;
+
+            for i in 0..(params.analytic_count as usize) {
+                let Some(s) = snapshot.primitives.get(i) else {
+                    break;
+                };
+                let Some(smeta) = snapshot.sites.get(s.site_id as usize) else {
+                    continue;
+                };
+                if smeta.role == ROLE_EXEMPT_END_FACE {
+                    continue;
+                }
+                let reach = smeta.r_eff_max.max(params.max_r_eff)
+                    + smeta.chord_margin.max(0.0_f32)
+                    + params.band_margin
+                    + cell_ulp;
+                let lb = wgsl_analytic_lower_bound(center, diag_rad, s);
+                if lb <= reach {
+                    let seen = active_ids
+                        .get(..active_len)
+                        .is_some_and(|sl| sl.contains(&s.site_id));
+                    if !seen {
+                        if let Some(slot) = active_ids.get_mut(active_len) {
+                            *slot = s.site_id;
+                            active_len += 1;
+                        } else {
+                            counter.site_overflow = 1;
+                        }
+                    }
+                }
+            }
+
+            if params.node_count > 0 {
+                let mut stack = [0_u32; MAX_BVH_STACK];
+                let mut sp: usize = 1;
+                let bvh_reach =
+                    params.max_r_eff + params.band_margin + diag_rad + cell_ulp + 1.0e-3_f32;
+                while sp > 0 {
+                    sp -= 1;
+                    let Some(&ni) = stack.get(sp) else {
+                        break;
+                    };
+                    let Some(node) = snapshot.nodes.get(ni as usize) else {
+                        continue;
+                    };
+                    let nmin = node.min;
+                    let nmax = node.max;
+                    let nscale = nmin[0]
+                        .abs()
+                        .max(nmin[1].abs().max(nmin[2].abs()))
+                        .max(nmax[0].abs().max(nmax[1].abs().max(nmax[2].abs())));
+                    let dist = wgsl_box_to_box_min_dist(lo, hi, nmin, nmax);
+                    if dist > bvh_reach + wgsl_f32_ulp_margin(nscale) {
+                        continue;
+                    }
+                    if (node.count_or_right & BVH_LEAF_MASK) != 0 {
+                        let first = node.left_or_first as usize;
+                        let cnt = (node.count_or_right & !BVH_LEAF_MASK) as usize;
+                        for t in 0..cnt {
+                            let Some(tri) = snapshot.tris.get(first + t) else {
+                                break;
+                            };
+                            let Some(tmeta) = snapshot.sites.get(tri.site_id as usize) else {
+                                continue;
+                            };
+                            if tmeta.role == ROLE_EXEMPT_END_FACE {
+                                continue;
+                            }
+                            let seen = active_ids
+                                .get(..active_len)
+                                .is_some_and(|sl| sl.contains(&tri.site_id));
+                            if !seen {
+                                if let Some(slot) = active_ids.get_mut(active_len) {
+                                    *slot = tri.site_id;
+                                    active_len += 1;
+                                } else {
+                                    counter.site_overflow = 1;
+                                }
+                            }
+                        }
+                    } else if sp + 2 <= MAX_BVH_STACK {
+                        if let Some(slot0) = stack.get_mut(sp) {
+                            *slot0 = node.left_or_first;
+                        }
+                        if let Some(slot1) = stack.get_mut(sp + 1) {
+                            *slot1 = node.count_or_right;
+                        }
+                        sp += 2;
+                    } else {
+                        counter.stack_overflow = 1;
+                    }
+                }
+            }
+
+            for i in 0..active_len {
+                let Some(&sa) = active_ids.get(i) else {
+                    break;
+                };
+                let Some(ma) = snapshot.sites.get(sa as usize) else {
+                    continue;
+                };
+                if ma.role == ROLE_EXEMPT_END_FACE {
+                    continue;
+                }
+                for j in (i + 1)..active_len {
+                    let Some(&sb) = active_ids.get(j) else {
+                        break;
+                    };
+                    let Some(mb) = snapshot.sites.get(sb as usize) else {
+                        continue;
+                    };
+                    if mb.role == ROLE_EXEMPT_END_FACE {
+                        continue;
+                    }
+                    let a_support = ma.role == ROLE_PRIMARY_SUPPORT || ma.role == ROLE_SMOOTH_CONT;
+                    let b_support = mb.role == ROLE_PRIMARY_SUPPORT || mb.role == ROLE_SMOOTH_CONT;
+                    if !a_support && !b_support {
+                        continue;
+                    }
+                    if a_support
+                        && b_support
+                        && ma.group_id != GROUP_NONE
+                        && ma.group_id == mb.group_id
+                    {
+                        continue;
+                    }
+                    let slot = counter.count;
+                    counter.count = counter.count.saturating_add(1);
+                    if slot < params.max_candidates {
+                        out_candidates.push(scx_algo::spatial::CandidateSitePair {
+                            site_a: sa.min(sb),
+                            site_b: sa.max(sb),
+                            morton_lo: cell.morton_lo,
+                            morton_hi: cell.morton_hi,
+                            box_center: center,
+                            half_extent: half_ext,
+                        });
+                    } else {
+                        counter.candidate_overflow = 1;
+                    }
+                }
+            }
+        }
+
+        scx_algo::spatial::canonicalize_candidates(&mut out_candidates);
+        (out_candidates, counter)
+    }
+
+    #[test]
+    fn wgsl_f32_mirror_is_conservative_superset_of_cpu_oracle() {
+        use scx_algo::spatial::{CpuSpatialOracle, SpatialSiteOracle};
+        use std::collections::BTreeSet;
+
+        // Scene placed far from origin (`(10000, -5000, 2500)`) with:
+        // - Site 0 & 1: PrimarySupport planes in the SAME group (must not pair with each other)
+        // - Site 2: ExemptEndFace plane cutting through the blend band (must NEVER appear)
+        // - Site 3: ForeignObstacle cylinder within reach
+        // - Site 4: ForeignObstacle spline/NURBS proxy triangle inside the flat BVH
+        // - Site 5: Far ForeignObstacle sphere outside reach (pruned at leaf level)
+        let ox = 10_000.0_f32;
+        let oy = -5_000.0_f32;
+        let oz = 2_500.0_f32;
+
+        let sites = vec![
+            SiteMeta {
+                site_id: 0,
+                entity_raw: 100,
+                role: SiteRole::PrimarySupport.as_raw(),
+                flags: 0,
+                r_eff_min: 2.0,
+                r_eff_max: 2.0,
+                chord_margin: 0.0,
+                group_id: 0,
+            },
+            SiteMeta {
+                site_id: 1,
+                entity_raw: 101,
+                role: SiteRole::PrimarySupport.as_raw(),
+                flags: 0,
+                r_eff_min: 2.0,
+                r_eff_max: 2.0,
+                chord_margin: 0.0,
+                group_id: 0,
+            },
+            SiteMeta {
+                site_id: 2,
+                entity_raw: 102,
+                role: SiteRole::ExemptEndFace.as_raw(),
+                flags: 0,
+                r_eff_min: 0.0,
+                r_eff_max: 0.0,
+                chord_margin: 0.0,
+                group_id: u32::MAX,
+            },
+            SiteMeta {
+                site_id: 3,
+                entity_raw: 103,
+                role: SiteRole::ForeignObstacle.as_raw(),
+                flags: 0,
+                r_eff_min: 0.0,
+                r_eff_max: 0.0,
+                chord_margin: 0.0,
+                group_id: u32::MAX,
+            },
+            SiteMeta {
+                site_id: 4,
+                entity_raw: 104,
+                role: SiteRole::ForeignObstacle.as_raw(),
+                flags: 0,
+                r_eff_min: 0.0,
+                r_eff_max: 0.0,
+                chord_margin: 5.0e-4,
+                group_id: u32::MAX,
+            },
+            SiteMeta {
+                site_id: 5,
+                entity_raw: 105,
+                role: SiteRole::ForeignObstacle.as_raw(),
+                flags: 0,
+                r_eff_min: 0.0,
+                r_eff_max: 0.0,
+                chord_margin: 0.0,
+                group_id: u32::MAX,
+            },
+        ];
+
+        let primitives = vec![
+            // Site 0: horizontal plane z = oz
+            FlatAnalyticSite {
+                a: [ox, oy, oz, 0.0],
+                b: [0.0, 0.0, 1.0, 0.0],
+                c: [0.0, 2.0, 2.0, 0.0],
+                site_id: 0,
+                entity_raw: 100,
+                kind: AnalyticKind::Plane.as_raw(),
+                role_and_flags: SiteRole::PrimarySupport.as_raw(),
+            },
+            // Site 1: vertical plane y = oy
+            FlatAnalyticSite {
+                a: [ox, oy, oz, 0.0],
+                b: [0.0, 1.0, 0.0, 0.0],
+                c: [0.0, 2.0, 2.0, 0.0],
+                site_id: 1,
+                entity_raw: 101,
+                kind: AnalyticKind::Plane.as_raw(),
+                role_and_flags: SiteRole::PrimarySupport.as_raw(),
+            },
+            // Site 2: exempt end plane x = ox
+            FlatAnalyticSite {
+                a: [ox, oy, oz, 0.0],
+                b: [1.0, 0.0, 0.0, 0.0],
+                c: [0.0, 0.0, 0.0, 0.0],
+                site_id: 2,
+                entity_raw: 102,
+                kind: AnalyticKind::Plane.as_raw(),
+                role_and_flags: SiteRole::ExemptEndFace.as_raw(),
+            },
+            // Site 3: foreign cylinder at (ox + 1, oy + 2.5) radius 1.5 (reaches y = oy + 1)
+            FlatAnalyticSite {
+                a: [ox + 1.0, oy + 2.5, oz, 1.5],
+                b: [0.0, 0.0, 1.0, 0.0],
+                c: [0.0, 0.0, 0.0, 0.0],
+                site_id: 3,
+                entity_raw: 103,
+                kind: AnalyticKind::Cylinder.as_raw(),
+                role_and_flags: SiteRole::ForeignObstacle.as_raw(),
+            },
+            // Site 5: far foreign sphere outside active band
+            FlatAnalyticSite {
+                a: [ox + 35.0, oy + 35.0, oz + 35.0, 1.0],
+                b: [0.0, 0.0, 0.0, 0.0],
+                c: [0.0, 0.0, 0.0, 0.0],
+                site_id: 5,
+                entity_raw: 105,
+                kind: AnalyticKind::Sphere.as_raw(),
+                role_and_flags: SiteRole::ForeignObstacle.as_raw(),
+            },
+        ];
+
+        // Site 4: NURBS/spline proxy triangles in the flat BVH near the blend band.
+        let mut tris = vec![
+            FlatProxyTri {
+                v0: [ox - 1.0, oy + 1.0, oz + 0.5],
+                site_id: 4,
+                v1: [ox + 3.0, oy + 1.0, oz + 0.5],
+                entity_raw: 104,
+                v2: [ox + 1.0, oy + 1.5, oz + 1.5],
+                chord_margin: 5.0e-4,
+            },
+            FlatProxyTri {
+                v0: [ox - 1.0, oy + 1.0, oz + 0.5],
+                site_id: 4,
+                v1: [ox + 1.0, oy + 1.5, oz + 1.5],
+                entity_raw: 104,
+                v2: [ox - 1.0, oy + 1.5, oz + 1.5],
+                chord_margin: 5.0e-4,
+            },
+        ];
+        let mut budget = Budget::new(500_000);
+        let stop = Stop::new();
+        let nodes_res = build_flat_bvh(&mut tris, &mut budget, &stop);
+        assert!(nodes_res.is_ok(), "flat BVH build must succeed");
+        let Ok(nodes) = nodes_res else {
+            return;
+        };
+
+        let snapshot = SpatialBandSnapshot {
+            root_min: [
+                f64::from(ox) - 20.0,
+                f64::from(oy) - 20.0,
+                f64::from(oz) - 20.0,
+            ],
+            root_size: 64.0,
+            max_r_eff: 2.0,
+            nodes,
+            tris,
+            primitives,
+            sites,
+            active_band_boxes: vec![[ox - 3.0, oy - 3.0, oz - 3.0, ox + 5.0, oy + 5.0, oz + 5.0]],
+        };
+
+        let query = OracleQuery {
+            max_depth: 3,
+            min_cell_size: 1.0,
+            active_band_margin: 0.25,
+            max_frontier_cells: 65_536,
+        };
+        let cpu_res = CpuSpatialOracle.query_candidates(&snapshot, &query, &mut budget, &stop);
+        assert!(cpu_res.is_ok(), "CpuSpatialOracle must succeed");
+        let Ok(cpu_pairs) = cpu_res else {
+            return;
+        };
+        assert!(
+            !cpu_pairs.is_empty(),
+            "CPU oracle must emit obstacle candidates"
+        );
+
+        // Run the WGSL f32 mirror over the exact leaf cells at depth 3 (all octree cells that
+        // overlap the active band at depth 3, matching a host-driven GPU wavefront).
+        let leaf_cells: Vec<OctreeCellKey> = cpu_pairs
+            .iter()
+            .map(|p| OctreeCellKey {
+                morton_lo: p.morton_lo,
+                morton_hi: p.morton_hi,
+                level: query.max_depth,
+                flags: 0,
+            })
+            .collect();
+        let (gpu_pairs, counter) = run_wgsl_f32_mirror(&snapshot, &leaf_cells, &query, 100_000);
+        assert!(
+            !counter.has_overflow(),
+            "WGSL f32 mirror must not overflow on test scene: {counter:?}"
+        );
+
+        let cpu_site_pairs: BTreeSet<(u32, u32)> =
+            cpu_pairs.iter().map(|p| (p.site_a, p.site_b)).collect();
+        let gpu_site_pairs: BTreeSet<(u32, u32)> =
+            gpu_pairs.iter().map(|p| (p.site_a, p.site_b)).collect();
+
+        // Exempt end face (site 2) and same-group supports (0, 1) must NEVER be emitted.
+        for &(a, b) in cpu_site_pairs.iter().chain(gpu_site_pairs.iter()) {
+            assert_ne!(a, 2, "ExemptEndFace site 2 must never appear in candidates");
+            assert_ne!(b, 2, "ExemptEndFace site 2 must never appear in candidates");
+            assert_ne!(
+                (a, b),
+                (0, 1),
+                "same-group support pair (0, 1) must be skipped"
+            );
+            assert_ne!(a, 5, "far sphere site 5 must be pruned");
+            assert_ne!(b, 5, "far sphere site 5 must be pruned");
+        }
+
+        // Both analytic cylinder obstacle (site 3) and BVH spline proxy obstacle (site 4) must be found.
+        assert!(
+            cpu_site_pairs.contains(&(0, 3)) && gpu_site_pairs.contains(&(0, 3)),
+            "both CPU and WGSL mirror must detect analytic foreign cylinder (0, 3)"
+        );
+        assert!(
+            cpu_site_pairs.contains(&(0, 4)) && gpu_site_pairs.contains(&(0, 4)),
+            "both CPU and WGSL mirror must detect BVH spline proxy obstacle (0, 4)"
+        );
+
+        // Exact cell-level conservative superset: every `(site_a, site_b, morton)` emitted by CPU
+        // must also be emitted by the WGSL f32 shader mirror.
+        let gpu_cell_pairs: BTreeSet<(u32, u32, u64)> = gpu_pairs
+            .iter()
+            .map(|p| (p.site_a, p.site_b, p.morton()))
+            .collect();
+        for p in &cpu_pairs {
+            assert!(
+                gpu_cell_pairs.contains(&(p.site_a, p.site_b, p.morton())),
+                "WGSL f32 mirror missed CPU candidate pair ({}, {}) at morton={}",
+                p.site_a,
+                p.site_b,
+                p.morton()
             );
         }
     }
