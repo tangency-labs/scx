@@ -7579,20 +7579,18 @@ fn rim_join(
                     (k != j && meet(p, start)) || (k != i && meet(p, end))
                 })
             };
-            // A third arc that could go on there as well: across a seam, one in a node there too.
+            // Across a seam: a third arc that could go on there as well, one in a node there too.
             let another = || {
-                all().any(|(k, (c, &at))| {
-                    let [start, end] = if still { across(c, at) } else { at };
+                all().any(|(k, (c, &[start, end]))| {
                     k != i
                         && k != j
                         && c.contact == a.contact
                         && ((meet(p, start) && runs_on(a, c)) || (meet(end, q) && runs_on(c, b)))
                 })
             };
-            if (still && junction()) || another() {
-                continue;
+            if !(if still { junction() } else { another() }) {
+                return Some((i, j, shift));
             }
-            return Some((i, j, shift));
         }
     }
     None
@@ -20924,7 +20922,7 @@ mod rim_join_tests {
     #![allow(clippy::unwrap_used)]
 
     use scx_num::units::Length;
-    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs::{Approach, KnotVector, NurbsCurve};
     use scx_ssi::analytic::Contact;
     use scx_ssi::general::CurveBound;
 
@@ -21120,6 +21118,35 @@ mod rim_join_tests {
         for node in [Some(0), None] {
             assert_eq!(wrong_beside(|c| in_node(c, node)), [], "{node:?}");
         }
+    }
+
+    /// Two arcs meet at one uv, `gap` apart, and a third ends the same way again past the second's
+    /// start: within the tolerance of the one and not of the other. A junction is read at the
+    /// first's end, so the third leaves the pair to join; it keeps them apart where it reaches there.
+    #[test]
+    fn a_junction_is_read_where_the_first_arc_ends() {
+        let contact = Contact::Transversal;
+        let moved = |a: Arc3, by: f64| {
+            let d = a.curve.domain();
+            let [from, to] = [d.min(), d.max()].map(|t| a.curve.point(t, Approach::Above).unwrap());
+            let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let at = [from, to].map(|[x, y, z]| [x + by, y, z]).to_vec();
+            Arc3 {
+                curve: NurbsCurve::new(kv, at, None).unwrap(),
+                ..a
+            }
+        };
+        let seams = [[Some(1.0), None], [None; 2]];
+        let pair = |gap: f64| {
+            let arcs = [
+                along(from(contact), 0.5, 1.0),
+                moved(along(into(contact), 1.0, 1.5), gap),
+                moved(along(from(contact), 0.5, 1.0), 2.0 * gap),
+            ];
+            rim_join(&arcs, seams, 1e-3, &[]).map(|(i, j, _)| (i, j))
+        };
+        assert_eq!(pair(0.75e-3), Some((0, 1)));
+        assert_eq!(pair(0.25e-3), None);
     }
 
     /// Two arcs that meet at one uv, across no seam, join beside an arc that ends there in a node,
