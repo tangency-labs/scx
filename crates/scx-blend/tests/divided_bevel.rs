@@ -18,7 +18,8 @@ use core::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, ChamfersMeet, InsertError, Overflow, Size, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, ChamfersMeet, EdgeOverflow, InsertError, Overflow,
+    Size, blend_with,
 };
 use scx_bodyq::faces_at;
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
@@ -507,6 +508,137 @@ fn refused_on(b: &Brep, asks: &[BlendAsk], e: &InsertError, what: &str) {
         asks.iter().any(|a| a.edges.contains(&edge)),
         "{what}: {e:?}"
     );
+}
+
+/// What is left of the section beside one round of radius `r` in the square corner, higher than the block
+/// and no wider than its top, that rolls on past the bottom edge.
+fn past_bottom(r: f64) -> f64 {
+    let under = |u: f64| 0.5 * (u * (r * r - u * u).max(0.0).sqrt() + r * r * fmath::asin(u / r));
+    800.0 - (r * 20.0 - (under(r) - under(r - 20.0)))
+}
+
+/// Two unlike rounds that use the bevel up, the larger higher than the block, are under `RollPast` the one
+/// round of the larger size that rolls on past the bottom edge (row `PF14577`, issue #5212): cut one after
+/// the other they left 22999.1662 at 22 and 16.5. Under `KeepEdges` that round rests on the edge as before.
+#[test]
+fn two_unlike_rounds_higher_than_the_block_roll_past_as_the_larger() {
+    for line in [Line::None, Line::Across(12.0), Line::Along, Line::AllRound] {
+        for nets in [false, true] {
+            let b = part(line);
+            let b = if nets { as_nets(&b) } else { b };
+            for (r, s) in [
+                (22.0, 16.5),
+                (16.5, 22.0),
+                (20.5, 12.0),
+                (26.0, 20.0),
+                (34.0, 9.0),
+            ] {
+                for proofs in MODES {
+                    let mut asks = rounds(&b, r, s);
+                    for _ in 0..2 {
+                        let what = format!("{line:?} nets {nets} {r}/{s} {proofs:?}");
+                        let roll = BlendOptions {
+                            edge_overflow: EdgeOverflow::RollPast,
+                            ..BlendOptions::default()
+                        };
+                        let got = blended(&b, &asks, &roll, proofs)
+                            .unwrap_or_else(|e| panic!("{what}: {e}"));
+                        let out = &got.done.body;
+                        let (is, want) = (vol(out), past_bottom(r.max(s)) * LONG);
+                        assert!((is - want).abs() < 1e-5, "{what}: {is} {want}");
+                        assert!(clean(out), "{what}");
+                        assert_eq!(out.faces().count(), 6, "{what}");
+                        assert_eq!(smaller(&got), 1, "{what}");
+                        asks.reverse();
+                    }
+                }
+            }
+            // the larger asked on the side's edge comes past the bottom by itself: refused by name
+            let wide = rounds(&b, 9.0, 34.0);
+            for proofs in MODES {
+                let roll = BlendOptions {
+                    edge_overflow: EdgeOverflow::RollPast,
+                    ..BlendOptions::default()
+                };
+                let e = blended(&b, &wide, &roll, proofs).unwrap_err();
+                refused_on(&b, &wide, &e, &format!("{line:?} {nets} {proofs:?}"));
+            }
+            let kept = blended(
+                &b,
+                &rounds(&b, 22.0, 16.5),
+                &BlendOptions::default(),
+                Proofs::Sample,
+            );
+            assert!(
+                (vol(&kept.unwrap().done.body) - 20_940.460_4).abs() < 1e-3,
+                "{line:?} {nets}"
+            );
+        }
+    }
+}
+
+/// The same wherever the outline starts, on a turned body, and on a bevel of another slope: the
+/// body is the one the block drawn without the bevel gets from the larger round.
+#[test]
+fn an_unlike_pair_rolls_past_as_the_corner_drawn_without_the_bevel_does() {
+    let roll = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    let both =
+        |b: &Brep, [top, side]: [Vec<EdgeId>; 2], [r, s]: [f64; 2], want: f64, what: &str| {
+            let asks = [
+                ask(top, Size::Radius(mm(r))),
+                ask(side, Size::Radius(mm(s))),
+            ];
+            let got = blended(b, &asks, &roll, Proofs::Sample);
+            let got = got.unwrap_or_else(|e| panic!("{what}: {e}"));
+            let is = vol(&got.done.body);
+            assert!((is - want).abs() < 1e-5, "{what}: {is} {want}");
+            assert!(clean(&got.done.body), "{what}");
+            assert_eq!(smaller(&got), 1, "{what}");
+        };
+    let five = [[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], TOP, SIDE];
+    for k in 0..5 {
+        let at: Vec<[f64; 2]> = (0..5).map(|i| five[(i + k) % 5]).collect();
+        let b = pulled(&at);
+        let on = [pieces(&b, TOP), pieces(&b, SIDE)];
+        let want = past_bottom(22.0) * LONG;
+        both(
+            &b,
+            on.clone(),
+            [22.0, 16.5],
+            want,
+            &format!("started at {k}"),
+        );
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+        let far = moved(&b, &turn);
+        both(
+            &far,
+            on,
+            [16.5, 22.0],
+            want,
+            &format!("turned, started at {k}"),
+        );
+    }
+    let (w, h, long) = (50.0, 24.0, 36.0);
+    let block = Bevelled {
+        wide: w,
+        high: h,
+        long,
+        across: 5.0,
+        down: 7.0,
+    };
+    let sharp = pulled_by(&[[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], long);
+    for [r, s] in [[26.0_f64, 20.0], [20.0, 26.0], [30.0, 12.0]] {
+        let one = [ask(pieces(&sharp, [0.0, h]), Size::Radius(mm(r.max(s))))];
+        let twin = blended(&sharp, &one, &roll, Proofs::Sample).unwrap();
+        let want = vol(&twin.done.body);
+        for b in [block.cut(&[], 0.0, false), block.cut(&[12.0], 0.0, false)] {
+            let on = block.edges().map(|at| pieces(&b, at));
+            both(&b, on, [r, s], want, &format!("slope {r}/{s}"));
+        }
+    }
 }
 
 /// Rounds wider than the walls too. At 50 the one round of the corner leaves a sliver of the block. From 80

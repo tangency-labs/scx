@@ -68,8 +68,10 @@
 //! two meet as one there too. Read before the rounds that keep an edge are cut each alone
 //! ([`over_far_edge`]): cut so, the first left the second no flat to stand on. Bands that take the flat
 //! exactly are two rounds, there and wherever two bands are read against a flat ([`Fit`]). Under
-//! [`crate::EdgeOverflow::RollPast`] the picks are answered as before, the shape a design drawn with it
-//! has. Not taken where the one ball would have to rest on a far edge of both sides, where a far edge is
+//! [`crate::EdgeOverflow::RollPast`] two unlike rounds that each fit the face beside their own edge are
+//! one of the larger radius that rolls on past the far edge, as one picked at `K` does (row `PF14577`,
+//! [`over`]). Where one is wider by itself than that face, they are refused by name, or, where the face is
+//! narrower than the flat, answered as before, as two of one size are: the shape a design drawn with it has. Not taken where the one ball would have to rest on a far edge of both sides, where a far edge is
 //! picked itself, or in a run of several flats.
 //!
 //! **A run of flats** (row `PF7483`). Where the bands overlap on several flats in a row, each
@@ -152,7 +154,7 @@ use crate::flat::{pay, pay_boundary};
 use crate::kept_first::Walk;
 use crate::plan::Character;
 use crate::runout::{depth_rounding, outward};
-use crate::{Bend, BlendAsk, Chamfer, InsertError, Size};
+use crate::{Bend, BlendAsk, Chamfer, InsertError, Overflow, RollWhy, Size};
 
 /// A narrow flat whose two asked edges are one corner ([`find`]).
 #[derive(Debug, Clone)]
@@ -185,6 +187,8 @@ pub(crate) struct FlatCorner {
 enum FarSide {
     /// Its far edge holds the round.
     Kept,
+    /// The round rolls on past its far edge: for two unlike ones, [`over`] (row `PF14577`).
+    Past,
     /// No side of a corner.
     None,
 }
@@ -242,6 +246,9 @@ pub(crate) struct Lines<'a> {
     /// A flat and the two picks on it whose bands overlap by more than `tol`, and by no more than the
     /// coordinates are known to there ([`Fit::Untold`]).
     untold: Option<(FaceId, [EdgeId; 2])>,
+    /// A flat and two unlike picks on it, the larger first, that are one corner whose round is not built
+    /// ([`Over::Refused`]).
+    unbuilt: Option<(FaceId, [EdgeId; 2])>,
 }
 
 /// What [`Lines`] that are paid for keep: what pays, the splines read, each once, and what ended the read.
@@ -259,6 +266,7 @@ impl<'a> Lines<'a> {
             tol,
             paid: None,
             untold: None,
+            unbuilt: None,
         }
     }
 
@@ -274,6 +282,7 @@ impl<'a> Lines<'a> {
                 ended: None,
             }),
             untold: None,
+            unbuilt: None,
         }
     }
 
@@ -337,8 +346,27 @@ impl<'a> Lines<'a> {
     ///
     /// # Errors
     ///
-    /// [`InsertError::FlatTouch`].
-    fn told(&mut self, turned: impl Fn(EdgeId) -> bool) -> Result<(), InsertError> {
+    /// [`InsertError::FlatTouch`], and [`InsertError::Unrolled`] where the corner's one round is not built.
+    fn told(
+        &mut self,
+        asked: &[EdgeId],
+        turned: impl Fn(EdgeId) -> bool,
+    ) -> Result<(), InsertError> {
+        if let Some((face, edges)) = self.unbuilt.take()
+            && !edges.iter().any(|&e| turned(e))
+        {
+            // picks on two edges that do not meet are a chain each, in the order asked
+            let [edge, with] = edges;
+            let chain = |e: EdgeId| asked.iter().position(|&x| x == e).unwrap_or_default();
+            return Err(InsertError::Unrolled {
+                overflow: Box::new(Overflow::Off {
+                    chain: chain(edge),
+                    edge,
+                    face,
+                }),
+                why: RollWhy::Interacts { chain: chain(with) },
+            });
+        }
         match self.untold.take() {
             Some((face, edges)) if !edges.into_iter().any(turned) => {
                 Err(InsertError::FlatTouch { face, edges })
@@ -522,6 +550,11 @@ pub(crate) fn find(
     let asked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let turned = |e: EdgeId| opts.edge_turns.iter().any(|t| t.edge == e);
     let mut lines = Lines::free(body, tol);
+    let narrow = if opts.edge_overflow == crate::EdgeOverflow::RollPast {
+        FarSide::Past
+    } else {
+        FarSide::None
+    };
     for &e1 in &asked {
         if pick_of(asks, e1).is_none() {
             continue;
@@ -536,10 +569,10 @@ pub(crate) fn find(
                 &asked,
                 flat,
                 e1,
-                (opts.chamfers_meet, FarSide::None),
+                (opts.chamfers_meet, narrow),
                 (resolution.zone().mm(), resolution.xsect().mm()),
             );
-            lines.told(turned)?;
+            lines.told(&asked, turned)?;
             if let Some(found) = found
                 && !found.edges.iter().chain(&found.ends).any(|&e| turned(e))
             {
@@ -879,7 +912,7 @@ pub(crate) fn over_far_edge(
             );
             lines.steps(0)?;
             lines.steps(opts.edge_turns.len())?;
-            lines.told(|e| opts.edge_turns.iter().any(|t| t.edge == e))?;
+            lines.told(&asked, |e| opts.edge_turns.iter().any(|t| t.edge == e))?;
             let Some(found) = found.filter(|f| f.far) else {
                 continue;
             };
@@ -1166,6 +1199,51 @@ impl Beside {
     }
 }
 
+/// What two unlike rounds on a flat are that roll past a far edge ([`over`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Over {
+    /// Each is cut as it was asked: one of them runs past the far edge of a face narrower than the flat by
+    /// itself, or they are no corner within reach.
+    AsAsked,
+    /// One round of the larger radius: each asked one fits the face beside its own edge, and only the
+    /// corner's runs past a far edge.
+    Larger,
+    /// One round too, which is not built: an asked one is wider by itself than the face beside it, and that
+    /// face no narrower than the flat.
+    Refused,
+}
+
+/// Reads [`Over`] off the faces beside a flat `w` wide, `short` where the corner's round comes past a
+/// side's far edge; `leans` where the two sides meet sharper than a right angle. `None` where a line of
+/// them is not read.
+fn over(
+    lines: &mut Lines<'_>,
+    sides: &[Beside; 2],
+    short: [bool; 2],
+    (w, leans): (f64, bool),
+    strip: Strip<'_>,
+) -> Option<Over> {
+    // the walls of a rib, which may meet far outside the part
+    if short == [true; 2] && leans {
+        return Some(Over::AsAsked);
+    }
+    let mut out = Over::Larger;
+    for s in sides {
+        let foot = s.at + s.on_side * s.rolled;
+        if s.holds(lines, strip, foot)? {
+            continue;
+        }
+        out = Over::Refused;
+        // (a face with more than one line in the way has no one width, and is not called narrow)
+        if let Some((_, far)) = s.far(lines, strip, foot)
+            && s.on_side.dot(far.at - s.at) < w
+        {
+            return Some(Over::AsAsked);
+        }
+    }
+    Some(out)
+}
+
 /// [`find`] at one flat `flat` of asked edge `e1`.
 fn flat_at(
     lines: &mut Lines<'_>,
@@ -1247,6 +1325,7 @@ fn flat_at(
     let (ha, hb) = (0.0, n_b.dot(q2 - q1));
     let k = at(ha, hb);
     let mut far = None;
+    let mut unbuilt = false;
     let blend = match (p1, p2) {
         (Pick::Round(r1), Pick::Round(r2)) => {
             // the two rounds' bands on the flat overlap: they cannot be cut side by side
@@ -1286,21 +1365,36 @@ fn flat_at(
             }
             if short.contains(&true) {
                 // a side is narrower than the round (row PF13149): one ball rests on one far edge
-                if narrow == FarSide::None {
-                    return None;
-                }
                 let [a, b] = &sides;
                 let mut on = |i: usize, s: &Beside, o: &Beside| {
                     short.get(i) == Some(&true)
                         && s.rests(lines, o, asked, (flat, n_f, q1, w), (x, r, rounding), strip)
                             == Some(true)
                 };
-                far = match [on(0, a, b), on(1, b, a)] {
-                    [true, false] => Some(e1),
-                    [false, true] => Some(e2),
-                    _ => return None,
-                };
-            } else if fit == Fit::Untold {
+                match narrow {
+                    FarSide::None => return None,
+                    FarSide::Kept => {
+                        far = match [on(0, a, b), on(1, b, a)] {
+                            [true, false] => Some(e1),
+                            [false, true] => Some(e2),
+                            _ => return None,
+                        };
+                    }
+                    // rolled past: what the two unlike rounds are, by the widths beside the flat (row PF14577)
+                    FarSide::Past => {
+                        if run.flats.len() > 1 || (r1 - r2).abs() <= tol {
+                            return None;
+                        }
+                        let leans = n_a.dot(n_b) < -tol;
+                        match over(lines, &sides, short, (w, leans), strip)? {
+                            Over::AsAsked => return None,
+                            Over::Larger => {}
+                            Over::Refused => unbuilt = true,
+                        }
+                    }
+                }
+            }
+            if far.is_none() && fit == Fit::Untold {
                 lines.untold = Some((flat, [e1, e2]));
                 return None;
             }
@@ -1367,6 +1461,14 @@ fn flat_at(
         {
             return None;
         }
+    }
+    if unbuilt {
+        let larger_first = match blend {
+            Corner::Round { r1, r2 } if r2 > r1 => [e2, e1],
+            _ => [e1, e2],
+        };
+        lines.unbuilt = Some((flat, larger_first));
+        return None;
     }
     let straight = ends.iter().all(|&e| lines.of(e).is_some());
     let removed = Removed {
@@ -2403,7 +2505,7 @@ pub(crate) fn off_untold(
     // the first ask that names each edge, read where a chain asks for it
     let mut named: BTreeMap<EdgeId, usize> = BTreeMap::new();
     for o in plan.overflows() {
-        let crate::Overflow::Off { edge, .. } = *o else {
+        let Overflow::Off { edge, .. } = *o else {
             continue;
         };
         pay(1, budget, cx.stop)?;

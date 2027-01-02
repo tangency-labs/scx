@@ -909,6 +909,26 @@ fn rolling_past_is_as_it_was() {
     }
 }
 
+/// So do two unlike ones there (row `PF14577`): the one on the narrow face, shorter than the flat, runs past
+/// that face's far edge by itself. The volumes are those built before that row.
+#[test]
+fn rolling_past_a_narrow_face_keeps_two_unlike_rounds() {
+    let solid = part(&outline(B, D), false);
+    for (r, s, want) in [
+        (9.0, 7.0, 12_408.084_4),
+        (9.0, 5.0, 12_409.069_7),
+        (12.0, 9.0, 12_392.375_7),
+    ] {
+        let picks = [(upright(&solid, C), r), (upright(&solid, B), s)];
+        for picks in [picks, [picks[1], picks[0]]] {
+            let made = rounded(&solid, &picks, EdgeOverflow::RollPast, Proofs::Sample).unwrap();
+            let is = vol(&made.body);
+            assert!((is - want).abs() < 1e-4, "{r}/{s}: {is}");
+            assert_eq!(made.body.faces().len(), 9, "{r}/{s}");
+        }
+    }
+}
+
 /// A pick far away changes nothing at the corner, nor does the mirrored part.
 #[test]
 fn a_distant_pick_and_a_mirror_change_nothing() {

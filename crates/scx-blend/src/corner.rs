@@ -1160,6 +1160,9 @@ pub enum EdgeOverflow {
     /// with the face beyond (the older result, the crease trim of row `BL36c`).
     /// A ball's round in a ring groove keeps its torus, cut at the flat faces past the groove's
     /// rim, up to the size that reaches a corner of that rim (row `PF6362`).
+    /// Two unlike rounds on the long edges of a narrow flat that use it up, each no wider than the face beside
+    /// its own edge, are one round of the larger size, rolled past as one at the corner without the flat is
+    /// (row `PF14577`).
     RollPast,
     /// [`Self::KeepEdges`] as a request of several edges reads it: the rounds that keep an outer far edge
     /// are cut first (row `PF7336`) and any other is rolled past, but the rim of a ring groove a ball
