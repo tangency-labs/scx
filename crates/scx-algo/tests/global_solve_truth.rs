@@ -231,6 +231,61 @@ fn a_point_ties_with_a_range_s_start_in_both_orders_of_adding() {
     }
 }
 
+/// Two parameters whose difference is at the edge of the tie's band, inside it by the scale of the
+/// one and outside by the scale of the other, tie in both orders of adding: the point stands first,
+/// by its second parameter or as a point. So it is for the first parameter, for the next one that
+/// settles a tie, and on both sides of zero.
+#[test]
+fn the_band_of_a_tie_is_the_same_whichever_is_added_first() {
+    use SortKey::{ByAllParameters, ByFirstParameter};
+    let u = Contact::Unclassified;
+    let lone = |p: [f64; 2]| -> Sol { Solution::point(1e-9, p).with_objects([Some(Obj)]) };
+    let long = |s: [f64; 2], e: [f64; 2]| range2(5e-6, s, 5e-6, e, u);
+    let off = 1.499_999_25e-6;
+    let cases = [
+        // (key, range, point, whether the point stands first)
+        (
+            ByAllParameters,
+            long([-0.5, 2.0], [-0.49, 1.0]),
+            lone([-0.499_998_500_000_75, 0.0]),
+            true,
+        ),
+        (
+            ByFirstParameter,
+            long([0.0, 2.0], [0.01, 1.0]),
+            lone([1e-12, 0.0]),
+            true,
+        ),
+        // the second parameters tie as well, so the first that differs at all decides
+        (
+            ByAllParameters,
+            long([0.0, -0.5], [0.01, -1.0]),
+            lone([-1e-9, -0.5 + off]),
+            true,
+        ),
+        (
+            ByAllParameters,
+            long([0.0, 0.5], [0.01, 1.0]),
+            lone([1e-9, 0.5 - off]),
+            false,
+        ),
+    ];
+    for (k, (key, long, lone, point_first)) in cases.into_iter().enumerate() {
+        for pair in [[long, lone], [lone, long]] {
+            let mut acc = Accumulator::new(SolveOptions::new(Operation::Intersect, 0.0));
+            for s in &pair {
+                acc.add_sorted(s, key, Join::Touching);
+            }
+            let want = if point_first {
+                [lone, long]
+            } else {
+                [long, lone]
+            };
+            assert_eq!(acc.solutions(), want, "{k} {:?}", pair[0].kind());
+        }
+    }
+}
+
 /// Two tight points in one range make three parts in every order of adding, also where both
 /// points stand before the range: the part that the first point becomes holds the second.
 #[test]
