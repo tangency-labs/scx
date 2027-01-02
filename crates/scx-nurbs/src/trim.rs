@@ -84,6 +84,33 @@ impl<const D: usize> NurbsCurve<D> {
         }
     }
 
+    /// Which control points [`NurbsCurve::trimmed`] keeps over `[a, b]`, for `a < b` in the domain,
+    /// where neither cut inserts a knot: each end is the domain's or a knot of multiplicity `p`.
+    /// `None` where a cut inserts one, so that the piece has points of its own.
+    // perf: four binary searches and no copy, however long the curve.
+    pub(crate) fn uncut_points(&self, a: f64, b: f64) -> Option<core::ops::Range<usize>> {
+        let (p, knots, domain) = (self.degree(), self.knots(), self.domain());
+        // The indices of the copies of `u`, when there are enough of them.
+        let copies = |u: f64| {
+            let (first, after) = (
+                knots.partition_point(|&k| k < u),
+                knots.partition_point(|&k| k <= u),
+            );
+            (after - first >= p).then_some((first, after))
+        };
+        let from = if a > domain.min() {
+            copies(a)?.1.checked_sub(p + 1)?
+        } else {
+            0
+        };
+        let to = if b < domain.max() {
+            copies(b)?.0
+        } else {
+            self.points().len()
+        };
+        Some(from..to)
+    }
+
     /// The same curve on end knots of multiplicity `p + 1`, so it starts and ends at its
     /// first and last control points; the curve, cloned, when it is clamped already.
     ///
@@ -393,4 +420,43 @@ fn zip<const D: usize>(a: [f64; D], b: [f64; D], f: impl Fn(f64, f64) -> f64) ->
         *o = f(*o, y);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The points a cut keeps are the trimmed curve's to the bit, for every pair of knots: the
+    /// domain's ends (clamped or not) and knots of full multiplicity, and none where a cut inserts.
+    #[test]
+    fn the_points_an_uncut_range_names_are_the_trimmed_curves() {
+        let joints = [1.0, 1.0, 1.0, 2.0, 3.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let ends = [
+            ([0.0; 4], [6.0; 4]),
+            ([-2.0, -1.0, 0.0, 0.0], [6.0, 6.0, 7.0, 7.0]),
+        ];
+        for (low, high) in ends {
+            let knots: Vec<f64> = low.into_iter().chain(joints).chain(high).collect();
+            let kv = KnotVector::new(3, knots).unwrap();
+            let n = kv.point_count();
+            let points: Vec<[f64; 2]> = (0..n).map(|i| [i as f64, (i * i % 7) as f64]).collect();
+            let weights: Vec<f64> = (0..n).map(|i| 1.0 + (i % 3) as f64 * 0.3).collect();
+            let curves = [
+                NurbsCurve::new(kv.clone(), points.clone(), None),
+                NurbsCurve::from_homogeneous(kv, points, weights),
+            ];
+            for c in curves.map(Result::unwrap) {
+                let at: Vec<(f64, usize)> = c.knot_vector().breakpoints().collect();
+                for (i, &(a, _)) in at.iter().enumerate() {
+                    for &(b, _) in &at[i + 1..] {
+                        let want = c.trimmed(Extent1d::new(a, b).unwrap()).unwrap();
+                        let own = c.uncut_points(a, b).map(|own| &c.points()[own]);
+                        let inserts = a == 2.0 || b == 2.0;
+                        let want = (!inserts).then_some(want.points());
+                        assert_eq!(own, want, "[{a}, {b}]");
+                    }
+                }
+            }
+        }
+    }
 }
