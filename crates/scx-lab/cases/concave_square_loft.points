@@ -640,7 +640,7 @@ point seams_base
   expect truth 5044.942292048 tol 0.001 bug loft-leave-creases-circles
 
 point seams_base_nurbs
-  note NURBS twin of seams_base: Failure: scx refuses the twin (trace_rail) where it builds the analytic input's round in Sample. The pin rounds its own loft, off the angles (docs/12 loft-leave-creases-circles).
+  note NURBS twin of seams_base: V as there. scx is 1.2e-5 over V in Sample, with its analytic twin's counts (18 faces, 40 edges) and its steps left unproven. Refused before (trace_rail, then blend_rib from PF12388). The pin rounds its own loft, off the angles (docs/12 loft-leave-creases-circles).
   row PF7249
   mode sample
   param a0 15.0
@@ -658,14 +658,10 @@ point seams_base_nurbs
   param start 0.0
   param top 0.0
   pin {"area":1680.574282104263,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5496.45592955912}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
-  wrong pin
-  twin scx PF7249 verdict right=analytic
-  equivalence required the round exists on either input: the NURBS images are the same faces, so a refusal of them is no answer
+  expect truth 5044.942292048 tol 0.001 bug loft-leave-creases-circles
 
 point design_base
-  note The design (split, seams r2) with the base outline r1. V: that of the whole sides (as at seams_base), for a side drawn in two is one curve (issue 1497). scx is 1.1e-5 under V in Sample, 26 faces, 60 edges against 56 (PF6130); Prove refuses (trace_rail, PF8711). The pin: BlendFailed.
+  note The design (split, seams r2) with the base outline r1. V: that of the whole sides (as at seams_base), for a side drawn in two is one curve (issue 1497). scx is 1.2e-5 over V in Sample, 26 faces, 60 edges against 56 (PF6130); Prove refuses (trace_rail, PF8711). The pin: BlendFailed.
   row PF6129
   mode sample
   param a0 15.0
@@ -686,7 +682,7 @@ point design_base
   expect truth 5044.942292048 tol 0.001 bug loft-leave-creases-circles
 
 point design_base_nurbs
-  note NURBS twin of design_base: Failure: scx refuses the twin (trace_rail) where it builds the analytic input's round in Sample. The pin refuses too from 0b976da3bc (BlendFailed); before, it rounded its own loft, off the angles.
+  note NURBS twin of design_base: V as there. scx is 1.2e-5 over V in Sample, with its analytic twin's counts (26 faces, 60 edges) and its steps left unproven. Refused before (trace_rail, then blend_rib from PF12388). The pin refuses too from 0b976da3bc (BlendFailed); before, it rounded its own loft, off the angles.
   row PF7249
   mode sample
   param a0 15.0
@@ -704,10 +700,7 @@ point design_base_nurbs
   param start 0.0
   param top 0.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":2,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
-  twin scx PF7249 verdict right=analytic
-  equivalence required the round exists on either input: the NURBS images are the same faces, so a refusal of them is no answer
+  expect truth 5044.942292048 tol 0.001 bug loft-leave-creases-circles
 
 point limited_sag2
   note The swell limited at sag 2: the limit asks nothing, so the loft is the default one. V as at loft_unsplit: the wall that holds the asked angles all along both ends, integrated apart from both kernels. The pin, which has no limit: 5602.154432, off the angles.

@@ -17,21 +17,22 @@
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
+use scx_base::error::ErrorKind;
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean_all};
 use scx_brep::op::{Cx, NoTrace, Outcome, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_make::{
-    Motion, Route, Span, SweepSolidError, SweepSolidRefusal, Swept, block, cone, cylinder, extrude,
-    sphere, sweep_solid,
+    MakeError, MeetingFault, Motion, Route, Span, SweepSolidError, SweepSolidRefusal, Swept,
+    Unsupported, block, cone, cylinder, extrude, sphere, sweep_solid,
 };
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{Region, RegionBooleanError, Segment};
 
 fn doc() -> Document {
     Document::default()
@@ -731,4 +732,56 @@ fn a_face_bounded_by_an_ellipse_slides_along_its_cylinder() {
         scx_surface::Surface::Cylinder(c) => (c.radius().mm() - 1.0).abs() < 1e-12,
         _ => false,
     }));
+}
+
+/// The error of a planar Boolean is of one kind in each error that holds it. Only pieces that do
+/// not close are a defect: a meet that is not settled and a curve that is not taken are valid input
+/// that is not supported.
+#[test]
+fn a_planar_booleans_error_has_one_kind_in_each_error_that_holds_it() {
+    for (cause, kind) in [
+        (RegionBooleanError::Undecided, ErrorKind::Unsupported),
+        (
+            RegionBooleanError::Exhausted(Exhausted { limit: 3 }),
+            ErrorKind::Exhausted,
+        ),
+        (RegionBooleanError::Stopped, ErrorKind::Cancelled),
+        (RegionBooleanError::Defect, ErrorKind::Defect),
+        (RegionBooleanError::GeneralCurve, ErrorKind::Unsupported),
+        (
+            RegionBooleanError::TouchAtResolution,
+            ErrorKind::Unsupported,
+        ),
+        (RegionBooleanError::Pinched, ErrorKind::Unsupported),
+    ] {
+        assert_eq!(MeetingFault::Planar(cause).kind(), kind, "{cause:?}");
+        for held in [
+            Unsupported::RegionUnion,
+            Unsupported::EndsOverlap,
+            Unsupported::BendCut,
+        ] {
+            let e = MakeError::Unsupported(held(cause));
+            assert_eq!(e.kind(), kind, "{e:?}");
+        }
+        assert_eq!(SweepSolidError::Planar(cause).kind(), kind, "{cause:?}");
+    }
+}
+
+/// The error of a planar Boolean is the source of each [`MakeError`] that holds it.
+#[test]
+fn a_planar_booleans_error_is_the_source_of_each_error_that_holds_it() {
+    let cause = RegionBooleanError::Undecided;
+    for held in [
+        Unsupported::RegionUnion,
+        Unsupported::EndsOverlap,
+        Unsupported::BendCut,
+    ] {
+        let e = MakeError::Unsupported(held(cause));
+        let source = core::error::Error::source(&e);
+        assert_eq!(
+            source.and_then(|s| s.downcast_ref::<RegionBooleanError>()),
+            Some(&cause),
+            "{e:?}"
+        );
+    }
 }

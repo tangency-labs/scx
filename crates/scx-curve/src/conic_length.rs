@@ -187,16 +187,6 @@ pub(crate) fn ellipse_route(a: f64, b: f64, range: Extent1d, width: f64) -> Elli
     }
 }
 
-/// `x * x`, rounded outward, never below 0.
-fn square(x: Ivl) -> Ivl {
-    let s = x.mul_ulp(x);
-    if x.lo <= 0.0 && 0.0 <= x.hi {
-        Ivl::new(0.0, s.hi)
-    } else {
-        s
-    }
-}
-
 impl Pieces for Conic {
     fn piece(&self, t1: f64, t2: f64) -> Option<PieceBracket> {
         if !(t1 < t2 && t1.is_finite() && t2.is_finite()) {
@@ -222,12 +212,12 @@ impl Pieces for Conic {
         let (s_h, t_m, ends, speed) = match *self {
             Self::Ellipse { a, b } => {
                 let (a, b) = (a.abs(), b.abs());
-                let (aa, bb) = (square(Ivl::from(a)), square(Ivl::from(b)));
+                let (aa, bb) = (Ivl::from(a).square_ulp(), Ivl::from(b).square_ulp());
                 let (s_h, _) = h.sin_cos();
                 let (sm, cm) = m.sin_cos();
                 let t_m = aa
-                    .mul_ulp(square(sm))
-                    .add_ulp(bb.mul_ulp(square(cm)))
+                    .mul_ulp(sm.square_ulp())
+                    .add_ulp(bb.mul_ulp(cm.square_ulp()))
                     .sqrt();
                 let cross = Ivl::from(a).mul_ulp(Ivl::from(b)).mul_ulp(s_h);
                 let dot = |t: Ivl| {
@@ -248,12 +238,12 @@ impl Pieces for Conic {
                 // `a^2 tanh t tanh m + b^2`, the cross product `ab sinh h` over the same, so
                 // nothing is squared past `cosh t` (finite to `|t|` near 710, not 355)
                 let (a, b) = (a.abs(), b.abs());
-                let (aa, bb) = (square(Ivl::from(a)), square(Ivl::from(b)));
+                let (aa, bb) = (Ivl::from(a).square_ulp(), Ivl::from(b).square_ulp());
                 let (s_h, _) = h.sinh_cosh();
                 let (sm, cm) = m.sinh_cosh();
                 let tanh = |(st, ct): (Ivl, Ivl)| st.div_ulp(ct);
                 let speed = |(st, ct): (Ivl, Ivl)| {
-                    ct.mul_ulp(aa.mul_ulp(square(tanh((st, ct)))).add_ulp(bb).sqrt())
+                    ct.mul_ulp(aa.mul_ulp(tanh((st, ct)).square_ulp()).add_ulp(bb).sqrt())
                 };
                 let (e1, e2) = (i1.sinh_cosh(), i2.sinh_cosh());
                 let ab_sinh_h = Ivl::from(a).mul_ulp(Ivl::from(b)).mul_ulp(s_h);
@@ -269,7 +259,7 @@ impl Pieces for Conic {
             Self::Parabola { f } => {
                 let two_f = Ivl::from(2.0 * f.abs());
                 let one = Ivl::from(1.0);
-                let speed_at = |t: Ivl| two_f.mul_ulp(square(t).add_ulp(one).sqrt());
+                let speed_at = |t: Ivl| two_f.mul_ulp(t.square_ulp().add_ulp(one).sqrt());
                 // `T` scaled by `1 / 2F`: the ratio of cross to dot is the same
                 let dot = |t: Ivl| t.mul_ulp(m).add_ulp(one);
                 let far = if t1.abs() > t2.abs() { i1 } else { i2 };
@@ -292,7 +282,10 @@ impl Pieces for Conic {
             _ => None,
         }
         .map(|tan| {
-            let sec = Ivl::from(1.0).add_ulp(square(Ivl::from(tan))).sqrt().hi;
+            let sec = Ivl::from(1.0)
+                .add_ulp(Ivl::from(tan).square_ulp())
+                .sqrt()
+                .hi;
             (Ivl::from(chord.hi).mul_ulp(Ivl::from(sec)).hi, sec)
         });
         let rounding = chord.hi - chord.lo;

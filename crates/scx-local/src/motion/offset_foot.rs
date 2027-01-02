@@ -7,7 +7,8 @@
 //! that go different ways. A translation steps off a round on an outside edge; an offset never does.
 //!
 //! A round stored as a net is read as the cylinder or torus it is, for the question alone, so a part and its
-//! spline copy get one answer.
+//! spline copy get one answer. So is a flat stored as a net of any degree, where rounds are looked for that an
+//! offset would tear.
 
 use std::collections::BTreeSet;
 
@@ -17,7 +18,7 @@ use scx_brep::{Brep, Face, FaceId};
 use scx_num::budget::Budget;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
-use scx_surface::Surface;
+use scx_surface::{RecognizeKinds, Surface, recognize_kinds};
 
 use super::unread::pay;
 use super::{foot, touches_blend};
@@ -73,7 +74,13 @@ pub(super) fn one_way(
         }
         way = way.or(Some(by));
     }
-    let torn = touches_blend(at, (moved, &BTreeSet::new()), (&[], false), budget, cx)?;
+    let torn = touches_blend(
+        at,
+        (moved, &BTreeSet::new(), &BTreeSet::new()),
+        (&[], false),
+        budget,
+        cx,
+    )?;
     let torn: BTreeSet<FaceId> = torn.into_iter().collect();
     let inside = foot::all_inside(at, moved, &torn, budget, cx)?;
     Ok(way.filter(|_| inside))
@@ -91,13 +98,28 @@ pub(super) fn torn_on_nets(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
-    let Some(read) = read_beside(body, moved, budget, cx)? else {
+    let nets = nets_beside(body, moved, budget, cx)?;
+    let read = read_as_rounds(body, &nets, budget, cx)?;
+    let at = read.as_ref().unwrap_or(body);
+    // A flat face may be stored as a net of any degree and any number of points, which the reading leaves a net.
+    let mut flat: BTreeSet<FaceId> = BTreeSet::new();
+    for &f in &nets {
+        pay(budget, cx.stop)?;
+        if let Some(s @ Surface::Nurbs(net)) = at.face(f).map(Face::surface)
+            && let accuracy = cx.doc.resolution().zone_accuracy()
+            && let (over, kind) = (net.domain(), RecognizeKinds::Plane)
+            && recognize_kinds(s, &over, accuracy, kind, budget, cx.stop)?.is_some()
+        {
+            flat.insert(f);
+        }
+    }
+    if read.is_none() && flat.is_empty() {
         return Ok(Vec::new());
-    };
+    }
     // (a round grown itself keeps its tangent walls)
-    let round = |f: &FaceId| read.face(*f).and_then(outward).is_none();
+    let round = |f: &FaceId| !flat.contains(f) && at.face(*f).and_then(outward).is_none();
     let still: BTreeSet<FaceId> = moved.iter().copied().filter(round).collect();
-    touches_blend(&read, (moved, &still), (&[], false), budget, cx)
+    touches_blend(at, (moved, &still, &flat), (&[], false), budget, cx)
 }
 
 /// `body` with its nets read as the surfaces they are, where one of `moved` or a face beside one is a net;
@@ -108,6 +130,17 @@ fn read_beside(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Brep>, LocalError> {
+    let nets = nets_beside(body, moved, budget, cx)?;
+    read_as_rounds(body, &nets, budget, cx)
+}
+
+/// Those of `moved` and of the faces beside them that are nets.
+fn nets_beside(
+    body: &Brep,
+    moved: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<BTreeSet<FaceId>, LocalError> {
     let mut nets: BTreeSet<FaceId> = BTreeSet::new();
     for &m in moved {
         for u in body.face(m).ok_or_else(|| absent(m.into()))?.uses() {
@@ -119,10 +152,21 @@ fn read_beside(
             );
         }
     }
+    Ok(nets)
+}
+
+/// `body` with its nets read as the surfaces they are, `nets` as rounds too; `None` where there are none, or
+/// none is read.
+fn read_as_rounds(
+    body: &Brep,
+    nets: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, LocalError> {
     if nets.is_empty() {
         return Ok(None);
     }
-    with_rounds(body, &nets, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(|e| match e {
+    with_rounds(body, nets, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(|e| match e {
         BooleanError::Cancelled => LocalError::Stopped,
         e => LocalError::Boolean(e),
     })

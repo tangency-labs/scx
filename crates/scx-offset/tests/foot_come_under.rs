@@ -487,6 +487,53 @@ fn looking_for_a_hanging_foot_is_paid_for() {
     assert!(many < 5 * few, "{few} {many}");
 }
 
+/// A post on a plate with a bevel between, and behind the plate's end the same face of the bevel runs on down past the
+/// plate's top. Where the side of the plate moves in by 5, its top goes whole and the bevel would hang over by 1. The face
+/// of the bevel divided at the plate's end, with no material moved, is the same foot. Both are refused and named.
+#[test]
+fn a_bevel_that_runs_on_down_behind_its_plate_is_named() {
+    let along = |section: &[[f64; 2]], from: f64, to: f64| {
+        let on = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        extrude_in(&on, polygon(section), Vec::new(), from, to)
+    };
+    let plate = [
+        [0.0, 3.0],
+        [11.0, 3.0],
+        [11.0, 6.0],
+        [7.0, 6.0],
+        [5.0, 8.0],
+        [5.0, 12.0],
+        [0.0, 12.0],
+    ];
+    let behind = [
+        [0.0, 3.0],
+        [10.0, 3.0],
+        [5.0, 8.0],
+        [5.0, 12.0],
+        [0.0, 12.0],
+    ];
+    let over = extrude_in(
+        &frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        polygon(&[[-30.0, -15.0], [20.0, 35.0], [-30.0, 35.0]]),
+        Vec::new(),
+        -50.0,
+        50.0,
+    );
+    let whole = union(&along(&plate, 0.0, 20.0), &along(&behind, -10.0, 0.0));
+    let whole = cut(&whole, &over);
+    assert!(rel(vol(&whole), 6_709.0 / 6.0) < 1e-12);
+    let bevel = [6.0, -3.0, 7.0];
+    let parted = divided(&whole, &[bevel], &[([0.0; 3], [0.0, 1.0, 0.0])]);
+    for part in [&whole, &parted] {
+        let (foot, side) = (face_at(part, bevel), face_at(part, [11.0, -5.0, 4.5]));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for made in three_ways_of(part, side, -5.0, proofs) {
+                assert_eq!(made.map(|b| vol(&b)), Err(Some(foot)), "{proofs:?}");
+            }
+        }
+    }
+}
+
 /// The section (x, z) along y from -40 to 40.
 fn along_y(section: &[[f64; 2]]) -> Brep {
     let on = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
@@ -518,8 +565,9 @@ const FALLING: [[f64; 2]; 4] = [[40.0, -1.46], [3.0, 9.64], [1.2, 10.0], [-40.0,
 /// ends at the far one, as a foot does, but it meets the lip from behind: nothing hangs. Volumes by hand: the block, less the hollow with the
 /// wall run through, less the triangle behind the lip by the ceiling's height over its centre. A bevel along
 /// an edge of the hollow's floor, 0.5 mm2 in section, is a blend: it stays, and takes nothing from the lip.
-/// The face offset of the planes lets the wall run on to the far slanted wall instead, the first one used up and no
-/// lip left (issue #4255): more by the triangle. On spline copies it leaves the lip as the others do.
+/// As before there was a choice past an end, the face offset of the planes lets the wall run on to the far slanted wall
+/// instead, the first one used up and no lip left (issue #4255): more by the triangle. On spline copies it leaves the
+/// lip as the others do, and as all of them do by default.
 #[test]
 fn a_flat_lip_in_a_hollow_is_no_foot_left_hanging() {
     // a ledge of the ceiling, 2 lower from x = -5 on: 7 x 6.5 x 2 less hollow
@@ -545,11 +593,20 @@ fn a_flat_lip_in_a_hollow_is_no_foot_left_hanging() {
                 let local = under(proofs, |cx| scx_local::move_faces(part, &[wall], by, cx));
                 let asks = [(wall, mm(d))];
                 let offset = under(proofs, |cx| offset_faces(part, &asks, Join::Extend, cx));
+                let past = scx_local::PastEnd::AsBefore;
+                let saved = under(proofs, |cx| {
+                    scx_offset::offset_faces_with(part, &asks, Join::Extend, past, cx)
+                });
                 let run_on = if kind == "part" { want + behind } else { want };
                 for (how, want, made) in [
                     (
-                        "offset",
+                        "saved offset",
                         run_on,
+                        saved.map(|m| m.body).map_err(|e| format!("{e:?}")),
+                    ),
+                    (
+                        "offset",
+                        want,
                         offset.map(|m| m.body).map_err(|e| format!("{e:?}")),
                     ),
                     (

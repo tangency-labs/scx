@@ -2,6 +2,9 @@
 //! Offset Face and the direct move on bodies of planes, the face taken past the floor of a hole in it (row PF8476)
 //! or the top of a boss on it (row PF8492). The floor or the top goes along, so no post is left
 //! under a hole and no pit over a boss. The volumes are by hand, from the sections' areas.
+//!
+//! These hold what a saved move does past an end ([`scx_local::PastEnd::AsBefore`]): what a hole holds goes along. By default it stays
+//! (Brett's D211 and D212, `stops_at_an_end.rs`).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -16,7 +19,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_offset::{Join, OffsetError, direct, offset_faces_with};
 use scx_surface::Surface;
 
 pub(crate) fn mm(x: f64) -> Length {
@@ -137,11 +140,15 @@ pub(crate) fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
     let to: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         run(proofs, |cx| {
-            let made = offset_faces(b, &to, Join::Extend, cx).unwrap().body;
+            let made = offset_faces_with(b, &to, Join::Extend, scx_local::PastEnd::AsBefore, cx)
+                .unwrap()
+                .body;
             holds(&made, volume, &format!("offset {asks:?}"), cx);
             if let &[(f, d)] = asks {
                 let by = Motion::Offset(mm(d));
-                let made = direct::move_faces(b, &[f], by, cx).unwrap().body;
+                let made = direct::move_faces_with(b, &[f], by, scx_local::PastEnd::AsBefore, cx)
+                    .unwrap()
+                    .body;
                 holds(&made, volume, &format!("direct {asks:?}"), cx);
             }
         });
@@ -183,10 +190,24 @@ fn a_cup_and_a_block_with_a_hole_are_one_shape() {
             let (f, by) = (top(b, 10.), mm(-by));
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let offset = run(proofs, |cx| {
-                    offset_faces(b, &[(f, by)], Join::Extend, cx).err()
+                    offset_faces_with(
+                        b,
+                        &[(f, by)],
+                        Join::Extend,
+                        scx_local::PastEnd::AsBefore,
+                        cx,
+                    )
+                    .err()
                 });
                 let direct = run(proofs, |cx| {
-                    direct::move_faces(b, &[f], Motion::Offset(by), cx).err()
+                    direct::move_faces_with(
+                        b,
+                        &[f],
+                        Motion::Offset(by),
+                        scx_local::PastEnd::AsBefore,
+                        cx,
+                    )
+                    .err()
                 });
                 for said in [offset, direct] {
                     assert!(
@@ -502,11 +523,25 @@ pub(crate) fn refused(b: &Brep, z: f64, by: f64) {
     let (f, by) = (top(b, z), mm(by));
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let offset = run(proofs, |cx| {
-            offset_faces(b, &[(f, by)], Join::Extend, cx).err()
+            offset_faces_with(
+                b,
+                &[(f, by)],
+                Join::Extend,
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+            .err()
         });
         names(offset.as_ref(), f);
         let moved = run(proofs, |cx| {
-            direct::move_faces(b, &[f], Motion::Offset(by), cx).err()
+            direct::move_faces_with(
+                b,
+                &[f],
+                Motion::Offset(by),
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+            .err()
         });
         names(moved.as_ref(), f);
     }
@@ -531,7 +566,13 @@ fn raised(b: &Brep, by: f64, volume: Option<f64>) {
     let f = top(b, 20.);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         run(proofs, |cx| {
-            let made = direct::move_faces(b, &[f], Motion::Offset(mm(by)), cx);
+            let made = direct::move_faces_with(
+                b,
+                &[f],
+                Motion::Offset(mm(by)),
+                scx_local::PastEnd::AsBefore,
+                cx,
+            );
             let what = format!("{by} {proofs:?}");
             if let Some(volume) = volume {
                 return holds(&made.unwrap().body, volume, &what, cx);

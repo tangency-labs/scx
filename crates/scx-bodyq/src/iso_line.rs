@@ -27,6 +27,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::eft::fma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath::sin_cos;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, norm3_upper, round_down, round_up};
@@ -280,14 +281,8 @@ fn shared_extent(body: &Brep, trims: &Trims<'_>) -> Result<Extent2d, BodyqError>
 /// The diagonal of the box round the body's vertices, 1 for none (SolidCraft's `Body::size`
 /// of a B-rep body).
 fn vertex_size(body: &Brep) -> f64 {
-    let mut lo = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-    let mut hi = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for v in body.vertices() {
-        let p = v.point();
-        lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
-        hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
-    }
-    let d = (hi - lo).length();
+    let d = Extent3d::hull(body.vertices().map(scx_brep::Vertex::point))
+        .map_or(0.0, |b| b.size().length());
     if d.is_finite() && d > 0.0 { d } else { 1.0 }
 }
 

@@ -18,8 +18,12 @@
 //! that run on into each other.
 //!
 //! **Decided before the blend** ([`ahead`]). A strip is a face of one loop beside one asked
-//! edge, none of its others asked, with a crease as above nearer the edge's middle than the
-//! flat contact would be. One of the edges beside a strip is neither a line nor a circle: the
+//! edge, none of its others asked, with a crease as above that crosses the section at the edge's
+//! middle, on the face's side of the edge and nearer than the flat contact would be. A crease
+//! that only comes near the middle does not make a strip: the one that ends at the edge's own
+//! end is within a large enough ball's reach of the middle, and runs away behind it. One that
+//! crosses within a resolution of where the flat contact would be makes none either: no side is
+//! told there, and the body stays as it is. One of the edges beside a strip is neither a line nor a circle: the
 //! round along those runs past the crease in closed form ([`crate::crease`]). On the body
 //! without the strips the ball is solved along each new edge ([`crate::trace::contacts_at`])
 //! and [`passes`] must show, at each section, that
@@ -29,7 +33,10 @@
 //!   corner than the face beyond run on, and the ball can cut it on its way there;
 //! - the strip ends short of the contact, and lies beside the sections read;
 //! - the contact is one the face beyond had before. Only at the edge's ends may a contact lie
-//!   off the face beyond, past the edge that ends it there: that part is trimmed away.
+//!   off the face beyond, past the edge that ends it there (that part is trimmed away) or past
+//!   one the face had before. That last test is local: it asks only that some edge the face had
+//!   lies within the resolution of the point the contact is past, not that the two edges are one
+//!   along a stretch or have the material on one side.
 //!
 //! Any other body, and any section not read, leaves the blend to the body as it is.
 //!
@@ -80,7 +87,8 @@ struct Strip {
 ///
 /// A spent budget or a stop.
 // perf: a blend of an edge that is no line or circle reads, for each asked edge, the middles of
-// its faces' edges; one with a strip pays a face deletion and 65 ball sections an edge
+// its faces and 2 points of each of their straight edges, 65 and a halving for each crossing of
+// any other; one with a strip pays a face deletion and 65 ball sections an edge
 pub(crate) fn ahead(
     body: &Brep,
     asks: &[BlendAsk],
@@ -231,19 +239,20 @@ fn beside(
         let Some(strip) = body.face(face) else {
             continue;
         };
-        let around: Vec<EdgeId> = strip.uses().map(|u| u.record().edge).collect();
-        if face == wall
-            || strip.loops().len() != 1
-            || around.iter().any(|x| *x != e && asked.contains(x))
-        {
+        if face == wall || strip.loops().len() != 1 {
             continue;
         }
+        let around = edges_of(strip, asked.len(), budget, cx)?;
+        if around.iter().any(|x| *x != e && asked.contains(x)) {
+            continue;
+        }
+        let Some(square) = square_to(strip, e, mid, budget, cx)? else {
+            continue;
+        };
         let mut found = None;
         for &far in around.iter().filter(|x| **x != e) {
-            let near = (0..=SPANS)
-                .filter_map(|i| along(body, far, f64::from(i) / f64::from(SPANS)))
-                .any(|p| (p - mid).length() < reach);
-            if !near {
+            let met = square.crossed(body, far, reach, budget, cx)?;
+            if met == Meets::No {
                 continue;
             }
             let Some(beyond) = across(body, far, face) else {
@@ -256,8 +265,8 @@ fn beside(
                 Some(t) if t > CREASE && t < 0.5 * own => {}
                 _ => continue,
             }
-            // two such creases: which of them the contact passes is not told here
-            if found.replace(beyond).is_some() {
+            // one that may or may not be passed, or two: which the contact passes is not told here
+            if met == Meets::Unsure || found.replace(beyond).is_some() {
                 found = None;
                 break;
             }
@@ -272,9 +281,245 @@ fn beside(
     Ok(out)
 }
 
+/// Where an edge meets a [`Square`] section, as far as lengths tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Meets {
+    /// Nowhere in front of the middle within reach.
+    No,
+    /// Within a resolution of the reach or of the middle's own plane, or the edge only comes within
+    /// a resolution of the section and isn't seen to cross it: no side is told.
+    Unsure,
+    /// In front of the middle and within reach, by more than a resolution.
+    Inside,
+}
+
+/// A point read on an edge.
+#[derive(Clone, Copy)]
+struct Seen {
+    /// Its parameter.
+    t: f64,
+    /// Its offset from the section's middle.
+    from: Vec3,
+    /// How far it is off the section.
+    off: f64,
+}
+
+/// The section square to an edge at its middle, seen from one of its faces.
+struct Square {
+    /// The edge's middle.
+    mid: Point3,
+    /// The edge's direction there.
+    way: Vec3,
+    /// The direction into the face, square to the edge.
+    into: Vec3,
+}
+
+impl Square {
+    /// Where the edge `far` meets the section: on the face's side of the middle and nearer to it
+    /// than `reach`, or not. A straight edge's crossing is solved from its two ends. Any other
+    /// edge is read at the ends of [`SPANS`] even spans, and a span whose ends are on two sides is
+    /// halved until it is no longer than the resolution, then solved as a straight one: two
+    /// crossings within one span are not seen, and how far the edge bows off that last chord is not
+    /// bounded. A crossing found decides for the whole stretch within a resolution of the section
+    /// that it lies in, so an end near the section does not overrule it. Such a stretch without a
+    /// crossing, at an end or where the edge only comes near, is no side told unless all of it is
+    /// out of reach or behind. Neither the edge's direction nor the section's turns the answer. Each
+    /// point is paid for, and the stop polled, before it is read.
+    fn crossed(
+        &self,
+        body: &Brep,
+        far: EdgeId,
+        reach: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Meets, InsertError> {
+        let Some(edge) = body.edge(far) else {
+            return Ok(Meets::No);
+        };
+        let [start, end] = edge.ends();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(Meets::No);
+        };
+        // a closed edge does not run from one end of a strip to the other
+        if start == end {
+            return Ok(Meets::No);
+        }
+        let zone = body.resolution().zone().mm();
+        let fine = 1e-3 * zone;
+        let mut pay = || -> Result<(), InsertError> {
+            cx.stop.check()?;
+            Ok(budget.charge(1)?)
+        };
+        let straight = curve.line_within_paid(*interval, fine, &mut pay)?.is_some();
+        let mut read = |t: f64| -> Result<Seen, InsertError> {
+            pay()?;
+            let from = curve.point(t) - self.mid;
+            let off = from.dot(self.way);
+            Ok(Seen { t, from, off })
+        };
+        let spans = if straight { 1 } else { SPANS };
+        let mut found = Meets::No;
+        let mut before: Option<Seen> = None;
+        // the last point read that is not on the section itself
+        let mut told: Option<Seen> = None;
+        // what the stretch near the section now read says by itself, and whether the edge was seen
+        // to cross in it
+        let (mut beside, mut crosses) = (Meets::No, false);
+        for i in 0..=spans {
+            let share = f64::from(i) / f64::from(spans);
+            let now = read(interval.min() + share * interval.length())?;
+            let on = now.off.abs() <= zone;
+            if let Some(last) = before
+                && (on || last.off.abs() <= zone)
+            {
+                beside = beside.max(self.near(last, now, reach, zone));
+            }
+            before = Some(now);
+            if let Some(last) = told
+                && now.off != 0.0
+                && (last.off > 0.0) != (now.off > 0.0)
+            {
+                crosses = true;
+                let whole = (now.from - last.from).length();
+                let (mut a, mut b) = (last, now);
+                while !straight && (b.from - a.from).length() > zone {
+                    let half = a.t + 0.5 * (b.t - a.t);
+                    // no number between the two
+                    if half <= a.t || half >= b.t {
+                        break;
+                    }
+                    let m = read(half)?;
+                    if m.off != 0.0 && (m.off > 0.0) == (a.off > 0.0) {
+                        a = m;
+                    } else {
+                        b = m;
+                    }
+                }
+                let step = b.from - a.from;
+                let drop = a.off - b.off;
+                // what the offsets' own error moves the crossing by along the edge
+                let size = (self.mid - Point3::ORIGIN).length() + a.from.length() + b.from.length();
+                let error = fine + 64.0 * f64::EPSILON * size;
+                let mut slack = (error * step.length() / drop.abs()).min(whole);
+                if !straight && step.length() > zone {
+                    slack += step.length();
+                }
+                let at = a.from + step * (a.off / drop);
+                found = found.max(self.side(at, reach, zone + slack));
+            }
+            if now.off != 0.0 {
+                told = Some(now);
+            }
+            if !on || i == spans {
+                if !crosses {
+                    found = found.max(beside);
+                }
+                (beside, crosses) = (Meets::No, false);
+            }
+        }
+        Ok(found)
+    }
+
+    /// What the part of the chord between `a` and `b` within `zone` of the section says where the
+    /// edge isn't seen to cross there: nowhere if all of it is out of reach or behind the middle,
+    /// else no side is told.
+    fn near(&self, a: Seen, b: Seen, reach: f64, zone: f64) -> Meets {
+        let clip = |p: Seen, q: Seen| {
+            if p.off.abs() <= zone {
+                return p.from;
+            }
+            let share = (p.off - zone.copysign(p.off)) / (p.off - q.off);
+            p.from + (q.from - p.from) * share.clamp(0.0, 1.0)
+        };
+        let (p, q) = (clip(a, b), clip(b, a));
+        let behind = |x: Vec3| x.dot(self.into) < -zone;
+        if to_segment(p, q) > reach + zone || (behind(p) && behind(q)) {
+            Meets::No
+        } else {
+            Meets::Unsure
+        }
+    }
+
+    /// Where a point of the section, `from` its middle, stands, known to within `band`.
+    fn side(&self, from: Vec3, reach: f64, band: f64) -> Meets {
+        let (spare, front) = (reach - from.length(), from.dot(self.into));
+        if spare < -band || front < -band {
+            Meets::No
+        } else if spare > band && front > band {
+            Meets::Inside
+        } else {
+            Meets::Unsure
+        }
+    }
+}
+
+/// The distance of the segment between `a` and `b` from the origin of both.
+fn to_segment(a: Vec3, b: Vec3) -> f64 {
+    let d = b - a;
+    let long = d.dot(d);
+    let t = if long > 0.0 {
+        (-a.dot(d) / long).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + d * t).length()
+}
+
+/// The section square to `e` at its middle `mid`, seen from its face `face`; `None` where the
+/// edge or the face has no direction there, or the edge bounds the face twice.
+fn square_to(
+    face: Face<'_>,
+    e: EdgeId,
+    mid: Point3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Square>, InsertError> {
+    let mut on = face.uses().filter(|u| u.record().edge == e);
+    let (Some(u), None) = (on.next(), on.next()) else {
+        return Ok(None);
+    };
+    let edge = u.edge();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(None);
+    };
+    let (Some(way), Some(n)) = (
+        curve
+            .tangent_dir(interval.mid(), scx_nurbs::Approach::Above)
+            .map(Vec3::from),
+        front(face, mid, budget, cx)?,
+    ) else {
+        return Ok(None);
+    };
+    // a loop has its face to the left, seen against the surface's own normal
+    let loop_way = if u.end().id() == edge.end().id() {
+        way
+    } else {
+        -way
+    };
+    let into = n.cross(loop_way).normalized().map(UnitVec3::as_vec);
+    Ok(into.map(|into| Square { mid, way, into }))
+}
+
 /// The least turn (radians) of a crease: across less, the faces run on smoothly and
 /// [`crate::tangent_roll`] decides the roll.
 const CREASE: f64 = 1e-3;
+
+/// The edges of `face`, one a use. Each is paid for before it is read, with `more` steps the
+/// caller spends on it.
+fn edges_of(
+    face: Face<'_>,
+    more: usize,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<EdgeId>, InsertError> {
+    let mut out = Vec::new();
+    for u in face.uses() {
+        cx.stop.check()?;
+        budget.charge(1 + more as u64)?;
+        out.push(u.record().edge);
+    }
+    Ok(out)
+}
 
 /// The face across `e` from `f`.
 fn across(body: &Brep, e: EdgeId, f: FaceId) -> Option<FaceId> {
@@ -325,15 +570,23 @@ fn outward(
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
-    let Some((uv, _)) = foot(face, p, budget, cx)? else {
-        return Ok(None);
-    };
-    let n = face
-        .surface()
-        .normal(uv, [scx_nurbs::Approach::Above; 2])
-        .map(UnitVec3::as_vec);
+    let n = front(face, p, budget, cx)?;
     let solid = face.shell(FaceSide::Front).region().is_solid();
     Ok(n.map(|n| if solid { n * -1.0 } else { n }))
+}
+
+/// The normal of `face`'s surface at its point nearest `p`.
+fn front(
+    face: Face<'_>,
+    p: Point3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec3>, InsertError> {
+    Ok(foot(face, p, budget, cx)?.and_then(|(uv, _)| {
+        face.surface()
+            .normal(uv, [scx_nurbs::Approach::Above; 2])
+            .map(UnitVec3::as_vec)
+    }))
 }
 
 /// The point of `face`'s surface nearest `p`, its parameters first; `None` where it is not found.
@@ -400,8 +653,10 @@ fn passes(
     let Some(balls) = balls(on, now.id(), edge, ask, budget, cx)? else {
         return Ok(false);
     };
-    Ok(on_old_face(was, (on, now, edge), &balls, budget, cx)?
-        && clears((body, strip), &balls, r.mm(), budget, cx)?)
+    let Some(kept) = on_old_face((body, was), (on, now, edge), &balls, budget, cx)? else {
+        return Ok(false);
+    };
+    clears((body, strip), &balls, kept, r.mm(), budget, cx)
 }
 
 /// The balls of `ask` along `edge` of `on`, whose one contact is on the face `beyond`; `None`
@@ -461,22 +716,26 @@ fn balls(
     }
 }
 
-/// Whether each of `balls`, read along `edge` of `on`, touches the face beyond the strip where
-/// that face, `was`, stood before it became `now`. A run of them at either end of the edge may
-/// touch it past `now`'s own edge there instead.
+/// The first and the last of `balls`, read along `edge` of `on`, that touch the face beyond the
+/// strip, where each of them and every one between does so where that face, `was` of `body`,
+/// stood before it became `now`; `None` where one does not. A run of balls at either end of the
+/// edge may touch its surface off `now` instead: past `now`'s own edge at that end, or past one
+/// that `was` has too. Whether `was` has it is asked at one point, the edge's nearest to the
+/// contact: a local test, which does not show that the edges or the material beside them agree
+/// along a stretch.
 fn on_old_face(
-    was: Face<'_>,
+    (body, was): (&Brep, Face<'_>),
     (on, now, edge): (&Brep, Face<'_>, Edge<'_>),
     balls: &[Ball],
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<Option<(usize, usize)>, InsertError> {
     let zone = on.resolution().zone().mm();
     let mut inside: Vec<bool> = Vec::with_capacity(balls.len());
     for ball in balls {
         let p = ball.feet[0];
         let Some((uv, _)) = foot(now, p, budget, cx)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let within = side_told(now, uv) == Some(UvSide::Inside);
         inside.push(within);
@@ -484,10 +743,10 @@ fn on_old_face(
             continue;
         }
         let Some((uv, there)) = foot(was, p, budget, cx)? else {
-            return Ok(false);
+            return Ok(None);
         };
         if (there - p).length() > zone + ball.bound || side_told(was, uv) != Some(UvSide::Inside) {
-            return Ok(false);
+            return Ok(None);
         }
     }
     // the run kept: two sections at least, and none between them off the face
@@ -495,12 +754,13 @@ fn on_old_face(
         inside.iter().position(|x| *x),
         inside.iter().rposition(|x| *x),
     ) else {
-        return Ok(false);
+        return Ok(None);
     };
     if first == last || inside.iter().take(last).skip(first).any(|x| !x) {
-        return Ok(false);
+        return Ok(None);
     }
-    let around: Vec<EdgeId> = now.uses().map(|u| u.record().edge).collect();
+    let before = edges_of(was, 0, budget, cx)?;
+    let around = edges_of(now, 0, budget, cx)?;
     for (i, ball) in balls.iter().enumerate() {
         if (first..=last).contains(&i) {
             continue;
@@ -512,29 +772,42 @@ fn on_old_face(
         let (there, other): (Vec<EdgeId>, Vec<EdgeId>) = around.iter().partition(|x| ends(x));
         let p = ball.feet[0];
         let Some((there, _)) = nearest(on, &[], &there, p, budget, cx)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        let nearer = nearest(on, &[], &other, p, budget, cx)?.is_some_and(|(d, _)| d < there);
+        // past another edge: one `was` has at that place too, and not the new edge itself
+        let mut least = there;
+        if let Some((d, q)) = nearest(on, &[], &other, p, budget, cx)?
+            && d < there
+        {
+            let rim = nearest(on, &[], &[edge.id()], p, budget, cx)?;
+            let had = nearest(body, &[], &before, q, budget, cx)?;
+            if rim.is_none_or(|(rim, _)| rim <= d) || had.is_none_or(|(off, _)| off > zone) {
+                return Ok(None);
+            }
+            least = d;
+        }
         let Some((uv, on_net)) = foot(now, p, budget, cx)? else {
-            return Ok(false);
+            return Ok(None);
         };
         // off the face, or past the end of its net; a point the region cannot place only where
         // it is on that end edge
         let off = side_told(now, uv) == Some(UvSide::Outside)
             || (on_net - p).length() > zone + ball.bound;
-        if nearer || (!off && there > zone) {
-            return Ok(false);
+        if !off && least > zone {
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(Some((first, last)))
 }
 
 /// Whether every ball stands clear of `strip`, all of it, and the strip lies in the corner the
-/// balls round: short of the contact on the face beyond, and not past the last ball by more
-/// than the balls stand apart.
+/// balls round: short of the contact on the face beyond, and not past the last sections read.
+/// Only the balls `kept` (the first and the last of them) touch that face: past those the round
+/// is trimmed away, and the ball rolls on straight.
 fn clears(
     (body, strip): (&Brep, Face<'_>),
     balls: &[Ball],
+    kept: (usize, usize),
     r: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -582,10 +855,13 @@ fn clears(
         }
     }
     let zone = body.resolution().zone().mm();
+    let (first, last) = kept;
     for &q in &points {
         let Some((i, ball)) = balls
             .iter()
             .enumerate()
+            .take(last + 1)
+            .skip(first)
             .min_by(|(_, a), (_, b)| (q - a.centre).length().total_cmp(&(q - b.centre).length()))
         else {
             return Ok(false);
@@ -599,19 +875,22 @@ fn clears(
         if across.dot(far.cross(to)) < 0.0 {
             return Ok(false);
         }
-        let next = match i {
-            0 => balls.get(1),
-            _ if i + 1 == balls.len() => balls.get(i - 1),
-            _ => continue,
+        let (next, end) = if i == first {
+            (balls.get(i + 1), balls.first())
+        } else if i == last {
+            (balls.get(i - 1), balls.last())
+        } else {
+            continue;
         };
-        let Some(next) = next else {
+        let (Some(next), Some(end)) = (next, end) else {
             return Ok(false);
         };
-        // past an end of the edge the ball is taken to run on straight
+        // past the last ball on the face the ball is taken to run on straight, as far as sections
+        // were read
         let step = next.centre - ball.centre;
+        let read = (end.centre - ball.centre).length() + step.length();
         let past = -to.dot(across) * step.dot(across).signum();
-        if past > zone
-            && (past > step.length() || (to - across * to.dot(across)).length() < r - ball.bound)
+        if past > zone && (past > read || (to - across * to.dot(across)).length() < r - ball.bound)
         {
             return Ok(false);
         }
@@ -660,14 +939,14 @@ mod tests {
         v.normalized().unwrap().as_vec()
     }
 
-    /// The half space's part `n . p > d` near the part.
-    fn past(n: Vec3, d: f64, cx: &mut Cx<'_>) -> Brep {
+    /// The half space's part `n . p > d` near the part, `wide` each way and half as deep.
+    fn past(n: Vec3, d: f64, wide: f64, cx: &mut Cx<'_>) -> Brep {
         let x = Vec3::X - n * n.dot(Vec3::X);
         let o = Point3::new(0.0, 0.0, 0.0) + n * d;
         let y = n.cross(unit(x));
-        let corner = o - unit(x) * 100.0 - y * 100.0;
+        let corner = o - unit(x) * wide - y * wide;
         let frame = Frame::new(corner, n, x).unwrap();
-        let size = [200.0, 200.0, 50.0].map(Length::from_mm);
+        let size = [2.0 * wide, 2.0 * wide, 0.5 * wide].map(Length::from_mm);
         scx_make::block(&frame, size, cx).unwrap().body
     }
 
@@ -695,11 +974,11 @@ mod tests {
         // z = (0.98 + widens x - y) tan 20
         let t = fmath::tan(LEAN.to_radians());
         let n = Vec3::new(-widens * t, t, 1.0);
-        let slope = past(unit(n), 0.98 * t / n.length(), cx);
+        let slope = past(unit(n), 0.98 * t / n.length(), 100.0, cx);
         let on = boolean(&prism, &slope, BooleanOp::Subtract, cx)
             .unwrap()
             .body;
-        let top = past(Vec3::Z, 0.0, cx);
+        let top = past(Vec3::Z, 0.0, 100.0, cx);
         let body = boolean(&on, &top, BooleanOp::Subtract, cx).unwrap().body;
         [body, on]
     }
@@ -780,5 +1059,357 @@ mod tests {
             assert!(passed(0.0, 1.0, -1.0, nets), "{nets}");
             assert!(!passed(0.01, 1.0, -1.0, nets), "{nets}");
         }
+    }
+
+    /// The one edge between the strip and the wall of [`roofs`]' first body.
+    fn rim(body: &Brep, cx: &Cx<'_>) -> (EdgeId, FaceId) {
+        let (strip, wall) = (
+            face(body, [0.0, 0.5, 0.0], cx),
+            face(body, [0.0, 0.0, -2.0], cx),
+        );
+        let on = |e: &Edge<'_>, f| e.fins().any(|x| x.face == f);
+        let e = body.edges().find(|e| on(e, strip) && on(e, wall)).unwrap();
+        (e.id(), strip)
+    }
+
+    /// The roof's strip is found where its crease, 0.98 from the wall, is nearer than the flat
+    /// contact, and not for a smaller ball; the wall below is never one.
+    #[test]
+    fn a_strip_is_one_whose_crease_crosses_the_middle_s_section() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let [body, _] = roofs(0.0, 1.0, &mut cx);
+        for body in [
+            body.clone(),
+            scx_bodyq::nurbs_twin(&body, &[]).unwrap().body,
+        ] {
+            let (e, strip) = rim(&body, &cx);
+            let found = |r: f64| -> Vec<FaceId> {
+                let b = &mut Budget::unlimited();
+                let all = beside(&body, e, r, &[e], b, &cx).unwrap();
+                all.iter().map(|s| s.face).collect()
+            };
+            assert_eq!(found(1.0), [strip]);
+            assert_eq!(found(0.97), []);
+        }
+    }
+
+    /// An edge that starts beside the middle, or behind the edge, or meets the section farther
+    /// off, is not passed; the answer does not turn on which way the section is read.
+    #[test]
+    fn an_edge_near_the_middle_but_off_its_section_is_not_passed() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let size = [2.0, 1.0, 1.0].map(Length::from_mm);
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let body = scx_make::block(&frame, size, &mut cx).unwrap().body;
+        // the edge from (0, 1, 0) to (2, 1, 0)
+        let far = body
+            .edges()
+            .find(|e| {
+                e.ends().iter().all(|v| {
+                    let p = body.vertex(*v).unwrap().point();
+                    p.y == 1.0 && p.z == 0.0
+                })
+            })
+            .unwrap()
+            .id();
+        for sign in [1.0, -1.0] {
+            let crossed = |mid: [f64; 3], into: f64, reach: f64| {
+                let square = Square {
+                    mid: Point3::new(mid[0], mid[1], mid[2]),
+                    way: Vec3::X * sign,
+                    into: Vec3::Y * into,
+                };
+                let b = &mut Budget::unlimited();
+                square.crossed(&body, far, reach, b, &cx).unwrap() == Meets::Inside
+            };
+            assert!(crossed([0.7, 0.0, 0.0], 1.0, 1.1));
+            assert!(!crossed([0.7, 0.0, 0.0], 1.0, 0.9));
+            assert!(!crossed([0.7, 0.0, 0.0], -1.0, 1.1));
+            // its end 0.1 off the section, well within reach
+            assert!(!crossed([-0.1, 0.5, 0.0], 1.0, 2.0));
+            // and on it, where the edge isn't seen to cross: no side is told, unless the end is out
+            // of reach or behind
+            for x in [0.0, 2.0] {
+                let met = |into: f64, reach: f64| {
+                    let square = Square {
+                        mid: Point3::new(x, 0.5, 0.0),
+                        way: Vec3::X * sign,
+                        into: Vec3::Y * into,
+                    };
+                    let b = &mut Budget::unlimited();
+                    square.crossed(&body, far, reach, b, &cx).unwrap()
+                };
+                assert_eq!(met(1.0, 2.0), Meets::Unsure);
+                assert_eq!(met(1.0, 0.4), Meets::No);
+                assert_eq!(met(-1.0, 2.0), Meets::No);
+            }
+        }
+    }
+
+    /// Where the crease stands against a reach of 1: inside it by two resolutions and more, or
+    /// not. At the reach itself no side is told, so it makes no strip.
+    const PLACES: [(f64, Meets); 5] = [
+        (0.999, Meets::Inside),
+        (0.99998, Meets::Inside),
+        (1.0, Meets::Unsure),
+        (1.00002, Meets::No),
+        (1.001, Meets::No),
+    ];
+
+    /// A block with a straight edge that runs from `from` to `to`, and that edge.
+    fn lined(from: Point3, to: Point3, cx: &mut Cx<'_>) -> (Brep, EdgeId) {
+        let frame = Frame::new(from, Vec3::Z, to - from).unwrap();
+        let size = [(to - from).length(), 1.0, 1.0].map(Length::from_mm);
+        let body = scx_make::block(&frame, size, cx).unwrap().body;
+        let far = body.edges().map(Edge::id).find(|&e| {
+            let at = |s| along(&body, e, s).unwrap();
+            (at(0.0) - from).length() < 1e-6 && (at(1.0) - to).length() < 1e-6
+        });
+        let far = far.unwrap();
+        (body, far)
+    }
+
+    /// Review 1437G: a line that crosses the section 1.1 off at a grazing angle, its end 0.5 off
+    /// and `d` beside the section. Its crossing decides, however near the end is, drawn from
+    /// either end, near the origin and far out.
+    #[test]
+    fn an_end_near_the_section_does_not_overrule_the_crossing() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        for d in [3e-6, 9e-6, 1e-5, 1.1e-5] {
+            for x in [0.0, 1e5, 1e6, 9e6] {
+                let a = Point3::new(x - d, 0.5, 0.0);
+                let b = Point3::new(x + 3.0 * d, 2.9, 0.0);
+                for (from, to) in [(a, b), (b, a)] {
+                    let (body, far) = lined(from, to, &mut cx);
+                    for sign in [1.0, -1.0] {
+                        let square = Square {
+                            mid: Point3::new(x, 0.0, 0.0),
+                            way: Vec3::X * sign,
+                            into: Vec3::Y,
+                        };
+                        for (reach, want) in [(1.0, Meets::No), (1.2, Meets::Inside)] {
+                            let b = &mut Budget::unlimited();
+                            let got = square.crossed(&body, far, reach, b, &cx).unwrap();
+                            assert_eq!(got, want, "{d} at {x} from {from:?} {sign} {reach}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Review 1435Q: a straight edge 14142 long that crosses the section a quarter from its one
+    /// end, at 45 degrees, drawn from either end; the section read either way.
+    #[test]
+    fn a_long_line_crosses_at_one_place_whichever_way_it_runs() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        for (d, want) in PLACES {
+            let (a, b) = (
+                Point3::new(-9999.75, d + 9999.75, 0.0),
+                Point3::new(0.25, d - 0.25, 0.0),
+            );
+            for (from, to) in [(a, b), (b, a)] {
+                let (body, far) = lined(from, to, &mut cx);
+                for sign in [1.0, -1.0] {
+                    let square = Square {
+                        mid: Point3::ORIGIN,
+                        way: Vec3::X * sign,
+                        into: Vec3::Y,
+                    };
+                    let b = &mut Budget::unlimited();
+                    let got = square.crossed(&body, far, 1.0, b, &cx).unwrap();
+                    assert_eq!(got, want, "{d} from {from:?} {sign}");
+                }
+            }
+        }
+    }
+
+    /// A cubic edge crossed away from its middle, as drawn and mirrored with its section, and
+    /// each grant short of what it takes runs out.
+    #[test]
+    fn a_curved_edge_s_crossing_is_settled_to_the_resolution() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        for flip in [1.0, -1.0] {
+            // (x, x^2 / 400) over -30..30, seen from a section at 45 degrees through x = 7.3
+            let p = |x: f64, y: f64| Point2::new(flip * x, y);
+            let (l, h) = (30.0, 2.25);
+            let mut outer = vec![
+                Segment::Cubic {
+                    start: p(-l, h),
+                    c1: p(-l / 3.0, -h / 3.0),
+                    c2: p(l / 3.0, -h / 3.0),
+                    end: p(l, h),
+                },
+                Segment::line(p(l, h), p(l, 5.0)),
+                Segment::line(p(l, 5.0), p(-l, 5.0)),
+                Segment::line(p(-l, 5.0), p(-l, h)),
+            ];
+            if flip < 0.0 {
+                outer = vec![
+                    Segment::Cubic {
+                        start: p(l, h),
+                        c1: p(l / 3.0, -h / 3.0),
+                        c2: p(-l / 3.0, -h / 3.0),
+                        end: p(-l, h),
+                    },
+                    Segment::line(p(-l, h), p(-l, 5.0)),
+                    Segment::line(p(-l, 5.0), p(l, 5.0)),
+                    Segment::line(p(l, 5.0), p(l, h)),
+                ];
+            }
+            let region = Region::new(outer, vec![], cx.doc.resolution()).unwrap();
+            let ground = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+            let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+            let body = scx_make::extrude(&region, &ground, span, &mut cx)
+                .unwrap()
+                .body;
+            let low = |e: &Edge<'_>| {
+                let at = |s| along(&body, e.id(), s).unwrap();
+                (at(0.5) - Point3::ORIGIN).length() < 1e-9 && (at(0.0) - at(1.0)).length() > 59.0
+            };
+            let far = body.edges().find(low).unwrap().id();
+            let hit = Point3::new(flip * 7.3, 7.3 * 7.3 / 400.0, 0.0);
+            let into = unit(Vec3::new(-flip, 1.0, 0.0));
+            for (d, want) in PLACES {
+                for sign in [1.0, -1.0] {
+                    let square = Square {
+                        mid: hit - into * d,
+                        way: unit(Vec3::new(flip, 1.0, 0.0)) * sign,
+                        into,
+                    };
+                    let ask = |b: &mut Budget| square.crossed(&body, far, 1.0, b, &cx);
+                    let b = &mut Budget::new(u64::MAX);
+                    assert_eq!(ask(b).unwrap(), want, "{d} {flip} {sign}");
+                    // the scan, and no more halvings than bring a span of 1 to 1e-5
+                    let used = b.used();
+                    assert!((66..90).contains(&used), "{used}");
+                    assert_eq!(ask(&mut Budget::new(used)).unwrap(), want);
+                    for short in 0..used {
+                        let got = ask(&mut Budget::new(short));
+                        assert!(matches!(got, Err(InsertError::Exhausted(_))), "{short}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A part over the outline of a shallow cubic wall, 0.5 long with its middle at the origin, and
+    /// the corners `rest` from its one end round to its other, `low..3` high, cut back to
+    /// `4 z <= d - k x - y` and `z <= 0`; `flip` -1 mirrors it in x. The strips found beside the
+    /// wall's edge at `z = 0` for a radius of 1.
+    fn strips_of_roof(
+        rest: &[[f64; 2]],
+        (d, k): (f64, f64),
+        (low, wide): (f64, f64),
+        flip: f64,
+        cx: &mut Cx<'_>,
+    ) -> usize {
+        let p = Point2::new;
+        let (l, h) = (0.25, 0.002);
+        let wall = Segment::Cubic {
+            start: p(-l, h),
+            c1: p(-l / 3.0, -h / 3.0),
+            c2: p(l / 3.0, -h / 3.0),
+            end: p(l, h),
+        };
+        let mut round = vec![p(flip * l, h)];
+        round.extend(rest.iter().map(|q| p(flip * q[0], q[1])));
+        round.push(p(-flip * l, h));
+        if flip < 0.0 {
+            round.reverse();
+        }
+        let mut outer = vec![wall];
+        outer.extend(round.windows(2).map(|w| Segment::line(w[0], w[1])));
+        let region = Region::new(outer, vec![], cx.doc.resolution()).unwrap();
+        let ground = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(low), Length::from_mm(3.0));
+        let mut body = scx_make::extrude(&region, &ground, span, cx).unwrap().body;
+        let n = Vec3::new(flip * k, 1.0, 4.0);
+        for (n, d) in [(unit(n), d / n.length()), (Vec3::Z, 0.0)] {
+            let tool = past(n, d, wide, cx);
+            body = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
+        }
+        let rim = |&e: &EdgeId| {
+            let at = |s| along(&body, e, s).unwrap();
+            (at(0.5) - Point3::ORIGIN).length() < 1e-9 && (at(0.0) - at(1.0)).length() < 1.0
+        };
+        let e = body.edges().map(Edge::id).find(rim).unwrap();
+        let b = &mut Budget::unlimited();
+        beside(&body, e, 1.0, &[e], b, cx).unwrap().len()
+    }
+
+    /// Review 1435Q: a roof whose crease crosses the middle's section at 45 degrees, a quarter
+    /// from the end of an edge 14142 long, and the same part mirrored.
+    #[test]
+    fn a_roof_and_its_mirror_have_the_same_strip() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let rest = [[0.25, 10002.0], [-9999.75, 10002.0], [-9999.75, 9998.0]];
+        for (d, want) in PLACES {
+            for flip in [1.0, -1.0] {
+                let found = strips_of_roof(&rest, (d, 1.0), (-3000.0, 1e5), flip, &mut cx);
+                assert_eq!(found, usize::from(want == Meets::Inside), "{d} {flip}");
+            }
+        }
+    }
+
+    /// Review 1437G: a roof whose crease, steep to the section, crosses it `d` off and ends `x` past
+    /// it, and its mirror. At the reach, and 1.2 resolutions past it, the near end makes no strip;
+    /// well inside it the crossing does.
+    #[test]
+    fn a_crease_that_ends_beside_the_section_counts_where_it_crosses() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let (l, h, top) = (0.25, 0.002, 1.9);
+        for x in [9e-6, 1.1e-5] {
+            for (d, want) in [(0.999, 1), (1.0, 0), (1.000_012, 0), (1.001, 0)] {
+                let u = l + (x - l) * (top - h) / (d - 3.0 * x - h);
+                for flip in [1.0, -1.0] {
+                    let rest = [[u, top], [-l, top]];
+                    let found = strips_of_roof(&rest, (d, 3.0), (-2.0, 100.0), flip, &mut cx);
+                    assert_eq!(found, want, "{d} {x} {flip}");
+                }
+            }
+        }
+    }
+
+    /// The search for strips pays for what it reads, and a short grant and a stop come out as
+    /// themselves.
+    #[test]
+    fn the_search_for_strips_is_paid_and_stops() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let [body, _] = roofs(0.0, 1.0, &mut cx);
+        let (e, _) = rim(&body, &cx);
+        let with = |grant: u64, cx: &Cx<'_>| {
+            let mut b = Budget::new(grant);
+            beside(&body, e, 1.0, &[e], &mut b, cx).map(|s| (s.len(), b.used()))
+        };
+        let (found, used) = with(u64::MAX, &cx).unwrap();
+        assert_eq!(found, 1);
+        // three straight edges besides, two points each
+        assert!(used > 6, "{used}");
+        assert_eq!(with(used, &cx).unwrap().0, 1);
+        for short in 0..used {
+            assert!(matches!(with(short, &cx), Err(InsertError::Exhausted(_))));
+        }
+        let (settings, mut scratch) = (scx_brep::op::Settings::new(), scx_brep::op::Scratch::new());
+        let stop = scx_num::budget::Stop::new();
+        stop.set();
+        let halted = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        assert!(matches!(with(u64::MAX, &halted), Err(InsertError::Stopped)));
     }
 }

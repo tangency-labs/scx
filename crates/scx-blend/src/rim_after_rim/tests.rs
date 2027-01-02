@@ -138,6 +138,37 @@ fn built(b: &Brep, asks: &[BlendAsk], grant: u64, cuts: u32) -> (Result<bool, Er
     })
 }
 
+/// An end whose place is not told while the cap's rim is rounded is the blend's answer, the cause of the
+/// pick's own refusal: no other way is tried for the rim.
+#[test]
+fn an_unread_end_on_the_cap_is_told_of_the_rim_asked() {
+    use crate::end_unread::with_unread_pass;
+    let b = rounded(&part(&[Vec3::Z, Vec3::Y]), Vec3::Z);
+    let ask = round(rim(&b, Vec3::Y), 1.0);
+    let run = |unread| {
+        with_cx(|cx, stop| {
+            with_unread_pass(stop, unread, || {
+                crate::blend(&b, std::slice::from_ref(&ask), cx).map(|_| ())
+            })
+        })
+    };
+    let (got, passes) = run(None);
+    assert_eq!(got, Ok(()));
+    assert!(passes >= 1);
+    for k in 0..passes {
+        let (got, came) = run(Some(k));
+        let Err(InsertError::RunOutDefect { edge, cause }) = got else {
+            panic!("{k}: {got:?}");
+        };
+        assert!(ask.edges.contains(&edge), "{k}: {edge:?}");
+        assert!(
+            matches!(&*cause, crate::RunOutWhy::Blend(e) if e.is_final()),
+            "{k}: {cause:?}"
+        );
+        assert_eq!(came, k + 1);
+    }
+}
+
 /// Pockets in the rim's plane and an edge of its loop on a plane wall, which makes it no such rim: every
 /// use of the face is paid for before that is known, and so are the picks before one that is no rim.
 #[test]

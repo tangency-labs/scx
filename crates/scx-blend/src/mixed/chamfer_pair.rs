@@ -440,12 +440,10 @@ fn section(
         feet[1].x += period * ((feet[0].x - feet[1].x) / period).round();
     }
     let boxed = |[p, q]: [Point2; 2], grow: f64| {
-        let (lo, hi) = (
-            Point2::new(p.x.min(q.x), p.y.min(q.y)),
-            Point2::new(p.x.max(q.x), p.y.max(q.y)),
-        );
-        let pad = Vec2::new(grow * (hi.x - lo.x) + 1e-9, grow * (hi.y - lo.y) + 1e-9);
-        Extent2d::from_corners(lo - pad, hi + pad).ok_or(shape)
+        let pad = |b: &Extent2d| Vec2::new(grow * b.x_length() + 1e-9, grow * b.y_length() + 1e-9);
+        Extent2d::spanning(p, q)
+            .and_then(|b| b.expanded_vec(pad(&b)))
+            .ok_or(shape)
     };
     let f = plane.frame();
     let local = |p: Point3| {
@@ -540,12 +538,9 @@ fn clear(
         Point2::new(d.dot(*f.x()), d.dot(*f.y()))
     };
     let [a, b, c] = t.map(local);
-    let grow = Vec2::new(2.0 * tol, 2.0 * tol);
-    let window = Extent2d::from_corners(
-        Point2::new(a.x.min(b.x).min(c.x), a.y.min(b.y).min(c.y)) - grow,
-        Point2::new(a.x.max(b.x).max(c.x), a.y.max(b.y).max(c.y)) + grow,
-    )
-    .ok_or(blocked)?;
+    let window = Extent2d::hull([a, b, c])
+        .and_then(|w| w.expanded(2.0 * tol))
+        .ok_or(blocked)?;
     let s = Surface::Plane(*plane);
     // anticlockwise in the plane's frame: its z is (b - a) x (c - a)
     let within = |p: Point2| {

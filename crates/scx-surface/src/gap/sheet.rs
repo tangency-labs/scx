@@ -95,6 +95,7 @@ use scx_curve::arcs::Arcs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::{Jet2, norm};
 use scx_num::vector2d::Point2;
@@ -1675,16 +1676,12 @@ fn net_lower(
     Ok(round_down(g.lo - pad))
 }
 
-fn net_box(n: &NurbsSurface<3>) -> ([f64; 3], [f64; 3]) {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in n.points().points() {
-        for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-            *l = l.min(x);
-            *h = h.max(x);
-        }
-    }
-    (lo, hi)
+/// The low and high corners of the box of the net's points; inside out for none.
+pub(super) fn net_box(n: &NurbsSurface<3>) -> ([f64; 3], [f64; 3]) {
+    Extent3d::hull(n.points().points().iter().map(|&p| Point3::from(p)))
+        .map_or(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |b| {
+            (b.min().to_array(), b.max().to_array())
+        })
 }
 
 /// The arcs and knots a surface read by its own formula is cut at in each direction, so

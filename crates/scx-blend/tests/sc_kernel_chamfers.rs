@@ -189,9 +189,9 @@ fn chamfer_square_to_circle_loft() {
 
 /// Row `PF8829`: the whole rim of a loft whose walls meet in creases, chamfered. At a crease the
 /// two chamfers end on one section, where the general intersector had to prove every crossing
-/// beside it: 2.5 and 0.7 million steps of work, for 0.011 and 0.028 marched (0.053 for the first since
-/// the rails' ways past the rim and the finished body's boxes are paid for, PF11161). The work is held
-/// under a limit between the two. Volumes by quadrature outside the kernel: the distance along
+/// beside it: 2.5 and 0.7 million steps of work, for 0.011 and 0.028 marched. Under Prove 0.084 and 0.190
+/// are told since the work of the operations inside is (PF13345), 0.046 and 0.086 before for the same
+/// steps. The work is held under a limit between the two. Volumes by quadrature outside the kernel: the distance along
 /// the wall and the cap in every plane square to the rim, the walls ruled between their two curves
 /// at equal parameters.
 #[test]
@@ -214,13 +214,13 @@ fn a_loft_s_whole_rim_is_chamfered_at_its_integral_and_within_its_work() {
     let (top, foot) = ((10.0, 40.0, 4, 0.0), (20.0, 0.0, 6, PI / 6.0));
     let square = square_to_circle();
     for (body, whole, (r, z, arcs, first), left, most) in [
-        (&square, 35_080.725_116, top, 35_073.340_607, 75_000),
+        (&square, 35_080.725_116, top, 35_073.340_607, 100_000),
         (
             &round_to_hexagon,
             20_889.030_226,
             foot,
             20_874.430_588,
-            100_000,
+            220_000,
         ),
     ] {
         assert!((loft_vol(body) - whole).abs() < 1e-5, "{}", loft_vol(body));

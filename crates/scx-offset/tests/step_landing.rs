@@ -486,7 +486,9 @@ fn a_short_arc_whose_ends_cross_is_never_built_the_long_way_round() {
             if k > 1.0 || k <= 0.0 {
                 assert_eq!(b.faces().len(), if k > 0.0 { 6 } else { 5 }, "{op} k {k}");
                 if k > 0.0 {
-                    assert!(warnings.is_empty(), "{op} k {k}");
+                    // Within two resolutions of its end the arc is not told to be short of it or past it.
+                    let near = |w: &Warning| k < 2.0 && w.kind == WarningKind::EndNotDecided;
+                    assert!(warnings.iter().all(near), "{op} k {k}: {warnings:?}");
                 } else {
                     used_up(&format!("{op} k {k}"), warnings, arc, a0 - R * cos(phib));
                 }
@@ -498,8 +500,11 @@ fn a_short_arc_whose_ends_cross_is_never_built_the_long_way_round() {
                 continue;
             }
             assert_eq!(b.faces().len(), 5, "{op} k {k}");
+            let told: Vec<_> = (warnings.iter().copied())
+                .filter(|w| w.kind != WarningKind::EndNotDecided)
+                .collect();
             assert_eq!(
-                *warnings,
+                told,
                 vec![Warning {
                     entity: Entity::Face(arc),
                     kind: WarningKind::FeatureRemoved {

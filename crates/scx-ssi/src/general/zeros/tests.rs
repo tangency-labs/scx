@@ -378,6 +378,102 @@ fn a_grazed_cell_with_one_neighbour_links_the_same_in_any_order() {
     }
 }
 
+/// An arc's end: whether along `u`, on which line, its place, its slack and its segment.
+type End = (bool, u64, Point2, f64, [f64; 2]);
+
+/// Row PF11615: the curve of `a_curve_touching_a_knot_line_at_a_corner_links_across_the_edges`
+/// where the upper left piece's arc round the corner has some length, less than its ends are
+/// known to. It links the same, whatever the order of the cells. Without the right column its
+/// end there is loose. With a second crossing on the segment it leaves by, nothing tells which
+/// of the two is the one across: refused.
+#[test]
+fn an_arc_round_a_corner_shorter_than_its_ends_are_known_to_links_across_the_edges() {
+    let top = 1_u64 << MAX_LEVEL;
+    let corner = Point2::new(0.5, 0.5);
+    let before = Point2::new(0.5 - 4e-8, 0.5);
+    let (left, right) = (Point2::new(0.0, 0.2), Point2::new(1.0, 0.2));
+    let (lo, hi) = ([0.0, 0.5], [0.5, 1.0]);
+    let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
+        panic!("no unit square");
+    };
+    // Each arc's piece (0 lower left, 1 upper left, 2 lower right, 3 upper right) and its ends:
+    // along which edge, at which place, known to what, on which segment.
+    let whole: [(usize, [End; 2]); 4] = [
+        (
+            0,
+            [(false, 0, left, 1e-9, lo), (true, top, corner, 3e-8, lo)],
+        ),
+        (
+            1,
+            [(true, 0, before, 6e-8, lo), (false, top, corner, 3e-8, hi)],
+        ),
+        (
+            2,
+            [(true, top, corner, 3e-8, hi), (false, top, right, 1e-9, lo)],
+        ),
+        (
+            3,
+            [(false, 0, corner, 3e-8, hi), (true, 0, corner, 3e-8, hi)],
+        ),
+    ];
+    let linked = |pieces: &[(usize, [End; 2])], order: [usize; 4]| {
+        let (mut arcs, mut ports) = (Vec::new(), BTreeMap::new());
+        for (index, &(piece, ends)) in pieces.iter().enumerate() {
+            let keys = ends.map(|(horizontal, line, at, slack, span)| {
+                let key = PortKey {
+                    cell: order[piece],
+                    horizontal,
+                    line,
+                    a: 0,
+                    b: top,
+                    index,
+                };
+                ports.insert(key, (at, slack, span));
+                key
+            });
+            arcs.push(ArcOut {
+                verts: ends.iter().map(|e| (e.2, 0.0)).collect(),
+                ports: keys,
+                sag: 0.0,
+                net: 0.0,
+                d2: 0.0,
+                cell: nowhere(),
+            });
+        }
+        link(&ne, &arcs, &ports, &[], false)
+    };
+    for order in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 0, 3, 2], [2, 3, 0, 1]] {
+        let chains = linked(&whole, order);
+        let Ok([c]) = chains.as_deref() else {
+            panic!("{order:?}: {:?}", chains.map(|c| c.len()));
+        };
+        assert_eq!(c.ends, Some([Open::Rim, Open::Rim]), "{order:?}");
+        let ends = [c.verts.first(), c.verts.last()].map(|v| v.map(|v| v.0));
+        assert!(
+            ends == [Some(left), Some(right)] || ends == [Some(right), Some(left)],
+            "{order:?}: {ends:?}"
+        );
+
+        let chains = linked(&whole[..2], order);
+        let Ok([c]) = chains.as_deref() else {
+            panic!("{order:?}: {:?}", chains.map(|c| c.len()));
+        };
+        assert!(
+            matches!(
+                c.ends,
+                Some([Open::Rim, Open::Loose] | [Open::Loose, Open::Rim])
+            ),
+            "{order:?}: {:?}",
+            c.ends
+        );
+
+        let mut two = whole.to_vec();
+        let out = Point2::new(0.2, 1.0);
+        two.push((1, [(true, 0, before, 6e-8, lo), (true, top, out, 1e-9, lo)]));
+        assert!(linked(&two, order).is_err(), "{order:?}");
+    }
+}
+
 /// The node at the middle of the unit square as a proof finds it, its four branches one a
 /// quadrant.
 struct Middle(Point2);

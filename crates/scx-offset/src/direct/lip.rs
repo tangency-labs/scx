@@ -168,14 +168,7 @@ fn opens(
     }
     for (&q, &next) in ring.iter().zip(ring.iter().cycle().skip(1)) {
         tick()?;
-        let along = next - q;
-        let len = along.dot(along);
-        let t = if len > 0. {
-            ((foot - q).dot(along) / len).clamp(0., 1.)
-        } else {
-            0.
-        };
-        if (q + along * t - foot).length() + held < round {
+        if scx_num::line::distance_to_segment(foot, q, next) + held < round {
             return Some(true);
         }
     }
@@ -212,7 +205,9 @@ pub(super) fn carry(
         cx,
         &mut budget,
         |cx| {
-            scx_local::move_faces(b, &[cap, ball, wall], Motion::Translate(v), cx)
+            // A step of the move, which has its own word on the ends it passes.
+            let how = scx_local::PastEnd::AsBefore;
+            scx_local::move_faces_with(b, &[cap, ball, wall], Motion::Translate(v), how, cx)
                 .map_err(OffsetError::Local)
         },
         |m| Some(&m.report),

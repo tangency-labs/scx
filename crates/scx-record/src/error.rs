@@ -98,13 +98,14 @@ pub enum ReadCause {
         /// The version found.
         found: u16,
     },
-    /// A tag byte names no variant of its enum. [`ErrorKind::Refused`]. There is no
+    /// A tag byte names no variant of its enum, or the code of an owed proof no kind
+    /// ([`Sink::owed`](crate::Sink::owed)). [`ErrorKind::Refused`]. There is no
     /// `Unknown` variant to read it into (research 57 F2).
     BadTag {
-        /// The enum the tag picks a variant of ([`Tag::RECORD`](crate::Tag::RECORD)).
+        /// The enum the tag picks a variant of ([`Tag::RECORD`](crate::Tag::RECORD)), or `owed`.
         record: &'static str,
-        /// The byte found.
-        found: u8,
+        /// The number found: a tag's byte, or an owed proof's code.
+        found: u16,
     },
     /// A text token is not the canonical spelling of what was expected: not a number, a
     /// number with a sign, a leading zero or a non-shortest digit string, an unknown name,

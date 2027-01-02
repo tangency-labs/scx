@@ -176,7 +176,7 @@ pub(crate) type Pay<'p, E> = dyn FnMut(usize) -> Result<(), E> + 'p;
 const WORDS: usize = 8;
 
 /// The most of a list read on one payment: words of a record, or items of a run of ids.
-const BLOCK: usize = 1024;
+pub(crate) const BLOCK: usize = 1024;
 
 /// Pays for `n` units, [`BLOCK`] at a time at most, so that a stop is heard on the way.
 pub(crate) fn in_blocks<E>(n: usize, pay: &mut Pay<'_, E>) -> Result<(), E> {

@@ -535,6 +535,7 @@ fn left_open(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<Dele
         raised: open.report.raised,
         work: open.report.work,
         closed: open.report.closed,
+        unread: Vec::new(),
     };
     Ok(Done::new(open.body, open.changes, report))
 }
@@ -3844,14 +3845,9 @@ fn outside_cylinder(f: &Frame, radius: f64, from: &[Vec3<Ivl>], clear: f64) -> b
 
 /// The point of the segment from `a` to `b` nearest the origin.
 fn toward_origin(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 > 0.0 {
-        (-(a.0 * dx + a.1 * dy) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (a.0 + t * dx, a.1 + t * dy)
+    let [a, b] = [a, b].map(|(x, y)| Point2::new(x, y));
+    let (near, _) = scx_num::line::nearest_on_segment_2d(Point2::ORIGIN, a, b);
+    (near.x, near.y)
 }
 
 /// A flat on the outside of a ball, its one loop all circle arcs against the ball (cut in pieces

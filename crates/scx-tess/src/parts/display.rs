@@ -27,6 +27,7 @@ fn remaining(other: usize) -> usize {
 /// Requests with a minimum angle or a size field always run from scratch.
 #[derive(Clone, Debug, Default)]
 pub struct DisplayCache {
+    pub(crate) wires: crate::edge::Wires,
     last: Option<Arc<Snapshot>>,
     other: Option<(Arc<Snapshot>, SampleGrids)>,
     reused: usize,
@@ -154,6 +155,7 @@ impl DisplayCache {
     }
 
     pub(crate) fn start_wire(&mut self, body: &Brep, spec: &TessSpec) {
+        self.wires.advance();
         self.reused_edges = 0;
         self.reused_edge_points = 0;
         if spec.min_angle().is_some()

@@ -70,6 +70,7 @@ use std::sync::Arc;
 use scx_bodyq::BodyqError;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError};
+use scx_num::binomial::bernstein_product;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
@@ -246,11 +247,11 @@ impl Tight {
         // over `D`: 1, `sin a` and `cos a`, the ball's turn about a flank's axis
         let h = FRAC_1_SQRT_2;
         let (one, sin, cos) = (vec![1.0, h, 1.0], vec![1.0, h, 0.0], vec![0.0, h, 1.0]);
-        let one2 = times(&one, &one);
+        let one2 = bernstein_product(&one, &one);
         // `D^2 (cos^2 a + c^2 sin^2 a)`
-        let half: Vec<f64> = times(&cos, &cos)
+        let half: Vec<f64> = bernstein_product(&cos, &cos)
             .into_iter()
-            .zip(times(&sin, &sin))
+            .zip(bernstein_product(&sin, &sin))
             .map(|(x, y)| x + c * c * y)
             .collect();
         // the rows across the ball, each its weight's degree 4 part and the direction from the
@@ -264,9 +265,15 @@ impl Tight {
         let mut points = Vec::with_capacity(3 * 7);
         let mut weights = Vec::with_capacity(3 * 7);
         for (weight, reach, level) in rows {
-            let w = times(weight, &one);
-            let centre = (times(weight, &cos), times(weight, &sin));
-            let contact = (times(reach, &cos), times(reach, &sin));
+            let w = bernstein_product(weight, &one);
+            let centre = (
+                bernstein_product(weight, &cos),
+                bernstein_product(weight, &sin),
+            );
+            let contact = (
+                bernstein_product(reach, &cos),
+                bernstein_product(reach, &sin),
+            );
             let parts = centre.0.iter().zip(&centre.1);
             for ((&w, (&mc, &ms)), (&kc, &ks)) in
                 w.iter().zip(parts).zip(contact.0.iter().zip(&contact.1))
@@ -294,33 +301,6 @@ impl Tight {
         }
         rational([2, 1], points, weights)
     }
-}
-
-/// The product of two polynomials in Bernstein form.
-fn times(a: &[f64], b: &[f64]) -> Vec<f64> {
-    // the binomials `n` over 0, 1, .. `n`
-    let over = |n: usize| -> Vec<f64> {
-        let mut row = vec![1.0_f64];
-        for _ in 0..n {
-            let next = std::iter::once(0.0).chain(row.iter().copied());
-            let mut next: Vec<f64> = next
-                .zip(row.iter().copied().chain([0.0]))
-                .map(|(x, y)| x + y)
-                .collect();
-            std::mem::swap(&mut row, &mut next);
-        }
-        row
-    };
-    let n = (a.len() + b.len()).saturating_sub(2);
-    let mut out = vec![0.0; n + 1];
-    for (i, (x, bx)) in a.iter().zip(over(a.len().saturating_sub(1))).enumerate() {
-        for (j, (y, by)) in b.iter().zip(over(b.len().saturating_sub(1))).enumerate() {
-            if let Some(o) = out.get_mut(i + j) {
-                *o += x * bx * y * by;
-            }
-        }
-    }
-    out.into_iter().zip(over(n)).map(|(o, w)| o / w).collect()
 }
 
 /// The one-span rational net of `degrees` over the unit square.

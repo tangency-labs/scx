@@ -161,7 +161,12 @@ fn a_ring_beside_a_countersinks_cone_that_the_move_closes_is_left_out() {
         assert_eq!(made.body.faces().count(), faces - 1, "{delta}, {turn} deg");
         // the ring is said to be used up after 0.01 cos θ, shown on the rim the well and the
         // moved cone share, r 4 at `z_m`, that far off the ring's plane
-        let [w] = &made.report.warnings[..] else {
+        // What a moved cone passes whole is not decided beforehand.
+        let warnings = made.report.warnings.iter();
+        let warnings: Vec<_> = warnings
+            .filter(|w| w.kind != WarningKind::EndNotDecided)
+            .collect();
+        let [w] = warnings[..] else {
             panic!("{delta}, {turn} deg: {:?}", made.report.warnings)
         };
         assert_eq!(w.entity, Entity::Face(plane_at(&b, 1.5)));

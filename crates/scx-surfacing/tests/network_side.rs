@@ -44,7 +44,7 @@ fn given(source: CurveSource) -> BoundaryCurve {
     BoundaryCurve {
         source,
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -720,7 +720,7 @@ fn a_held_curve_keeps_its_face_in_every_order() {
             edge,
         },
         order: EndOrder::G1,
-        strength: 1.0,
+        strength: None,
     };
     let build = |u: &[BoundaryCurve], v: &[BoundaryCurve]| {
         boundary_surface(u, v, &mut PlainCx::new().cx(&doc()))

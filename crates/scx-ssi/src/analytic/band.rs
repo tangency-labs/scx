@@ -37,6 +37,7 @@ use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::wrap_angle;
 use scx_surface::Surface;
 
 use super::Contact::Transversal;
@@ -64,12 +65,6 @@ pub(super) struct Banded {
 /// The cross-section's 2D cross product.
 fn cross(a: Point2, b: Point2) -> f64 {
     a.x * b.y - a.y * b.x
-}
-
-/// `x` moved by whole turns into `(-pi, pi]`.
-fn wrap(x: f64) -> f64 {
-    let t = x.rem_euclid(TAU);
-    if t > PI { t - TAU } else { t }
 }
 
 /// The point of the circle `(0, r)` on the circle `(c, big)` on `q`'s side of the line
@@ -151,7 +146,10 @@ fn shared(
     // `b`'s extent is under a whole turn, so each end lies within half a turn of its middle
     // seen from `a` (the axes `delta` apart, far less than the radii).
     let mid = back(0.5 * (b0 + b1));
-    let (y0, y1) = (mid + wrap(back(b0) - mid), mid + wrap(back(b1) - mid));
+    let (y0, y1) = (
+        mid + wrap_angle(back(b0) - mid),
+        mid + wrap_angle(back(b1) - mid),
+    );
     let near = r2 - c.to_vec().length();
     if near <= delta {
         return (!full(ra.around)).then(|| vec![ra.around]);
@@ -293,7 +291,7 @@ fn ends(
 /// unwrapped about the crossing's angle: `(lo, hi)`.
 fn span(ang: &dyn Fn(Point2) -> f64, q: Point2, m0: Point2, m1: Point2) -> (f64, f64) {
     let aq = ang(q);
-    let (x0, x1) = (aq + wrap(ang(m0) - aq), aq + wrap(ang(m1) - aq));
+    let (x0, x1) = (aq + wrap_angle(ang(m0) - aq), aq + wrap_angle(ang(m1) - aq));
     (x0.min(x1), x0.max(x1))
 }
 
@@ -351,7 +349,7 @@ pub(super) fn holds(
         };
         let (lo, hi) = span(&angle_a, q, m0, m1);
         let aq = angle_a(q);
-        let x = aq + wrap(angle_a(p) - aq);
+        let x = aq + wrap_angle(angle_a(p) - aq);
         lo <= x && x <= hi
     })
 }
@@ -449,7 +447,7 @@ pub(super) fn bands(
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
         // `b`'s angle of `a`'s point at `x`, unwrapped about `near`.
-        let b_of = |x: f64, near: f64| near + wrap(angle_b(point_a(x)) - near);
+        let b_of = |x: f64, near: f64| near + wrap_angle(angle_b(point_a(x)) - near);
         let mut us = Vec::new();
         for w in cuts.windows(2) {
             let &[x0, x1] = w else { continue };

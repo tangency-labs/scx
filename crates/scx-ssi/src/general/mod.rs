@@ -1127,8 +1127,10 @@ fn moved_in(
     };
     let exact = |[la, lb]: &[local::Asked; 2]| la.off == 0.0 && lb.off == 0.0;
     let tol = coincident(res, acc[0], acc[1]).mm();
-    let first =
-        local::Local::of(a, ae, b, be, tol, &[]).and_then(|l| Some((l, into(&mut store, &l)?)));
+    let boxes = pieces::kept_box(store.as_deref_mut(), a, ae)
+        .and_then(|x| Some([x, pieces::kept_box(store.as_deref_mut(), b, be)?]));
+    let frame_by = |rooms: &[local::Room]| local::Local::in_boxes([a, b], boxes?, tol, rooms);
+    let first = frame_by(&[]).and_then(|l| Some((l, into(&mut store, &l)?)));
     // Both surfaces move into the frame exactly, so what is proved in it is proved of the
     // surfaces given (row PF7345): into the first where they do, else into the finest they do.
     // But where a side kept a point stands off its stored place, both surfaces' displacements are
@@ -1160,7 +1162,7 @@ fn moved_in(
                 None => local::Room::of(s),
             };
             let rooms = room(a).zip(room(b));
-            let l = rooms.and_then(|(ra, rb)| local::Local::of(a, ae, b, be, tol, &[ra, rb]));
+            let l = rooms.and_then(|(ra, rb)| frame_by(&[ra, rb]));
             l.and_then(|l| {
                 let at = into(&mut store, &l)?;
                 exact(&at).then(|| (l, at.map(|x| x.surface), [0.0; 2], acc))

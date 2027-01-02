@@ -4,40 +4,14 @@
 //!
 //! A sweep notes its work in the scratch ([`scx_brep::op::Scratch::charged`]), a Boolean and a split state
 //! theirs in the report, and where they fail note it as in no report. A route that cuts several regions one
-//! after another has all of it on one budget ([`Share::One`]): each operation starts on what is left, and
+//! after another has all of it on one budget ([`on_balance`]): each operation starts on what is left, and
 //! what it spent is charged to the budget and noted in the scratch once, finished or not.
 
-use scx_brep::op::Cx;
+use scx_boolean::NoItems;
+use scx_brep::op::{Cx, Done};
 use scx_num::budget::{Budget, Exhausted};
 
-/// Whether the operations run inside a step share the budget of its caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Share {
-    /// Each has the context's own budget, and the caller accounts for the steps it charged alone.
-    Apart,
-    /// All are on the caller's budget.
-    One,
-}
-
-impl Share {
-    /// `f` run by this share of `budget`; `work` is what only its report states.
-    ///
-    /// # Errors
-    ///
-    /// A spent budget.
-    pub(crate) fn run<T>(
-        self,
-        budget: &mut Budget,
-        cx: &mut Cx<'_>,
-        f: impl FnOnce(&mut Cx<'_>) -> T,
-        work: impl FnOnce(&T) -> u64,
-    ) -> Result<T, Exhausted> {
-        match self {
-            Self::Apart => Ok(f(cx)),
-            Self::One => on_balance(budget, cx, f, work),
-        }
-    }
-}
+use crate::{Blended, InsertError};
 
 /// `f` run on what `budget` has left, what it spent charged to it once: what the scratch notes inside, and
 /// what only its report, `work`, carries.
@@ -51,14 +25,118 @@ pub(crate) fn on_balance<T>(
     f: impl FnOnce(&mut Cx<'_>) -> T,
     work: impl FnOnce(&T) -> u64,
 ) -> Result<T, Exhausted> {
-    let (before, since) = (budget.used(), cx.scratch.unreported());
+    let (before, since) = (cx.scratch.charged(), cx.scratch.unreported());
     let made = cx.metered(budget, f);
-    let inside = budget.used().saturating_sub(before);
+    let inside = cx.scratch.charged().saturating_sub(before);
     let lost = cx.scratch.take_unreported(since);
     let rest = work(&made).saturating_sub(inside).saturating_add(lost);
     cx.scratch.note_charged(rest);
-    budget.charge(rest)?;
+    budget.record_counted(rest);
+    // a stop is `made`'s own answer, or the next step's, and goes before a budget it ran out beside
+    if !cx.stop.is_set() {
+        budget.charge(0)?;
+    }
     Ok(made)
+}
+
+/// The operation `f` inside a blend, a Boolean, a split or a sweep, on what `budget` has left: what it did
+/// is charged to `budget` and noted in the scratch once, built or not ([`on_balance`]). The one way a step
+/// of a blend runs an operation whose report it does not hand on.
+///
+/// # Errors
+///
+/// `f`'s, or a spent budget.
+pub(crate) fn nested<E: From<Exhausted>>(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, E>,
+) -> Result<Done<NoItems>, E> {
+    on_balance(budget, cx, f, |r| r.as_ref().map_or(0, |d| d.report.work))?
+}
+
+/// [`nested`] of an operation whose answer is a blend.
+///
+/// # Errors
+///
+/// `f`'s, or a spent budget.
+pub(crate) fn nested_blend(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<Blended, InsertError>,
+) -> Result<Blended, InsertError> {
+    on_balance(budget, cx, f, |r| {
+        r.as_ref().map_or(0, |b| b.done.report.work)
+    })?
+}
+
+/// [`nested`] of a sweep, which notes its work in the scratch itself.
+///
+/// # Errors
+///
+/// `f`'s, or a spent budget.
+pub(crate) fn swept<T, E: From<Exhausted>>(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
+) -> Result<T, E> {
+    on_balance(budget, cx, f, |_| 0)?
+}
+
+/// `f`, a route of several operations, on one budget, the context's: its report has all that was
+/// spent on the way, whatever `f` stated there, and so has the scratch, built or not.
+///
+/// # Errors
+///
+/// `f`'s.
+pub(crate) fn route(
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<Blended, InsertError>,
+) -> Result<Blended, InsertError> {
+    route_told(cx, f, |made| Some(made))
+}
+
+/// [`route`] of one that may have nothing to do (`None`), its look paid for all the same.
+///
+/// # Errors
+///
+/// `f`'s.
+pub(crate) fn route_tried(
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<Option<Blended>, InsertError>,
+) -> Result<Option<Blended>, InsertError> {
+    route_told(cx, f, Option::as_mut)
+}
+
+fn route_told<T>(
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<T, InsertError>,
+    blend: impl FnOnce(&mut T) -> Option<&mut Blended>,
+) -> Result<T, InsertError> {
+    let mut budget = cx.budget();
+    let since = cx.scratch.charged();
+    let mut made = f(&mut budget, cx);
+    cx.scratch.note_charged(budget.uncounted());
+    if let Some(made) = made.as_mut().ok().and_then(blend) {
+        made.done.report.work = cx.scratch.charged().saturating_sub(since);
+    }
+    made
+}
+
+/// `f`, a reading that charges its steps to `budget` and notes them in the scratch itself: `budget` keeps
+/// them apart, so that whoever tells its work ([`Budget::uncounted`]) does not tell them again.
+pub(crate) fn told<T>(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> T,
+) -> T {
+    let (told, paid) = (budget.counted(), budget.charged());
+    let before = cx.scratch.charged();
+    let made = f(budget, cx);
+    // no more than was paid here: what the scratch has beyond that is no step of `budget`
+    let noted = cx.scratch.charged().saturating_sub(before);
+    let own = budget.charged().saturating_sub(paid);
+    budget.set_counted(told.saturating_add(noted.min(own)));
+    made
 }
 
 /// `f`, a reading that charges its steps to `budget` and notes nothing itself, with what it spent noted in
@@ -68,10 +146,11 @@ pub(crate) fn noted<T>(
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> T,
 ) -> T {
-    let before = budget.used();
+    let before = budget.uncounted();
     let read = f(budget, cx);
-    cx.scratch
-        .note_charged(budget.used().saturating_sub(before));
+    let steps = budget.uncounted().saturating_sub(before);
+    cx.scratch.note_charged(steps);
+    budget.set_counted(budget.counted().saturating_add(steps));
     read
 }
 
@@ -106,7 +185,7 @@ mod tests {
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let mut budget = Budget::new(BEFORE.saturating_add(grant));
         budget.charge(BEFORE).unwrap();
-        let made = Share::One.run(
+        let made = on_balance(
             &mut budget,
             &mut cx,
             |cx| split(&cube, &Tool::Surface(by), cx),
@@ -125,6 +204,59 @@ mod tests {
     fn at_five() -> Frame {
         let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
         Frame::new(Point3::new(0.0, 0.0, 5.0), z, x).unwrap()
+    }
+
+    /// A reading that notes its own steps is told once, and a step of nobody's budget that it notes beside
+    /// them takes nothing off what is still to be told.
+    #[test]
+    fn what_a_reading_noted_itself_is_not_told_again() {
+        let doc = Document::default();
+        let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut budget = Budget::new(100);
+        budget.charge(3).unwrap();
+        for beside in [0, 50] {
+            let (before, scratch) = (budget.charged(), cx.scratch.charged());
+            told(&mut budget, &mut cx, |budget, cx| {
+                budget.charge(7).unwrap();
+                cx.scratch.note_charged(7 + beside);
+            });
+            assert_eq!(budget.charged(), before + 7);
+            assert_eq!(cx.scratch.charged(), scratch + 7 + beside);
+            assert_eq!(budget.uncounted(), 3, "{beside}");
+        }
+        // one that notes nothing itself is noted, and an operation's own share stays apart
+        noted(&mut budget, &mut cx, |budget, cx| {
+            budget.charge(4).unwrap();
+            cx.metered(budget, |cx| cx.scratch.note_charged(5));
+        });
+        assert_eq!((budget.charged(), budget.uncounted()), (26, 3));
+        assert_eq!(cx.scratch.charged(), 7 + 57 + 9);
+    }
+
+    /// A stop in a step that also spent more than was left comes out as the stop.
+    #[test]
+    fn a_stop_goes_before_a_budget_spent_beside_it() {
+        let doc = Document::default();
+        for stops in [false, true] {
+            let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut budget = Budget::new(5);
+            let made: Result<(), InsertError> = swept(&mut budget, &mut cx, |cx| {
+                cx.scratch.note_charged(6);
+                if stops {
+                    cx.stop.set();
+                }
+                cx.stop.check()?;
+                Ok(())
+            });
+            if stops {
+                assert!(matches!(made, Err(InsertError::Stopped)));
+            } else {
+                assert!(matches!(made, Err(InsertError::Exhausted(_))));
+            }
+            assert_eq!((budget.charged(), budget.uncounted()), (6, 0));
+        }
     }
 
     /// A split that runs out has spent what it was given, and the caller's budget says so.

@@ -5,8 +5,8 @@
 //!
 //! - **The net alone is enough to build the face.** It stands where the face is, in the unit of
 //!   the list the surface stands in. By the format's rule a reader that does not rebuild the
-//!   definition takes the net and says which face and why. scx's own reader does not do so yet: at
-//!   this version it refuses the face by name.
+//!   definition takes the net and says which face and why. scx's own reader does so for all but a
+//!   [`BallPatch`], which it reads as its sphere where the net is shown to lie on it.
 //! - **The definitions here are those two kernels can both hold.** For any other a writer gives
 //!   the net and should say what was lost.
 //! - **The definition is what was asked for**, in neutral terms: supports, spine, size and

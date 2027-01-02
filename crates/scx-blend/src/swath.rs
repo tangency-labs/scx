@@ -12,12 +12,13 @@
 //! two end rays are closed forms, so the part of the trace inside is a few intervals, compared
 //! with the edge's own ([`Swath::met`]).
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::TAU;
 
 use scx_num::fmath;
 use scx_num::tol::rounding_of_copies;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 
 /// The part of a ring in a face's plane a turned round passes over, grown by the resolution
 /// every way: a rim outside it is clear of the round, and one the rail only touches is met.
@@ -247,7 +248,7 @@ impl Swath {
     fn over(&self, p: Point2) -> bool {
         self.span.is_none_or(|(from, to)| {
             let mid = 0.5 * (from + to);
-            let off = (fmath::atan2(p.y, p.x) - mid + PI).rem_euclid(TAU) - PI;
+            let off = wrap_angle(fmath::atan2(p.y, p.x) - mid);
             off.abs() <= 0.5 * (to - from)
         })
     }

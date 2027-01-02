@@ -493,8 +493,12 @@ fn chain_middle(draft: &scx_brep::Draft, lp: &[Stretch], fr: &Frame) -> Option<P
 /// two closed faces of it on opposite sides (walls crossed, row PF6018), and on the cavity side
 /// of every other face of the offset whose wall it lies within (its foot on that face's
 /// surface inside the face, nearer than the wall). A face's cavity side is against the
-/// outward normal there. A point the classification cannot place (a refusal or the budget)
-/// is not taken as cavity: the face is left for the gate.
+/// outward normal there. A point the classification refuses to place is not taken as cavity:
+/// the face is left for the gate.
+///
+/// # Errors
+///
+/// [`LocalError`]: the stop flag and the budget.
 fn floor_is_cavity(
     body: &Brep,
     f: FaceId,
@@ -516,6 +520,7 @@ fn floor_is_cavity(
             .region(r)
             .is_some_and(scx_brep::Region::is_solid),
         Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+        Err(e @ BodyqError::Exhausted { .. }) => return Err(LocalDefect::Query(e).into()),
         Ok(_) | Err(_) => false,
     };
     if !in_body {

@@ -78,8 +78,10 @@ use crate::mesh::{Mesh, weld_mapped};
 use scx_base::union_find;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath as det;
 use scx_num::key_bits;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
 type V3 = Point3;
@@ -1680,13 +1682,8 @@ fn by_ears(
     };
     // Turns under this (twice an area, mm²) are straight: a corner there is no ear.
     let tiny = {
-        let mut low = [f64::INFINITY; 2];
-        let mut high = [f64::NEG_INFINITY; 2];
-        for p in &flat {
-            low = [low[0].min(p[0]), low[1].min(p[1])];
-            high = [high[0].max(p[0]), high[1].max(p[1])];
-        }
-        let size = (high[0] - low[0]).max(high[1] - low[1]);
+        let size = Extent2d::hull(flat.iter().map(|&p| Point2::from(p)))
+            .map_or(f64::INFINITY, |b| b.x_length().max(b.y_length()));
         (size * size * 1e-12).max(f64::MIN_POSITIVE)
     };
     let angle = |a: usize, b: usize, c: usize| {

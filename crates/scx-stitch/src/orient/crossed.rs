@@ -238,9 +238,11 @@ impl Build<'_> {
                 cx,
                 budget,
             )? {
-                lies.nested.insert((i, j));
+                pay(met.len(), budget, cx.stop)?;
+                lies.nested.insert((i, j), at_touch(met)?);
             } else {
-                lies.open.insert((i, j));
+                pay(met.len(), budget, cx.stop)?;
+                lies.open.insert((i, j), at_touch(met)?);
             }
             for k in [i, j] {
                 if last.get(&k) == Some(&at) {
@@ -315,16 +317,36 @@ impl Build<'_> {
     }
 }
 
+/// The two faces that tell where the sets of `met` touch: two that lie on each other before two that
+/// touch in a line or a point.
+fn at_touch(met: &[Met]) -> Result<[FaceId; 2], StitchError> {
+    let m = met.iter().min_by_key(|m| (m.how, m.a, m.b));
+    m.map(|m| [m.a, m.b]).ok_or_else(lost)
+}
+
 /// How the closed sets that meet lie against each other, each two with the lesser first.
 #[derive(Default)]
 pub(super) struct Lies {
     /// Proved to stand against each other at most, neither in the other.
     pub(super) apart: BTreeSet<(usize, usize)>,
     /// Their insides overlap and nothing shows them to run through each other: one has to be in the
-    /// other.
-    pub(super) nested: BTreeSet<(usize, usize)>,
-    /// Neither: they touch, and nothing found of either is in the other.
-    pub(super) open: BTreeSet<(usize, usize)>,
+    /// other. With two faces where they touch.
+    pub(super) nested: BTreeMap<(usize, usize), [FaceId; 2]>,
+    /// Neither: they touch, and nothing found of either is in the other. With two faces where they
+    /// touch.
+    pub(super) open: BTreeMap<(usize, usize), [FaceId; 2]>,
+}
+
+impl Lies {
+    /// Two faces where the sets `i` and `j` touch, unless they are proved to stand apart or their
+    /// faces are clear of each other.
+    pub(super) fn touch(&self, i: usize, j: usize) -> Option<[FaceId; 2]> {
+        let two = (i.min(j), i.max(j));
+        self.nested
+            .get(&two)
+            .or_else(|| self.open.get(&two))
+            .copied()
+    }
 }
 
 /// How two solids lie against each other.

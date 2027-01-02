@@ -321,6 +321,7 @@ impl Build<'_> {
         let plan = self.plan(&body, &units, (&made, plan), cx, budget)?;
         let homes = self.buries_nothing(&body, (&units, &spread), &others, &plan, cx, budget)?;
         let made = label(&mut self.draft, &units, &plan, kept)?;
+        self.keep_on_wall(&plan);
         self.rehouse(&others, &homes, &plan, &made, budget, stop)?;
         Ok(true)
     }

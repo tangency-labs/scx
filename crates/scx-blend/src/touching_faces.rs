@@ -72,6 +72,7 @@ use scx_surface::blend::{Blend, Section, Side, Support};
 use scx_surface::{Plane, Surface, pcurve_of};
 use std::sync::Arc;
 
+use crate::balance::{nested, nested_blend, route_tried, swept};
 use crate::corner::{BlendOptions, EdgeTurn};
 use crate::flat::{Halt, proved_plane};
 use crate::insert::{blend_past_touching, reported_again};
@@ -707,16 +708,29 @@ pub(crate) fn first(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    route_tried(cx, |budget, cx| first_on(body, asks, opts, budget, cx))
+}
+
+/// [`first`] on `budget`, its report's work still to be stated.
+///
+/// # Errors
+///
+/// Those of [`first`].
+fn first_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
     if !opts.setbacks.is_empty() || opts.any_swept() {
         return Ok(None);
     }
     let Some(acc) = Accuracy::new(cx.doc.resolution().approx()) else {
         return Ok(None);
     };
-    let mut budget = cx.budget();
-    let rounds = plan(body, asks, acc, cx.promotes(), &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    let rounds = rounds.map_err(InsertError::Plan)?;
+    let rounds =
+        plan(body, asks, acc, cx.promotes(), budget, cx.stop).map_err(InsertError::Plan)?;
     if rounds.is_empty() {
         return Ok(None);
     }
@@ -729,13 +743,15 @@ pub(crate) fn first(
     // the cuts, one after another; the cylinders' faces followed through each
     let mut at = body.clone();
     let mut changes: Option<Changes> = None;
-    let mut work = budget.used();
     let mut cylinders: Vec<FaceId> = Vec::new();
     for round in &rounds {
-        let (tool, arc) = sliver(round, cx).map_err(|e| refuse(round, e))?;
-        let cut = boolean(&at, &tool, BooleanOp::Subtract, cx)
-            .map_err(|e| refuse(round, TouchingError::Boolean(e)))?;
-        work += cut.report.work;
+        let (tool, arc) = swept(budget, cx, |cx| {
+            sliver(round, cx).map_err(|e| refuse(round, e))
+        })?;
+        let cut = nested(budget, cx, |cx| {
+            boolean(&at, &tool, BooleanOp::Subtract, cx)
+        })
+        .map_err(|e| refuse(round, TouchingError::Boolean(e)))?;
         // the sliver's faces stand for nothing of the body but the cylinder's, made at the
         // vertex
         let v = round.vertex;
@@ -848,7 +864,10 @@ pub(crate) fn first(
         mut made,
         corners,
         ends: _,
-    } = blend_past_touching(&at, &asked, &inner, earlier, cx).map_err(|e| {
+    } = nested_blend(budget, cx, |cx| {
+        blend_past_touching(&at, &asked, &inner, earlier, cx)
+    })
+    .map_err(|e| {
         // the chain's ball stands still on a cylinder cut here: the two faces touch there
         // still, as where the cut itself is refused, and the body with that cylinder is not
         // the caller's (row `PF8174`)
@@ -863,12 +882,12 @@ pub(crate) fn first(
                 .map(|(round, _)| round),
             _ => None,
         };
-        match still {
-            Some(round) => refuse(round, TouchingError::StandsStill),
-            None => e,
+        if let Some(round) = still {
+            return refuse(round, TouchingError::StandsStill);
         }
+        let picks = of.iter().copied().collect();
+        e.end_as_asked(body, (&at, &changes), &picks, 0)
     })?;
-    work += done.report.work;
     // a face made along what the cut left of an asked edge names the asked edge
     for m in &mut made {
         if let Some(&(_, e)) = of.iter().find(|&&(p, _)| p == m.edge) {
@@ -894,7 +913,7 @@ pub(crate) fn first(
     }
     let corners = crate::made_corner::traced(corners, &changes);
     let changes = changes.then(done.changes, &done.body, |o| o);
-    let report = reported_again(&done.body, &done.report, work);
+    let report = reported_again(&done.body, &done.report, 0);
     Ok(Some(Blended::new(
         Done::new(done.body, changes, report),
         made,

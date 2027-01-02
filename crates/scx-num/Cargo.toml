@@ -12,8 +12,8 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # Layer 0 depends only on the base layer (`scx-base`, `scx-fmath`) and nothing outside the workspace.
 [dependencies]
-scx-base = { path = "../scx-base", version = "=0.11.0" }
-scx-fmath = { path = "../scx-fmath", version = "=0.11.0" }
+scx-base = { path = "../scx-base", version = "=0.13.0" }
+scx-fmath = { path = "../scx-fmath", version = "=0.13.0" }
 
 # The test kit's references (layers.txt [testkit]: a dev-dependency only, never published).
 [dev-dependencies]

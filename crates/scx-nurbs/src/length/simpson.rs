@@ -24,7 +24,6 @@
 
 use scx_num::binomial::binomial;
 use scx_num::interval::Ivl;
-use scx_num::jet::square;
 
 use super::H;
 
@@ -104,7 +103,7 @@ fn square_terms(s: &[Ivl], k: usize, lo: usize) -> Vec<Ivl> {
             let j = k.checked_sub(i).filter(|&j| j >= lo)?;
             let (si, sj) = (*s.get(i)?, *s.get(j)?);
             Some(if i == j {
-                square(si)
+                si.square()
             } else {
                 (si * sj).times_point(2.0)
             })
@@ -180,7 +179,7 @@ pub(super) fn length(points: &[H], point_error: f64, weight_error: f64) -> Optio
             }
         }
         for (total, n) in node_squares.iter_mut().zip(numerator.samples()?) {
-            *total = *total + square(n);
+            *total = *total + n.square();
         }
     }
     let [q0, ..] = q;
@@ -213,8 +212,9 @@ pub(super) fn length(points: &[H], point_error: f64, weight_error: f64) -> Optio
     let remainder = fourth / Ivl::from(120.0);
     let [start, middle, end] = node_squares.map(Ivl::sqrt);
     let [wa, wm, wz] = weights.samples()?;
-    let simpson = (start / square(wa) + (middle / square(wm)).times_point(4.0) + end / square(wz))
-        / Ivl::from(6.0);
+    let simpson =
+        (start / wa.square() + (middle / wm.square()).times_point(4.0) + end / wz.square())
+            / Ivl::from(6.0);
     let length = simpson - remainder;
     length
         .is_finite()

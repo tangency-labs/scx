@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A NURBS support's point over a ring of series, by the piece's Taylor form about a home
-//! point ([`point`]). The series certificate needs it ([`super::surface_series`]).
+//! point ([`point`]). The series certificate needs it ([`super::foot_series`]).
 //!
 //! The basis-sum form (`NurbsSurface::point_over`) encloses each basis function apart, so
 //! the enclosure widens by the points' size times the share of the span the run sweeps; de

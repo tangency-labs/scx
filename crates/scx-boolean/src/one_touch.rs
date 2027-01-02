@@ -63,7 +63,7 @@ fn touch(ops: Operands<'_>, c: &Contact) -> Option<([EdgeId; 2], [f64; 2])> {
         return None;
     };
     let inside = c.tangent
-        && c.off_end.is_none()
+        && !c.off_end.contains(&true)
         && Side::BOTH
             .into_iter()
             .all(|s| as_vertex(ops, s, c).is_none());

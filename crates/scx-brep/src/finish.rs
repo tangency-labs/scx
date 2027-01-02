@@ -22,6 +22,7 @@ use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 
 use crate::draft::Draft;
+use scx_num::budget::{Exhausted, Stopped};
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 
@@ -44,17 +45,38 @@ pub enum FinishCause {
     Geometry(GeometryCause),
     /// A closed shell encloses the wrong side of its region, or its side cannot be decided.
     Orientation(OrientationCause),
+    /// The budget ran out ([`Draft::finish_within`](crate::Draft::finish_within)): nothing is
+    /// said of the draft.
+    Exhausted(Exhausted),
+    /// The caller stopped the work ([`Draft::finish_within`](crate::Draft::finish_within)):
+    /// nothing is said of the draft.
+    Stopped(Stopped),
+}
+
+impl From<Exhausted> for FinishCause {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for FinishCause {
+    fn from(e: Stopped) -> Self {
+        Self::Stopped(e)
+    }
 }
 
 impl FinishCause {
     /// [`ErrorKind::Defect`] for a missing curve (D8); [`ErrorKind::Refused`] for a
-    /// structure or geometry the draft's builder must change. An operation that reaches either from
-    /// its own draft reports its own `Defect` (01 §6).
+    /// structure or geometry the draft's builder must change; [`ErrorKind::Exhausted`] and
+    /// [`ErrorKind::Cancelled`] for a budget and a stop that ended the work. An operation that
+    /// reaches a refusal from its own draft reports its own `Defect` (01 §6).
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::MissingCurve { .. } => ErrorKind::Defect,
             Self::Structure(_) | Self::Geometry(_) | Self::Orientation(_) => ErrorKind::Refused,
+            Self::Exhausted(e) => e.kind(),
+            Self::Stopped(e) => e.kind(),
         }
     }
 
@@ -66,6 +88,8 @@ impl FinishCause {
             Self::Structure(cause) => cause.name(),
             Self::Geometry(cause) => cause.name(),
             Self::Orientation(cause) => cause.name(),
+            Self::Exhausted(e) => e.name(),
+            Self::Stopped(e) => e.name(),
         }
     }
 }
@@ -77,6 +101,8 @@ impl fmt::Display for FinishCause {
             Self::Structure(cause) => cause.fmt(f),
             Self::Geometry(cause) => cause.fmt(f),
             Self::Orientation(cause) => cause.fmt(f),
+            Self::Exhausted(e) => e.fmt(f),
+            Self::Stopped(e) => e.fmt(f),
         }
     }
 }
@@ -790,7 +816,7 @@ impl crate::Located for FinishCause {
             Self::MissingCurve { edge } => edge.loci(),
             Self::Structure(c0) => c0.loci(),
             Self::Geometry(c0) => c0.loci(),
-            Self::Orientation(..) => Vec::new(),
+            Self::Orientation(..) | Self::Exhausted(_) | Self::Stopped(_) => Vec::new(),
         }
     }
 }

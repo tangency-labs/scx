@@ -82,16 +82,10 @@ pub fn outline_place(points: &[Point3], lengths: &[f64], point: Point3) -> f64 {
     let mut best = (f64::INFINITY, 0.0);
     for (w, l) in points.windows(2).zip(lengths) {
         let &[a, b] = w else { continue };
-        let ab = b - a;
-        let len2 = ab.dot(ab);
-        let t = if len2 > 0.0 {
-            ((point - a).dot(ab) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let d = (a + ab * t).distance(point);
+        let (near, t) = scx_num::line::nearest_on_segment(point, a, b);
+        let d = near.distance(point);
         if d < best.0 {
-            best = (d, l + len2.sqrt() * t);
+            best = (d, l + a.distance(b) * t);
         }
     }
     best.1

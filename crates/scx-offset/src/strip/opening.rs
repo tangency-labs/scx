@@ -165,6 +165,8 @@ fn clear_of(body: &Brep, strip: FaceId, closes: &Closes, struck: FaceId) -> bool
 /// it, and the wall is read there ([`Read::short_of_low`]). Within a zone of the lean at which the inset of N1 meets the opening just at the
 /// cavity's far end, either may stand; each is said or not as it was built.
 ///
+/// The walls `whole`, each by its strip and its side, are known to be all there and are not read.
+///
 /// A net is read where the shell read it as its plane (the `body` given here); one it did not read
 /// names no lip. The shell of such a lip is refused then.
 ///
@@ -179,6 +181,7 @@ fn clear_of(body: &Brep, strip: FaceId, closes: &Closes, struck: FaceId) -> bool
 pub(crate) fn thin_lips(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    whole: &BTreeSet<[FaceId; 2]>,
     d: f64,
     made: &Brep,
     budget: &mut Budget,
@@ -201,6 +204,9 @@ pub(crate) fn thin_lips(
     for &p in &read.moved {
         pay(on.budget, 1, stop)?;
         for section in read.sections(p) {
+            if whole.contains(&[p, section.wall]) {
+                continue;
+            }
             if let Some((thinnest, largest)) = read.thin(p, &section, made, &mut on, stop)? {
                 said.push(Warning {
                     entity: Entity::Face(p),
@@ -1284,7 +1290,15 @@ mod tests {
             let opened = BTreeSet::from([open]);
             let look = |limit: u64| {
                 let budget = &mut Budget::new(limit);
-                let said = thin_lips(&body, &opened, 0.4, &made, budget, &Stop::new());
+                let said = thin_lips(
+                    &body,
+                    &opened,
+                    &BTreeSet::new(),
+                    0.4,
+                    &made,
+                    budget,
+                    &Stop::new(),
+                );
                 (said, budget.used())
             };
             let (_, whole) = look(u64::MAX);

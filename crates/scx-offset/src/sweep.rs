@@ -276,18 +276,11 @@ impl Frame {
     /// near the normal ([`Aligned`]) the first two are small and narrow, and the third read
     /// as the quotient of the normal by its length is as wide as that length.
     fn upright(mut self) -> Self {
-        let square = |x: Ivl| {
-            if x.lo >= 0.0 || x.hi <= 0.0 {
-                x * x
-            } else {
-                Ivl::new(0.0, (x * x).hi)
-            }
-        };
         let n = self.normal;
         if n.z.lo <= 0.0 {
             return self;
         }
-        let rest = Ivl::from(1.0) - square(n.x) - square(n.y);
+        let rest = Ivl::from(1.0) - n.x.square() - n.y.square();
         if rest.lo > 0.0 {
             self.normal.z = n.z.narrowed(rest.sqrt());
         }

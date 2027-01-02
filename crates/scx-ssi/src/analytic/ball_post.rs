@@ -43,6 +43,7 @@
 use core::f64::consts::PI;
 
 use scx_curve::{Circle, bounded_radius_tol};
+use scx_num::binomial::bernstein_product;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -53,7 +54,7 @@ use super::Intersection;
 use super::clip::Clip;
 use super::coaxial::{Form, Revolution};
 use super::crossing::{
-    Cubic, FIRST, Level, Place, ROUND, Run, SHARE, clipped, follows, hermite, norm, times, written,
+    Cubic, FIRST, Level, Place, ROUND, Run, SHARE, clipped, follows, hermite, norm, written,
 };
 use super::nodal::off_the_class;
 
@@ -227,13 +228,13 @@ impl Pair {
     fn proved(&self, q: &[[f64; 3]; 4]) -> Option<f64> {
         let [x, y, z] = [0, 1, 2].map(|i: usize| q.map(|p| p.get(i).copied().unwrap_or(f64::NAN)));
         let largest = |v: &[f64]| v.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
-        let round: Vec<f64> = times(&x, &x)
+        let round: Vec<f64> = bernstein_product(&x, &x)
             .iter()
-            .zip(&times(&y, &y))
+            .zip(&bernstein_product(&y, &y))
             .map(|(a, b)| a + b)
             .collect();
-        let up = times(&z, &z);
-        let raised = times(&x, &[1.0; 4]);
+        let up = bernstein_product(&z, &z);
+        let raised = bernstein_product(&x, &[1.0; 4]);
         let (wide, tall) = (largest(&round), largest(&up));
         let off = round
             .iter()

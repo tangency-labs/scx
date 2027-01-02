@@ -265,6 +265,8 @@ pub(crate) fn held_piece(
     if u0 >= u1 {
         return Err(FormFault::Interval);
     }
+    // the far end first, where `NurbsCurve::trimmed` cuts at the near one first: that rounds
+    // differently, and these bits reach the net of the patch the piece bounds
     let mut cut = form;
     if u1 < 1.0 {
         cut = cut.split(u1).map_err(FormFault::Nurbs)?.0;

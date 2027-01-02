@@ -49,8 +49,9 @@ use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::line::segment_point_distance_2d;
+use scx_num::line::{nearest_on_segment_2d, segment_point_distance_2d};
 use scx_num::polygon::{convex_hull, signed_area};
+use scx_num::predicates::orient2d;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
@@ -200,15 +201,7 @@ impl CellGridError {
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Cell(e) | Self::Classify(e) => e.kind(),
-            Self::Boolean(e) => match e {
-                RegionBooleanError::Exhausted(_) => ErrorKind::Exhausted,
-                RegionBooleanError::Stopped => ErrorKind::Cancelled,
-                RegionBooleanError::Defect => ErrorKind::Defect,
-                RegionBooleanError::Undecided
-                | RegionBooleanError::GeneralCurve
-                | RegionBooleanError::TouchAtResolution
-                | RegionBooleanError::Pinched => ErrorKind::Unsupported,
-            },
+            Self::Boolean(e) => e.kind(),
             _ => ErrorKind::Refused,
         }
     }
@@ -400,7 +393,7 @@ fn clear_along(d: &[Point2], u: (f64, f64), web: f64, hi: f64) -> f64 {
             if cross(e, ax) < 0.0 {
                 inside = false;
             }
-            let t = ((ax.0 * e.0 + ax.1 * e.1) / (e.0 * e.0 + e.1 * e.1)).clamp(0.0, 1.0);
+            let (_, t) = nearest_on_segment_2d(x, a, b);
             best = best.min(fmath::hypot(ax.0 - t * e.0, ax.1 - t * e.1));
         }
         if inside { -best } else { best }
@@ -894,17 +887,29 @@ fn point_polygon_gap(poly: &[Point2], p: Point2) -> (f64, bool) {
     (gap, inside)
 }
 
-/// Whether the segments `a`-`b` and `c`-`d` cross or touch.
+/// Whether the segments `a`-`b` and `c`-`d` cross or touch, decided exactly ([`orient2d`]): the
+/// ends of each lie strictly on either side of the other's line, or an end of one lies on the
+/// other. Two that lie apart on one line do not meet.
 fn segments_meet(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
-    let side =
-        |p: Point2, q: Point2, r: Point2| cross((q.x - p.x, q.y - p.y), (r.x - p.x, r.y - p.y));
-    let (s1, s2) = (side(a, b, c), side(a, b, d));
-    let (s3, s4) = (side(c, d, a), side(c, d, b));
-    s1 * s2 <= 0.0 && s3 * s4 <= 0.0
+    let splits = |p: Point2, q: Point2, r: Point2, s: Point2| {
+        let side = orient2d(p, q, r);
+        side.is_ne() && orient2d(p, q, s) == side.reverse()
+    };
+    let within = |p: f64, q: f64, r: f64| p.min(q) <= r && r <= p.max(q);
+    let holds = |p: Point2, q: Point2, r: Point2| {
+        within(p.x, q.x, r.x) && within(p.y, q.y, r.y) && orient2d(p, q, r).is_eq()
+    };
+    (splits(a, b, c, d) && splits(c, d, a, b))
+        || holds(a, b, c)
+        || holds(a, b, d)
+        || holds(c, d, a)
+        || holds(c, d, b)
 }
 
 /// The distance between the segment `a`-`b` and the convex counter-clockwise polygon
-/// `poly`: zero when they meet.
+/// `poly`: zero when they meet or `a` is inside. Apart from that it is the least distance of an
+/// end of one from the other, rounded: by more than a fine resolution where a segment is very long,
+/// which is why a touch is not left to it.
 fn segment_polygon_gap(poly: &[Point2], a: Point2, b: Point2) -> f64 {
     let n = poly.len();
     if point_polygon_gap(poly, a).1 {
@@ -1969,5 +1974,85 @@ impl Planner<'_> {
             }));
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A square of side 5 and segments beside it, along its lower side's line and through it,
+    /// turned by 24 angles: the gap is the one of the unturned places, in both directions.
+    #[test]
+    fn the_gap_to_a_segment_on_a_side_s_line_is_the_way_along_it() {
+        let square = [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0)];
+        let cases = [
+            ("apart, past the side's end", (6.2, 0.0), (9.0, 0.0), 1.2),
+            ("apart, before its start", (-4.0, 0.0), (-1.0, 0.0), 1.0),
+            ("touching its end", (5.0, 0.0), (9.0, 0.0), 0.0),
+            ("touching its start", (-3.0, 0.0), (0.0, 0.0), 0.0),
+            ("overlapping it", (4.0, 0.0), (9.0, 0.0), 0.0),
+            ("inside it", (1.0, 0.0), (3.0, 0.0), 0.0),
+            ("the side itself", (0.0, 0.0), (5.0, 0.0), 0.0),
+            ("the side inside it", (-2.0, 0.0), (7.0, 0.0), 0.0),
+            ("across the square", (-1.0, 2.0), (6.0, 3.0), 0.0),
+            ("through two corners", (-1.0, -1.0), (6.0, 6.0), 0.0),
+            ("ending in the square", (-1.0, 2.0), (2.0, 2.0), 0.0),
+            ("beside it", (-1.0, -2.0), (6.0, -2.0), 2.0),
+        ];
+        for k in 0..24 {
+            let (sin, cos) = fmath::sin_cos(f64::from(k) * PI / 12.0);
+            let turned = |(x, y): (f64, f64)| {
+                Point2::new(12.3 + cos * x - sin * y, -7.7 + sin * x + cos * y)
+            };
+            let poly = square.map(turned);
+            for (name, from, to, want) in cases {
+                let (a, b) = (turned(from), turned(to));
+                for (a, b) in [(a, b), (b, a)] {
+                    let gap = segment_polygon_gap(&poly, a, b);
+                    assert!(
+                        (gap - want).abs() <= 1e-12,
+                        "{name}, turned by {k} twelfths of pi: {gap}, not {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A unit square whose lower side lies on a segment 2e7 long, or only touches it: the gap is
+    /// 0 itself, where the foot of an end on so long a segment is off by 4e-10.
+    #[test]
+    fn a_touch_of_a_very_long_segment_is_no_gap_at_all() {
+        let (l, r) = (0.099_999_999_999_999_87, 1.1);
+        let p = Point2::new;
+        let square = [p(l, 0.0), p(r, 0.0), p(r, 1.0), p(l, 1.0)];
+        for (name, a, b) in [
+            ("along the side", p(-1e7, 0.0), p(1e7, 0.0)),
+            ("from the side's end on", p(r, 0.0), p(1e7, 0.0)),
+            ("up to the side's start", p(-1e7, 0.0), p(l, 0.0)),
+            ("a point on the side", p(0.5, 0.0), p(0.5, 0.0)),
+        ] {
+            for (a, b) in [(a, b), (b, a)] {
+                assert!(segment_polygon_gap(&square, a, b) == 0.0, "{name}: {a:?}");
+            }
+        }
+        // Through the corner (2, 0) alone.
+        let other = [p(1.0, 0.0), p(2.0, 0.0), p(2.0, 1.0), p(1.0, 1.0)];
+        let (a, b) = (p(2.0 - 1e7, -1e7), p(2.0 + 1e7, 1e7));
+        for (a, b) in [(a, b), (b, a)] {
+            let gap = segment_polygon_gap(&other, a, b);
+            assert!(gap == 0.0, "through a corner: {gap}");
+        }
+        // Apart on the side's line, by 0.9 and by 1.1: measured.
+        for (a, b, want) in [
+            (p(2.0, 0.0), p(3.0, 0.0), 0.9),
+            (p(-3.0, 0.0), p(l - 1.1, 0.0), 1.1),
+            (p(2.0, 0.0), p(2.0, 0.0), 0.9),
+        ] {
+            for (a, b) in [(a, b), (b, a)] {
+                let gap = segment_polygon_gap(&square, a, b);
+                assert!((gap - want).abs() < 1e-12, "{gap}, not {want}");
+            }
+        }
     }
 }

@@ -7047,6 +7047,8 @@ fn a_tube_whose_closed_patch_is_shorter_than_its_face_keeps_its_wall() {
     let s = built(&parse(t).unwrap().exchange);
     assert_eq!(s.kind, SolidOrSheet::Solid);
     assert_eq!(counts(&s)[2], 3);
+    // the rims and the seam are on the continued wall: nothing stands off, the seam's ends included
+    assert!(s.raised.is_empty(), "{:?}", s.raised);
     let want = 1000.0 / 3.0 * 10.01;
     assert!(
         (vol(&s) - want).abs() < 1e-6 * want,
@@ -7522,6 +7524,19 @@ fn a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block() {
                 assert!(interval.max() > interval.min(), "{case}: {interval:?}");
             }
         }
+    }
+}
+
+/// [`lifted_bezier_block`] split just farther from its corner than the lift: the micro edge is longer
+/// than its gap, by as little as 1e-10, and stays an edge. A record stated any past the gap found would
+/// swallow it.
+#[test]
+fn an_edge_a_hair_longer_than_its_gap_stays() {
+    for q in [1e-10, 3e-10, 5e-10, 7e-10, 1e-9, 1e-8] {
+        let b = built(&lifted_bezier_block(20.0, 2e-3 + q, 2e-3));
+        assert_eq!(counts(&b), [2, 2, 6, 13, 9], "{q}: {:?}", b.notes);
+        let gone = |n: &Note| matches!(n, Note::CollapsedWithinAccuracy { .. });
+        assert!(!b.notes.iter().any(gone), "{q}: {:?}", b.notes);
     }
 }
 

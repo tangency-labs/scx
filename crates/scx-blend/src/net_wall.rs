@@ -258,7 +258,7 @@ fn blend_on(
     let Some(part) = on_surfaces(body, &taken.walls, cx) else {
         return Ok(None);
     };
-    let cut = crate::set_aside::cut_of(&part, &|e| e == first, &taken.body, Some(left), cx);
+    let cut = crate::set_aside::cut_of(&part, &|e| e == first, &taken.body, left, cx);
     #[cfg(test)]
     let cut = tests::injected(cut, tests::At::Cut, cx.stop);
     let Some(cut) = step(cut, first, cx)?.flatten() else {
@@ -744,6 +744,15 @@ fn blended_under(
             Some(e) if !e.is_empty() => found.push(e),
             _ => return Ok(None),
         }
+    }
+    // (a pick the split left in pieces that did not join is blended in all of them, issue 4101)
+    let picks: Vec<EdgeId> = each.iter().map(|p| p.edge).collect();
+    let all = noted(left, cx, |left, cx| {
+        let now = &low.body;
+        crate::pick_pieces::all_pieces(body, now, &low.changes, &picks, &mut found, left, cx)
+    })?;
+    if !all {
+        return Ok(None);
     }
     let on = carried_by(
         (body, &low.body, &low.changes),

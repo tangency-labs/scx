@@ -245,18 +245,6 @@ fn held(of: Option<Extent3d>, floor: (Point3, Vec3)) -> [f64; 2] {
     })
 }
 
-/// The box of two points.
-fn box_of([a, b]: [Point3; 2]) -> Option<Extent3d> {
-    Extent3d::from_bounds(
-        a.x.min(b.x),
-        a.y.min(b.y),
-        a.z.min(b.z),
-        a.x.max(b.x),
-        a.y.max(b.y),
-        a.z.max(b.z),
-    )
-}
-
 fn along(a: Vec3, up: Vec3) -> bool {
     a.cross(up).length() <= SQUARE
 }
@@ -275,7 +263,7 @@ fn edge_reach<E: From<Exhausted> + From<Stopped>>(
     let ends = [e.start().point(), e.end().point()];
     let curve = match e.shape() {
         EdgeShape::Curve { curve, .. } => curve,
-        EdgeShape::Collapsed => return Ok((heights(&ends, floor), box_of(ends))),
+        EdgeShape::Collapsed => return Ok((heights(&ends, floor), Extent3d::hull(ends))),
     };
     let round = |f: &scx_num::frame::Frame, [a, b]: [f64; 2]| {
         let up = floor.1;
@@ -288,7 +276,7 @@ fn edge_reach<E: From<Exhausted> + From<Stopped>>(
         [at - wide - off, at + wide + off]
     };
     let whole = match curve {
-        Curve::Line(_) => return Ok((heights(&ends, floor), box_of(ends))),
+        Curve::Line(_) => return Ok((heights(&ends, floor), Extent3d::hull(ends))),
         Curve::Circle(c) => round(c.frame(), [c.radius().mm(); 2]),
         Curve::Ellipse(c) => round(c.frame(), [c.semi_x().mm(), c.semi_y().mm()]),
         _ => ANY,
@@ -401,7 +389,10 @@ fn whole_reach(s: &Surface, (on, up): (Point3, Vec3)) -> Option<Reach> {
     let from = centre - on;
     let h = far(up) + 16.0 * f64::EPSILON * (from.length() + far(up));
     let at = from.dot(up);
-    Some(([at - h, at + h], box_of([centre - half, centre + half])))
+    Some((
+        [at - h, at + h],
+        Extent3d::hull([centre - half, centre + half]),
+    ))
 }
 
 /// How far the surface of the face `f` reaches over the face, paid for before it is read ([`price`]). One of no

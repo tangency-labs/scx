@@ -508,6 +508,51 @@ impl Offset {
         })
     }
 
+    /// The least radius `base` bends with on the side `distance` moves it to, over the face's own
+    /// part (`region`) of `regular`, as read at samples and by a search from the least of them:
+    /// the room a fold's refusal names ([`ProceduralError::SelfIntersecting`]), for a caller whose
+    /// fold check ended undecided. Infinite where no sample bends that way. It proves nothing: a
+    /// bend between the samples may be tighter, and where the surface bends alike every way rounding
+    /// makes it tighter by a few 1e-8 of itself.
+    ///
+    /// Only points on the face count: with no fold proved there is no point to search from but the
+    /// least sample on it.
+    ///
+    /// perf: a placement and 81 readings for each piece between the base's breaks and at most 240
+    /// for the search, paid before the first; the stop is asked before each placement, each row of
+    /// samples and each step of the search.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::NotFinite`], [`ProceduralError::Unbounded`] for breaks that cannot be
+    /// told, and the budget and stop as [`ProceduralError::Fit`].
+    pub fn least_bend_read(
+        base: &Surface,
+        distance: Length,
+        (regular, region): (Extent2d, &dyn FaceRegion),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, ProceduralError> {
+        let (base, poles, d) = fold_asked(base, distance, regular)?;
+        let cuts = |axis, lo: f64, hi: f64, along| {
+            let mut c = vec![lo];
+            c.extend(
+                breaks(&base, axis, along).ok_or(ProceduralError::Unbounded { cell: regular })?,
+            );
+            c.push(hi);
+            Ok::<_, ProceduralError>(c)
+        };
+        let (lo, hi) = (regular.min(), regular.max());
+        let cu = cuts(ParamAxis::U, lo.x, hi.x, regular.x_interval())?;
+        let cv = cuts(ParamAxis::V, lo.y, hi.y, regular.y_interval())?;
+        let pieces = (cu.len() as u64 - 1) * (cv.len() as u64 - 1);
+        budget
+            .charge(pieces.saturating_mul(82).saturating_add(240))
+            .map_err(|e| ProceduralError::Fit(ApproximateError::Exhausted(e)))?;
+        let found = largest_wall(&base, &poles.factors, d, (&cu, &cv), (region, None), stop)?;
+        Ok(found.map_or(f64::INFINITY, |(radius, _)| radius))
+    }
+
     /// [`Offset::new`] (fitted over `over`, proved regular over `regular`, within it) with
     /// the fold check stopped at `cap` pieces: the tests reach the cap without the time
     /// [`MAX_FOLD_PIECES`] takes in a debug build.
@@ -2408,7 +2453,9 @@ fn fold(
         Walked::Folds { at, cuts: [cu, cv] } => {
             // The refusal names the point whose radius it names (the pin's #33871): the
             // fold's own point can bend far less tightly than the wall it names.
-            let (radius, named) = largest_wall(base, poles, d, (&cu, &cv), region, [at.x, at.y]);
+            let witness = (region, Some([at.x, at.y]));
+            let (radius, named) = largest_wall(base, poles, d, (&cu, &cv), witness, stop)?
+                .unwrap_or((f64::INFINITY, at));
             Err(ProceduralError::SelfIntersecting {
                 at: if radius.is_finite() { named } else { at },
                 radius,
@@ -2816,6 +2863,10 @@ const WALL_SAMPLES: u8 = 8;
 /// The steps of [`descend`]'s pattern search (the pin's 60), from a sixteenth of the piece.
 const DESCEND_STEPS: usize = 60;
 
+/// The least radius [`largest_wall`] has read: its piece with whether that lies on the face whole, and
+/// the local point.
+type Least = (f64, ([f64; 4], bool), f64, f64);
+
 /// The largest wall a fold at `fold` leaves, named in its refusal: the least radius of
 /// curvature on the offset's side over the pieces `cuts` (the box cut at the base's breaks),
 /// read on a 9 x 9 grid per piece and then by a pattern search from the least sample
@@ -2831,34 +2882,41 @@ const DESCEND_STEPS: usize = 60;
 /// the least radius the search reached, not a certified minimum
 /// (the refusal carries `Owed::FoldWall`).
 ///
+/// `fold` is a point the fold is proved at, on the face. Without one the samples on the face are all
+/// there is to search from, and the answer is `None` where none of them bends that way.
+///
 /// Returns the radius and the parameter point where the search reached it, the point the
 /// refusal names (the pin's `LeastWall` of `least_wall_at`, #33871).
+///
+/// # Errors
+///
+/// The stop's, asked before each placement, each row of samples and each step of a search.
 // perf: refusal path only, 81 shape readings per piece plus up to 480 for the two searches.
 fn largest_wall(
     base: &Surface,
     poles: &[PoleFactor],
     d: f64,
     (cu, cv): (&[f64], &[f64]),
-    region: &dyn FaceRegion,
-    fold: [f64; 2],
-) -> (f64, Point2) {
+    (region, fold): (&dyn FaceRegion, Option<[f64; 2]>),
+    stop: &Stop,
+) -> Result<Option<(f64, Point2)>, ProceduralError> {
+    let halted = |e| ProceduralError::Fit(ApproximateError::Stopped(e));
     // Each piece with whether it lies on the face whole; those proved off it left out.
-    let placed: Vec<([f64; 4], bool)> = cu
-        .windows(2)
-        .flat_map(|u| {
-            cv.windows(2).filter_map(move |v| match (u, v) {
-                ([u0, u1], [v0, v1]) => Some([*u0, *u1, *v0, *v1]),
-                _ => None,
-            })
-        })
-        .filter_map(|piece| match place_of(region, piece) {
-            Place::Outside => None,
-            place => Some((piece, place == Place::Inside)),
-        })
-        .collect();
-    let pieces = || placed.iter().map(|p| p.0);
-    let inside_of = |piece: [f64; 4]| placed.iter().any(|&(p, inside)| p == piece && inside);
-    // The radius at `(u, v)` of `piece`, infinite off the face.
+    let mut placed: Vec<([f64; 4], bool)> = Vec::new();
+    for u in cu.windows(2) {
+        for v in cv.windows(2) {
+            let ([u0, u1], [v0, v1]) = (u, v) else {
+                continue;
+            };
+            stop.check().map_err(halted)?;
+            let piece = [*u0, *u1, *v0, *v1];
+            match place_of(region, piece) {
+                Place::Outside => {}
+                place => placed.push((piece, place == Place::Inside)),
+            }
+        }
+    }
+    // The radius at `(u, v)` of a piece, infinite off the face.
     let on_face = |inside: bool, u: f64, v: f64, r: f64| {
         if inside || region.contains(Point2::new(u, v)) {
             r
@@ -2873,13 +2931,14 @@ fn largest_wall(
             [Approach::Above; 2],
         )
     };
-    let mut best: Option<(f64, [f64; 4], f64, f64)> = None;
-    for piece in pieces() {
+    // The least radius so far: its piece, whether that lies on the face whole, and the local point.
+    let mut best: Option<Least> = None;
+    for &(piece, inside) in &placed {
         let pole = pole_of(piece);
-        let inside = inside_of(piece);
         let [u0, u1, v0, v1] = piece;
         let mut here = (f64::INFINITY, 0.5, 0.5);
         for a in 0..=WALL_SAMPLES {
+            stop.check().map_err(halted)?;
             for c in 0..=WALL_SAMPLES {
                 let (s, t) = (
                     f64::from(a) / f64::from(WALL_SAMPLES),
@@ -2893,30 +2952,32 @@ fn largest_wall(
             }
         }
         if best.is_none_or(|b| here.0 < b.0) {
-            best = Some((here.0, piece, here.1, here.2));
+            best = Some((here.0, (piece, inside), here.1, here.2));
         }
     }
     // The piece holding `fold`, with the fold's local point there.
     let from_fold = || {
-        let [u, v] = fold;
-        pieces()
-            .find(|&[u0, u1, v0, v1]| {
+        let [u, v] = fold?;
+        placed
+            .iter()
+            .find(|&&([u0, u1, v0, v1], _)| {
                 u0 < u1 && v0 < v1 && (u0..=u1).contains(&u) && (v0..=v1).contains(&v)
             })
-            .map(|piece| {
+            .map(|&(piece, inside)| {
                 let [u0, u1, v0, v1] = piece;
                 let (s, t) = ((u - u0) / (u1 - u0), (v - v0) / (v1 - v0));
                 let r = wall(base, pole_of(piece), d, u, v);
-                (r, piece, s, t)
+                (r, (piece, inside), s, t)
             })
     };
     // No sample bends that way: the search starts from the fold, a point that does.
     if best.is_none_or(|b| !b.0.is_finite()) {
         best = from_fold();
     }
-    let none = (f64::INFINITY, Point2::new(fold[0], fold[1]));
-    let search = |(r, piece, s, t): (f64, [f64; 4], f64, f64)| {
-        let inside = inside_of(piece);
+    let search = |start: Option<Least>| {
+        let Some((r, (piece, inside), s, t)) = start else {
+            return Ok(None);
+        };
         let [u0, u1, v0, v1] = piece;
         let (r, s, t) = descend(
             |s, t| {
@@ -2924,19 +2985,22 @@ fn largest_wall(
                 on_face(inside, u, v, wall(base, pole_of(piece), d, u, v))
             },
             (r, s, t),
-        );
-        (r, Point2::new(u0 + s * (u1 - u0), v0 + t * (v1 - v0)))
+            stop,
+        )
+        .map_err(halted)?;
+        let at = Point2::new(u0 + s * (u1 - u0), v0 + t * (v1 - v0));
+        Ok(Some((r, at)))
     };
-    let found = best.map_or(none, search);
-    if found.0 < d.abs() {
-        return found;
+    let found = search(best)?;
+    if found.is_some_and(|f| f.0 < d.abs()) {
+        return Ok(found);
     }
-    let from_fold = from_fold().map_or(none, search);
-    if from_fold.0 < found.0 {
-        from_fold
-    } else {
-        found
-    }
+    let from_fold = search(from_fold())?;
+    Ok(match (found, from_fold) {
+        (Some(a), Some(b)) if b.0 < a.0 => Some(b),
+        (None, b) => b,
+        (a, _) => a,
+    })
 }
 
 /// The pattern search of [`largest_wall`] in one piece, its local `(s, t)` in `[0, 1]`, from
@@ -2946,9 +3010,11 @@ fn largest_wall(
 fn descend(
     wall: impl Fn(f64, f64) -> f64,
     (mut r, mut s, mut t): (f64, f64, f64),
-) -> (f64, f64, f64) {
+    stop: &Stop,
+) -> Result<(f64, f64, f64), Stopped> {
     let mut step = 1.0 / 16.0;
     for _ in 0..DESCEND_STEPS {
+        stop.check()?;
         let mut moved = false;
         for (ds, dt) in [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)] {
             let (s2, t2) = ((s + ds).clamp(0.0, 1.0), (t + dt).clamp(0.0, 1.0));
@@ -2961,7 +3027,7 @@ fn descend(
             step *= 0.5;
         }
     }
-    (r, s, t)
+    Ok((r, s, t))
 }
 
 /// The knots of a NURBS base inside `over` across which its offset is not twice

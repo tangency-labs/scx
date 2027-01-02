@@ -501,7 +501,11 @@ impl Extent1d {
     }
 
     /// True when the intervals are separated by more than `-tol` (touching intervals
-    /// are not disjoint for `tol = 0`) (`AreDisjoint`).
+    /// are not disjoint for `tol = 0`) (`AreDisjoint`). So a `tol` above 0 also calls intervals
+    /// disjoint that overlap by less than it. The boxes take `tol` with the other sign:
+    /// [`Extent2d::are_disjoint`](crate::extent2d::Extent2d::are_disjoint) and
+    /// [`Extent3d::are_disjoint`](crate::extent3d::Extent3d::are_disjoint) ask for a gap of
+    /// more than `tol`.
     #[must_use]
     pub fn are_disjoint(&self, other: &Self, tol: f64) -> bool {
         (self.min > other.max - tol) || (self.max < other.min + tol)

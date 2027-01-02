@@ -97,6 +97,7 @@ mod squared;
 pub mod step;
 mod trim;
 pub mod weight_zeros;
+pub mod whole_pieces;
 pub mod zone_trim;
 
 pub use basis::{Basis, BasisDerivs, BasisJet};

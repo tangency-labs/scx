@@ -60,7 +60,7 @@ use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::{line_line_closest_point, segment_point_distance};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Face};
-use scx_check::{CheckError, Finding, Undecided};
+use scx_check::{CheckError, Finding};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent3d::Extent3d;
 use scx_surface::Surface;
@@ -1375,23 +1375,18 @@ fn asked_of(
         return Ok((Vec::new(), true));
     }
     let work = asks.pair.saturating_mul(asked.len() as u64);
-    let short = asks.budget.remaining() < work;
-    let mut share = Budget::new(work.min(asks.budget.remaining()));
+    // the share is the same whatever is left, so its answer is too (row PF13345)
+    let mut share = asks.budget.part(work);
     let found = scx_check::faces_cross_pairs(body, asked, &mut share, stop);
-    asks.budget.record(share.used().min(share.limit()));
-    let spent = || {
-        let limit = asks.budget.limit();
-        MakeError::Unsupported(Unsupported::CrossingWork(Exhausted { limit }))
-    };
+    let paid = asks.budget.charge(share.charged().min(work));
     match found {
-        Ok((found, undecided)) => {
-            if short && undecided.iter().any(Undecided::ran_short) {
-                return Err(spent());
-            }
-            Ok((found, undecided.is_empty()))
-        }
         Err(CheckError::Cancelled) => Err(MakeError::Stopped(Stopped)),
-        Err(_) if short => Err(spent()),
+        _ if paid.is_err() => {
+            let limit = asks.budget.limit();
+            let spent = Unsupported::CrossingWork(Exhausted { limit });
+            Err(MakeError::Unsupported(spent))
+        }
+        Ok((found, undecided)) => Ok((found, undecided.is_empty())),
         // the work ran out
         Err(_) => Ok((Vec::new(), false)),
     }

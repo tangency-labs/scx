@@ -9,7 +9,7 @@
 //! its Euclidean Bézier control hull, and distance to a chord is convex.
 
 use scx_num::interval::Ivl;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::parameter_line::homogeneous_points;
 
@@ -238,13 +238,7 @@ fn near_chord(p: [Ivl; 3], a: Point3, b: Point3, tolerance_squared: f64) -> bool
     let Some(approximate) = point(p) else {
         return false;
     };
-    let direction: Vec3 = b - a;
-    let length_squared = direction.length_squared();
-    let t = if length_squared > 0.0 {
-        ((approximate - a).dot(direction) / length_squared).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let (_, t) = scx_num::line::nearest_on_segment(approximate, a, b);
     if !t.is_finite() {
         return false;
     }

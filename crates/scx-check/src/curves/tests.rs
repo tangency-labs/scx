@@ -349,3 +349,51 @@ fn a_turn_past_the_end_of_an_edge_is_not_the_edge_s() {
         }
     }
 }
+
+/// An edge with a corner that fills one span of its curve, a quadratic that is straight on either side
+/// of it, is found in each mode: two legs of 10 and 20 turn by 30 degrees on a radius of `1.4e-4`, a
+/// seventh of the tolerance. The curvature jumps at the span's knots, so no place crosses the tolerance.
+#[test]
+fn a_tight_corner_that_fills_a_span_of_an_edge_is_found() {
+    let h = 1.0 / 131_072.0;
+    let (x, y) = (5.0 * 3.0_f64.sqrt(), 5.0);
+    let (corner, last) = (10.0 + 5.0 * h, 2.0 - 0.5 * h);
+    let net = [
+        [0.0, 0.0],
+        [5.0, 0.0],
+        [corner, 0.0],
+        [corner + x, y],
+        [corner + last * x, last * y],
+    ];
+    let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0 + h, 3.0, 3.0, 3.0]).unwrap();
+    let space = net.map(|[x, y]| [x, y, 0.0]).to_vec();
+    let turn = (
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots(), space, None).unwrap())),
+        Curve2::Nurbs(Arc::new(
+            NurbsCurve::new(knots(), net.to_vec(), None).unwrap(),
+        )),
+        ext(0.0, 3.0),
+    );
+    let back = straight(&turn, &turn);
+    let (body, edges) = sheet(&[turn, back], &[0, 1]);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let found = run(
+            &body,
+            &mut Scratch::new(),
+            &mut Sections::new(&body),
+            proofs,
+            &mut Vec::new(),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        assert!(
+            matches!(found.list[..], [Finding::CurveShape { edge, test: ShapeTest::Radius, at }]
+                if edge == edges[0] && (1.0..=1.0 + h).contains(&at)),
+            "{proofs:?}: {:?}, {:?}",
+            found.list,
+            found.undecided
+        );
+    }
+}

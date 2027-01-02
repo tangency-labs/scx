@@ -376,7 +376,9 @@ fn a_deferred_offset_net_is_listed_unchecked_by_a_defer_check() {
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let full = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
-        let feature = scx_check::check_edit(&done, &b, &mut cx, Scope::Feature).unwrap();
+        let earlier = scx_check::check(&b, &mut cx, Scope::Full).unwrap();
+        let feature =
+            scx_check::check_edit(&done, &b, Some(&earlier), &mut cx, Scope::Feature).unwrap();
         (done, full, feature)
     };
     let (proved, full, feature) = run(Proofs::Prove);

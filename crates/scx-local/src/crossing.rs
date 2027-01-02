@@ -1779,7 +1779,7 @@ pub(crate) mod paid {
         (out, stops.remove(i).2)
     }
 
-    pub(super) fn told(stop: &Stop, units: u64) {
+    pub(crate) fn told(stop: &Stop, units: u64) {
         let mut stops = STOPS.lock().unwrap();
         if let Some((_, left, sum)) = stops.iter_mut().find(|s| s.0 == key(stop)) {
             *sum = [sum[0] + 1, sum[1] + units];

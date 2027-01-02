@@ -13,7 +13,8 @@
 //! test can write directly.
 //!
 //! [`read()`] (CD2) reads it into bodies one region at a time, each entity decided once (R22):
-//! accepted, or refused with a typed [`Cause`]; nothing is snapped or retried.
+//! accepted, or refused with a typed [`Cause`]; nothing is snapped or retried. A surface given by
+//! its definition is read by its net, and [`RegionRead::left_out`] says so for each face.
 //!
 //! The model's data types and keys are scx-cadir-model's (std only, PF1645), re-exported here.
 //! The crate uses the standard library only (R20). The finishing step that turns made geometry
@@ -27,11 +28,13 @@ mod carrier;
 pub mod cause;
 mod index;
 pub mod keys;
+pub mod left_out;
 pub mod read;
 pub mod write;
 
 pub use cause::{Cause, ModelError, PlacementFault};
 pub use keys::KeyMap;
+pub use left_out::{LeftOut, NotKept, WhyLeftOut};
 pub use read::{BodyRead, Gaps, Joined, Loaded, Read, ReadBody, Refusal, RegionRead, read};
 // The model's types and keys live in scx-cadir-model (std only, PF1645), so an application can
 // name them without this crate's kernel dependencies; every path through this crate stays.

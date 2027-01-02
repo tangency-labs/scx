@@ -789,17 +789,13 @@ fn turned_torus(
     let [[e00, e01, e02], [_, e11, e12], [_, _, e22]] = e;
     let (g00, g11, g22) = (g(e00, 1.0), g(e11, 1.0), g(e22, 1.0));
     let (g01, g02, g12) = (g(e01, 0.0), g(e02, 0.0), g(e12, 0.0));
-    let sq = |x: Ivl| {
-        let s = x * x;
-        Ivl::new(s.lo.max(0.0), s.hi)
-    };
     // `|r|^2 = |w|^2 - (2 - |z|^2) h^2`, `h = z . w = q[2]`, the `h^2` terms taken together
     let zz = iv(z).dot(iv(z));
     let two = Ivl::from(2.0);
     let [x, y, h] = q;
-    let rr = g00 * sq(x)
-        + g11 * sq(y)
-        + (g22 - two + zz) * sq(h)
+    let rr = g00 * x.square()
+        + g11 * y.square()
+        + (g22 - two + zz) * h.square()
         + two * (g01 * x * y + g02 * x * h + g12 * y * h);
     let rho = Ivl::new(rr.lo.max(0.0), rr.hi).sqrt();
     if !rho.is_finite() {

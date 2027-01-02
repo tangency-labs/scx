@@ -106,7 +106,18 @@ impl Local {
         tol: f64,
         rooms: &[Room],
     ) -> Option<Self> {
-        let boxes = a.box_over(*ae)?.union(b.box_over(*be)?);
+        let boxes = [a.box_over(*ae)?, b.box_over(*be)?];
+        Self::in_boxes([a, b], boxes, tol, rooms)
+    }
+
+    /// [`Local::of`] with the two sides' boxes given.
+    pub(super) fn in_boxes(
+        [a, b]: [&Surface; 2],
+        [box_a, box_b]: [Extent3d; 2],
+        tol: f64,
+        rooms: &[Room],
+    ) -> Option<Self> {
+        let boxes = box_a.union(box_b);
         let analytic = frame(a).is_some() && frame(b).is_some();
         Self::within(boxes, analytic.then_some(tol), rooms)
     }

@@ -220,7 +220,7 @@ pub fn nearest_within(
 }
 
 /// The line through `at` straight out from `centre`, `half` either side of `at`, and the angle
-/// `at` stands at about `centre` (radians from x, as `atan2` gives it): a centre mark's stroke
+/// `at` stands at about `centre` (radians from x, in `(-pi, pi]`): a centre mark's stroke
 /// through a hole on a pitch circle (`cad_geom::circle_points::radial_through`). `None` where
 /// `at` is on the centre or a number is not finite.
 #[must_use]

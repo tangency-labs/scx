@@ -182,6 +182,8 @@ fn patch(
                 }
             }
         }
+        super::gordon::one_knot_for_one_place(&mut [&mut b, &mut t], budget, stop)?;
+        super::gordon::one_knot_for_one_place(&mut [&mut r, &mut l], budget, stop)?;
     }
     let w = match blend {
         Blend::Toward(tol) => plane_of(&b, &r, &t, &l, tol)?,

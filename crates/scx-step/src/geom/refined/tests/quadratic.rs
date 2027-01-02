@@ -77,6 +77,8 @@ fn the_local_edit_and_both_slopes_survive_simple_and_double_insertion() {
         let mut reader = Reader::new(&ex, Units::default());
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut Budget::new(280),
             stop: &Stop::new(),
@@ -159,6 +161,8 @@ fn the_expanded_grid_is_bounded_before_allocating_or_reading_points() {
     let mut reader = Reader::new(&ex, Units::default());
     let mut rec = Recognize {
         accuracy: Accuracy::ZERO,
+        kind: crate::geom::KIND,
+        rims: Vec::new(),
         hull: None,
         budget: &mut Budget::new(279),
         stop: &Stop::new(),
@@ -323,6 +327,8 @@ fn quadratic_rows_with_knots_of_their_own_keep_points_and_slopes() {
         let mut reader = Reader::new(&ex, Units::default());
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
@@ -508,6 +514,8 @@ fn long_exact_sums_are_paid_for_as_they_grow() {
             let mut reader = Reader::new(&ex, Units::default());
             let mut rec = Recognize {
                 accuracy: Accuracy::ZERO,
+                kind: crate::geom::KIND,
+                rims: Vec::new(),
                 hull: None,
                 budget: &mut Budget::new(limit),
                 stop: &Stop::new(),

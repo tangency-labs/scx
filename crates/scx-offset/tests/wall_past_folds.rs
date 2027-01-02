@@ -21,7 +21,7 @@ use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 
-use scx_offset::direct;
+use scx_offset::{PastEnd, direct};
 
 use crate::past_an_end::{mm, run};
 use crate::wall_shows_past_a_fold::{Folds, Move, Way, body, both, by_hand, height, prism};
@@ -54,13 +54,14 @@ fn wall_of(given: &Brep, it: Move, at: f64) -> FaceId {
     wall
 }
 
-/// The volume the direct move makes of `it`, with a full check of the body.
+/// The volume the direct move makes of `it`, with a full check of the body: of a feature saved before there was a choice
+/// past an end. What a new one does there is in `stops_at_an_end.rs`.
 #[track_caller]
 fn moved(given: &Brep, it: Move, at: f64) -> f64 {
     let by = Motion::Offset(mm(if it.0 { -it.4 } else { it.4 }));
     let wall = wall_of(given, it, at);
     let made = run(Proofs::Prove, |cx| {
-        direct::move_faces(given, &[wall], by, cx)
+        direct::move_faces_with(given, &[wall], by, PastEnd::AsBefore, cx)
     });
     let made = made.unwrap_or_else(|e| panic!("{it:?}: {e:?}"));
     run(Proofs::Prove, |cx| {

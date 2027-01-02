@@ -21,7 +21,7 @@ use scx_surface::{Generator, Procedural, Surface};
 
 use super::Intersection;
 use super::screw::{
-    Asked, MAX_ROOTS, MIN_SINE, On, Root, clear_of, crossings, helices, quadratic_crossings,
+    Asked, MAX_ROOTS, MIN_SINE, On, Root, helices, quadratic_crossings, straight_crossings,
     straight_spans,
 };
 use super::screw_ends::with_ends;
@@ -58,11 +58,7 @@ pub(super) fn screw_cylinder(
         ce,
         (tol, wall_first, On::Net),
         |g, at| match straight_spans(g, at.range) {
-            Some(spans) => {
-                let roots = crossings(&spans, at.o, at.k, at.radius, at.window, tol)?;
-                (!roots.is_empty() || clear_of(&spans, at.o, at.k, at.radius, at.window, at.clear))
-                    .then_some(roots)
-            }
+            Some(spans) => straight_crossings(&spans, at, tol),
             // A rational quadratic profile: the closed form in every mode (row PF5320).
             None if at.quadratic.is_some() => quadratic_crossings(at),
             None => sampled_roots(licence, g, at),

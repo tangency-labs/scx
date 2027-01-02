@@ -346,7 +346,7 @@ pub(super) fn end(
     let short = RollWhy::Short { edge: r.edge };
     for e in walls {
         w = match e {
-            Carried::Wall(e) => match ended_on(&w, e, body, cx)? {
+            Carried::Wall(e) => match ended_on(&w, e, body, budget, cx)? {
                 Ok(w) => w,
                 Err(why) => return Ok(Err(why)),
             },

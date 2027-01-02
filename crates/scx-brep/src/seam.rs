@@ -939,17 +939,10 @@ impl Hull {
     }
 }
 
-/// `n` over the part of `[lo, hi]` inside its domain. `None` where a split refuses.
+/// `n` over the part of `[lo, hi]` inside its domain. `None` where that is no range.
 fn restricted(n: &scx_nurbs::NurbsCurve<3>, lo: f64, hi: f64) -> Option<scx_nurbs::NurbsCurve<3>> {
-    let dom = n.domain();
-    let mut piece = n.clone();
-    if lo > dom.min() {
-        piece = piece.split(lo).ok()?.1;
-    }
-    if hi < dom.max() {
-        piece = piece.split(hi).ok()?.0;
-    }
-    Some(piece)
+    let over = Extent1d::new(lo, hi)?.intersect(n.domain())?;
+    n.trimmed(over).ok()
 }
 
 /// The three control points of an arc of a conic as a rational quadratic, all of positive

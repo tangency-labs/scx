@@ -21,10 +21,11 @@
 //! unit. It runs after the gaps, on what they left of the budget.
 
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_algo::point_grid::PointGrid;
-use scx_brep::{Brep, Edge, EdgeShape, VertexId, ends_rounding};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Since, Vertex, VertexId, ends_rounding};
 use scx_curve::{Curve, enclosure_units};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -45,9 +46,20 @@ use crate::gaps::{Found, NEAR, reach};
 /// pair (in one cube or neighbouring ones) costs one unit; once the budget runs out, every
 /// candidate left is undecided ([`Why::Exhausted`], the bracket `[0, inf)`), as a gap search
 /// out of its share is (74 R6). Never a false finding, and never an error but the stop.
-pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
+///
+/// With `moved`, the vertices an edit made or changed in id order, only the pairs with one of them: the two
+/// others stand as they stood.
+pub(crate) fn run(
+    body: &Brep,
+    moved: Option<&[VertexId]>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
+    if moved.is_some_and(<[_]>::is_empty) {
+        return Ok(Found::default());
+    }
     let (res, far) = (body.resolution(), Extent::of(body, stop));
-    let items: Vec<(VertexId, Point3, f64, _)> = body
+    let mut items: Vec<(VertexId, Point3, f64, _)> = body
         .vertices()
         .map(|v| (v.id(), v.point(), reach(v.accuracy(), res), v.accuracy()))
         .collect();
@@ -56,6 +68,11 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
     let n = items.len() as u64;
     let mut starved = budget.remaining() < n || budget.charge(n).is_err();
     let widest = items.iter().map(|it| it.2).fold(0.0, f64::max);
+    if let Some(moved) = moved {
+        // perf: only what is about the moved ones is binned
+        let near = about(moved.iter().filter_map(|&v| body.vertex(v)), 2.0 * widest);
+        items.retain(|it| near(it.1));
+    }
     let grid = PointGrid::new(items.iter().map(|it| it.1), widest);
     let mut out = Found::default();
     for (i, &(a, p, ra, da)) in items.iter().enumerate() {
@@ -66,6 +83,9 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
             let Some(&(b, q, rb, db)) = items.get(j) else {
                 continue;
             };
+            if ![a, b].iter().any(|v| is_in(moved, v)) {
+                continue;
+            }
             let limit = Limit::new(ra.max(rb), res, &far).knowing(ends_rounding([da, db], res));
             let allowed = limit.reach();
             let (a, b) = if a < b { (a, b) } else { (b, a) };
@@ -105,6 +125,26 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
     }
     stop.check().map_err(|_| CheckError::Cancelled)?;
     Ok(out)
+}
+
+/// Whether `id` is one of `some`, in order; any is where there is no such list.
+fn is_in<I: Ord>(some: Option<&[I]>, id: &I) -> bool {
+    some.is_none_or(|s| s.binary_search(id).is_ok())
+}
+
+/// Whether a place lies in the box of `vertices` grown by `by`.
+fn about<'a>(vertices: impl Iterator<Item = Vertex<'a>>, by: f64) -> impl Fn(Point3) -> bool {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for v in vertices {
+        let p = v.point();
+        for ((lo, hi), x) in lo.iter_mut().zip(&mut hi).zip([p.x, p.y, p.z]) {
+            (*lo, *hi) = (lo.min(x - by), hi.max(x + by));
+        }
+    }
+    move |p| {
+        let at = [p.x, p.y, p.z].into_iter().zip(lo.into_iter().zip(hi));
+        at.into_iter().all(|(x, (lo, hi))| lo <= x && x <= hi)
+    }
 }
 
 /// How far apart two entities stand.
@@ -162,31 +202,150 @@ impl<'a> Extent<'a> {
         if budget.remaining() < units || budget.charge(units).is_err() {
             return None;
         }
-        let mut at = [0.0_f64; 3];
-        let mut take = |p: Point3| {
-            for (m, x) in at.iter_mut().zip([p.x, p.y, p.z]) {
-                *m = m.max(x.abs());
-            }
-        };
+        let mut at = Far::default();
         for (i, v) in body.vertices().enumerate() {
             if i % POLL == 0 && stop.is_set() {
                 return None;
             }
-            take(v.point());
+            at.vertex(v);
         }
         for (i, e) in body.edges().enumerate() {
             if i % POLL == 0 && stop.is_set() {
                 return None;
             }
-            if let EdgeShape::Curve { curve, interval } = e.shape() {
-                let long = interval.max() - interval.min();
-                for k in [0.25, 0.5, 0.75] {
-                    take(curve.point(interval.min() + long * k));
-                }
+            at.edge(e);
+        }
+        Some(*self.at.get_or_init(|| at.0))
+    }
+}
+
+/// The largest `|x|`, `|y|` and `|z|` of what was read ([`Extent`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Far([f64; 3]);
+
+impl Far {
+    fn point(&mut self, p: Point3) {
+        for (m, x) in self.0.iter_mut().zip([p.x, p.y, p.z]) {
+            *m = m.max(x.abs());
+        }
+    }
+
+    fn vertex(&mut self, v: Vertex<'_>) {
+        self.point(v.point());
+    }
+
+    fn edge(&mut self, e: Edge<'_>) {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let long = interval.max() - interval.min();
+            for k in [0.25, 0.5, 0.75] {
+                self.point(curve.point(interval.min() + long * k));
             }
         }
-        Some(*self.at.get_or_init(|| at))
     }
+
+    /// Whether this is as far out as `other` along each axis where `other` and `another` differ.
+    fn covers_the_difference(&self, other: &Self, another: &Self) -> bool {
+        let pairs = other.0.iter().zip(&another.0);
+        (self.0.iter().zip(pairs)).all(|(m, (a, b))| a == b || (m >= a && m >= b))
+    }
+}
+
+/// Whether `body`'s places stand exactly as far out as `base`'s ([`Extent`]), given what differs ([`Brep::changed_since`]).
+/// Where they do, a question about entities that are as they were has `base`'s answer. A unit for each vertex and edge
+/// come to; no where the budget has not that much, so that everything is asked.
+///
+/// perf: what the two share is read only until it stands as far out as what they do not, mostly a few corners.
+pub(crate) fn same_extent(
+    (body, base): (&Brep, &Brep),
+    since: &Since,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CheckError> {
+    let all_new = since.vertices.len() == body.vertices().len();
+    if all_new && since.edges.len() == body.edges().len() {
+        // nothing is as it was, so there is no answer to take
+        return Ok(false);
+    }
+    let mut read = 0_usize;
+    let mut pay = |n: usize| {
+        read += n;
+        if read >= POLL {
+            read = 0;
+            stop.check().map_err(|_| CheckError::Cancelled)?;
+        }
+        let n = n as u64;
+        Ok::<_, CheckError>(budget.remaining() >= n && budget.charge(n).is_ok())
+    };
+    let (mut now, mut was) = (Far::default(), Far::default());
+    let (mut new_vertices, mut new_edges) = (0, 0);
+    for &v in &since.vertices {
+        if !pay(1)? {
+            return Ok(false);
+        }
+        body.vertex(v).into_iter().for_each(|v| now.vertex(v));
+        match base.vertex(v) {
+            Some(v) => was.vertex(v),
+            None => new_vertices += 1,
+        }
+    }
+    for &e in &since.edges {
+        if !pay(1)? {
+            return Ok(false);
+        }
+        body.edge(e).into_iter().for_each(|e| now.edge(e));
+        match base.edge(e) {
+            Some(e) => was.edge(e),
+            None => new_edges += 1,
+        }
+    }
+    // What is gone is looked for only where the counts say something is.
+    if base.vertices().len() + new_vertices > body.vertices().len() {
+        for v in base.vertices() {
+            if !pay(1)? {
+                return Ok(false);
+            }
+            if body.vertex(v.id()).is_none() {
+                was.vertex(v);
+            }
+        }
+    }
+    if base.edges().len() + new_edges > body.edges().len() {
+        for e in base.edges() {
+            if !pay(1)? {
+                return Ok(false);
+            }
+            if body.edge(e.id()).is_none() {
+                was.edge(e);
+            }
+        }
+    }
+    let mut shared = Far::default();
+    if shared.covers_the_difference(&now, &was) {
+        return Ok(true);
+    }
+    for v in body.vertices() {
+        if !pay(1)? {
+            return Ok(false);
+        }
+        if since.vertices.binary_search(&v.id()).is_err() {
+            shared.vertex(v);
+            if shared.covers_the_difference(&now, &was) {
+                return Ok(true);
+            }
+        }
+    }
+    for e in body.edges() {
+        if !pay(1)? {
+            return Ok(false);
+        }
+        if since.edges.binary_search(&e.id()).is_err() {
+            shared.edge(e);
+            if shared.covers_the_difference(&now, &was) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// When two entities are one place. Where one states an accuracy past the resolution, within that. Else two
@@ -478,16 +637,37 @@ impl<'a> Limit<'a> {
 /// A search that straddles the allowance or ends first is undecided. One budget unit per
 /// pair plus the searches' own points; once the budget runs out the pairs left are
 /// undecided ([`Why::Exhausted`]).
-pub(crate) fn edges(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
+///
+/// With `touched`, the edges an edit made or changed ([`Brep::edges_since`]) in id order, only the pairs with
+/// one of them.
+pub(crate) fn edges(
+    body: &Brep,
+    touched: Option<&[EdgeId]>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
     let (res, far) = (body.resolution(), Extent::of(body, stop));
     let mut groups: BTreeMap<[VertexId; 2], Vec<Edge<'_>>> = BTreeMap::new();
-    for e in body.edges() {
-        if matches!(e.shape(), EdgeShape::Curve { .. }) {
-            let [p, q] = e.ends();
-            groups
-                .entry(if p <= q { [p, q] } else { [q, p] })
-                .or_default()
-                .push(e);
+    let ends = |e: Edge<'_>| {
+        let [p, q] = e.ends();
+        [p.min(q), p.max(q)]
+    };
+    let few = match touched.filter(|t| is_few(body, t)) {
+        Some(few) => lone_stars(body, few, stop)?,
+        None => None,
+    };
+    if let Some(few) = few {
+        for (pair, at) in few {
+            stop.check().map_err(|_| CheckError::Cancelled)?;
+            if let Entry::Vacant(group) = groups.entry(pair)
+                && let Some(v) = body.vertex(at)
+            {
+                group.insert(star(v).filter(|&o| ends(o) == pair).collect());
+            }
+        }
+    } else {
+        for e in body.edges().filter(is_drawn) {
+            groups.entry(ends(e)).or_default().push(e);
         }
     }
     let mut out = Found::default();
@@ -495,6 +675,9 @@ pub(crate) fn edges(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Fou
         stop.check().map_err(|_| CheckError::Cancelled)?;
         for (i, &a) in group.iter().enumerate() {
             for &b in group.iter().skip(i + 1) {
+                if ![a, b].iter().any(|e| is_in(touched, &e.id())) {
+                    continue;
+                }
                 let (a, b) = if a.id() < b.id() { (a, b) } else { (b, a) };
                 let allowed = reach(a.accuracy(), res).max(reach(b.accuracy(), res));
                 let limit = Limit::new(allowed, res, &far).drawn(&curves([a, b]));
@@ -527,6 +710,84 @@ pub(crate) fn edges(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Fou
     }
     stop.check().map_err(|_| CheckError::Cancelled)?;
     Ok(out)
+}
+
+/// Whether so few edges of `body` are `touched` that what is round each is looked up, rather than every edge
+/// grouped.
+fn is_few(body: &Brep, touched: &[EdgeId]) -> bool {
+    touched.len() < body.edges().len() / 8
+}
+
+/// The vertex pairs of the edges `touched` that have a curve, each with the one of its two vertices fewer edges
+/// end at. `None` where the edges at those come to more than the body has: every edge is grouped then.
+///
+/// perf: the stars are counted no further than that, so a hub with a side of every face of a fan is not read
+/// once for each of them. The caller has paid for a look at each edge of the body.
+fn lone_stars(
+    body: &Brep,
+    touched: &[EdgeId],
+    stop: &Stop,
+) -> Result<Option<BTreeMap<[VertexId; 2], VertexId>>, CheckError> {
+    let mut left = body.edges().len();
+    let mut out = BTreeMap::new();
+    for e in (touched.iter())
+        .filter_map(|&e| body.edge(e))
+        .filter(is_drawn)
+    {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let [p, q] = e.ends();
+        let Entry::Vacant(at) = out.entry([p.min(q), p.max(q)]) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (body.vertex(p), body.vertex(q)) else {
+            continue;
+        };
+        let (mut of_a, mut of_b) = (a.edges(), b.edges());
+        let fewer = loop {
+            if of_a.next().is_none() {
+                break p;
+            }
+            if of_b.next().is_none() {
+                break q;
+            }
+            let Some(less) = left.checked_sub(1) else {
+                return Ok(None);
+            };
+            left = less;
+        };
+        at.insert(fewer);
+    }
+    Ok(Some(out))
+}
+
+/// Whether the edges at both ends of each of the edges `touched` come to no more than the body has: past that
+/// every edge is grouped by its ends instead of looked up.
+fn are_few_about(body: &Brep, touched: &[EdgeId], stop: &Stop) -> Result<bool, CheckError> {
+    let mut left = body.edges().len();
+    for e in touched.iter().filter_map(|&e| body.edge(e)) {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        for v in [e.start(), e.end()] {
+            let at = v.edges().take(left + 1).count();
+            let Some(less) = left.checked_sub(at) else {
+                return Ok(false);
+            };
+            left = less;
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the edge has a curve.
+fn is_drawn(e: &Edge<'_>) -> bool {
+    matches!(e.shape(), EdgeShape::Curve { .. })
+}
+
+/// The edges with a curve at `v`, in id order, one closed there once.
+fn star(v: Vertex<'_>) -> impl Iterator<Item = Edge<'_>> {
+    let mut all: Vec<Edge<'_>> = v.edges().filter(is_drawn).collect();
+    all.sort_unstable_by_key(|e| e.id());
+    all.dedup_by_key(|e| e.id());
+    all.into_iter()
 }
 
 /// How two edges of one vertex pair lie (see [`edges`]).
@@ -591,20 +852,24 @@ fn twins(
     // One place of either that is two with the other edge parts them, and an arc cut off its middle has it
     // elsewhere: asked where the middles leave the pair open, and where the search does or ends about the reach.
     // perf: two inversions and two points an arc, only there.
-    let parted = |budget: &mut Budget| -> Result<bool, CheckError> {
+    // `None` where none does and one of the places can't be told.
+    let parted = |budget: &mut Budget| -> Result<Option<bool>, CheckError> {
+        let mut all = true;
         if limit.wide() {
-            return Ok(false);
+            return Ok(Some(false));
         }
         for (c, i, other, j) in [(ca, ia, cb, ib), (cb, ib, ca, ia)] {
-            for p in outmost(c, i, other).into_iter().flatten() {
+            let places = outmost(c, i, other);
+            all &= places.is_some();
+            for p in places.into_iter().flatten().flatten() {
                 if let Err(Twins::Apart) = middle(p, other, j, limit, budget, stop)? {
-                    return Ok(true);
+                    return Ok(Some(true));
                 }
             }
         }
-        Ok(false)
+        Ok(all.then_some(false))
     };
-    if (open.is_some() || !told) && parted(budget)? {
+    if (open.is_some() || !told) && parted(budget)? == Some(true) {
         return Ok(Twins::Apart);
     }
     if let Some(t) = open {
@@ -619,21 +884,28 @@ fn twins(
                     _ => g,
                 });
             }
-            Err(Twins::Open(..)) if told && parted(budget)? => return Ok(Twins::Apart),
+            Err(Twins::Open(..)) if told && parted(budget)? == Some(true) => {
+                return Ok(Twins::Apart);
+            }
             Err(t) => return Ok(t),
         }
     }
-    if told && most.is_some_and(|g| g.upper() >= 0.5 * allowed) && parted(budget)? {
+    let about = told && most.is_some_and(|g| g.upper() >= 0.5 * allowed);
+    let asked = if about { parted(budget)? } else { Some(false) };
+    if asked == Some(true) {
         return Ok(Twins::Apart);
     }
-    Ok(within(most, told))
+    Ok(within(most, told && asked.is_some()))
 }
 
 /// The places of the arc `c` over `i` straight out from a line or a circle, either way, that lie inside it: where it
-/// stands farthest from the other, or nearest. Places to ask at, which prove nothing themselves.
-fn outmost(c: &Curve, i: &Extent1d, other: &Curve) -> [Option<Point3>; 2] {
+/// stands farthest from the other, or nearest. Places to ask at, which prove nothing themselves. Two circles about one
+/// centre have none, as each is everywhere as far from the other; however little their centres are off, they have
+/// two, and the gap differs by twice that between them. `None` where the way out can't be told: a centre too far off
+/// for a double.
+pub(crate) fn outmost(c: &Curve, i: &Extent1d, other: &Curve) -> Option<[Option<Point3>; 2]> {
     let Curve::Circle(arc) = c else {
-        return [None; 2];
+        return Some([None; 2]);
     };
     let (o, r) = (arc.frame().origin(), arc.radius().mm());
     let out = match other {
@@ -642,16 +914,20 @@ fn outmost(c: &Curve, i: &Extent1d, other: &Curve) -> [Option<Point3>; 2] {
             w - d * (w.dot(d) / d.dot(d))
         }
         Curve::Circle(k) => k.frame().origin() - o,
-        _ => return [None; 2],
+        _ => return Some([None; 2]),
     };
     let n = arc.frame().z().as_vec();
-    let Some(out) = (out - n * out.dot(n)).normalized() else {
-        return [None; 2];
-    };
-    [r, -r].map(|r| match c.invert(o + out.as_vec() * r, Some(i)) {
-        Ok(Inversion::Inside(foot)) => Some(c.point(foot.at)),
+    let out = out - n * out.dot(n);
+    if out.max_dimension() == 0.0 {
+        return Some([None; 2]);
+    }
+    let (_, out) = out.length_and_unit()?;
+    let at = |r: f64| match c.invert(o + out.as_vec() * r, Some(i)) {
+        Ok(Inversion::Inside(foot)) => Some(Some(c.point(foot.at))),
+        Ok(Inversion::Outside(foot)) if foot.at.is_finite() => Some(None),
         _ => None,
-    })
+    };
+    Some([at(r)?, at(-r)?])
 }
 
 /// Two proved within the reach of each other: one place where their middles were `told` so.
@@ -930,23 +1206,95 @@ fn read_gap(
 /// straddles the allowance or ends first, or a joint whose foot falls outside the edge, is
 /// undecided. One budget unit per candidate plus the searches' own points; once the budget
 /// runs out the candidates left are undecided ([`Why::Exhausted`]).
-pub(crate) fn chains(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
+///
+/// With `touched`, the edges an edit made or changed ([`Brep::edges_since`]) in id order, only the candidates
+/// with one of them, as the edge or in the chain.
+pub(crate) fn chains(
+    body: &Brep,
+    touched: Option<&[EdgeId]>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
     let (res, far) = (body.resolution(), Extent::of(body, stop));
+    let mut out = Found::default();
+    // The edges `x` and `y` that join at `v`, `x` from `p` and `y` from `q`, against `e` from one to the other.
+    let mut ask = |v: Vertex<'_>, [(p, x), (q, y)]: [(VertexId, Edge<'_>); 2], e: Edge<'_>| {
+        let joint = v.point();
+        // The chain from the edge's start: `x` runs from `p`.
+        let chain = if e.ends()[0] == p { [x, y] } else { [y, x] };
+        let allowed =
+            reach(e.accuracy(), res).max(reach(x.accuracy(), res).min(reach(y.accuracy(), res)));
+        let limit = Limit::new(allowed, res, &far).drawn(&curves([e, x, y]));
+        // A copy split away from its ends: the joint proved further than the
+        // allowance, past its `AtAllowance` width, from both of the edge's
+        // vertices. A chain one of whose edges closes within that is the edge
+        // and a face narrowing to a vertex there (a sliver's or a wedge's short
+        // end), which the vertex and degenerate edge findings read; not asked.
+        let apart = |w: VertexId| {
+            body.vertex(w)
+                .and_then(|w| distance(joint, w.point()))
+                .and_then(|d| d.exceeds(allowed * (1.0 + NEAR)))
+                == Some(true)
+        };
+        if !(apart(p) && apart(q)) {
+            return Ok(());
+        }
+        let mm = Length::from_mm(allowed);
+        let ids = chain.map(Edge::id);
+        let undecided = |gap, why| Undecided::EdgeAlongChain {
+            edge: e.id(),
+            chain: ids,
+            gap,
+            allowed: mm,
+            why,
+        };
+        if budget.remaining() < 1 || budget.charge(1).is_err() {
+            if let Some(gap) = Bracket::new(0.0, f64::INFINITY) {
+                out.undecided.push(undecided(gap, Why::Exhausted));
+            }
+            return Ok(());
+        }
+        match along(e, chain, joint, limit, budget, stop)? {
+            Twins::Apart => {}
+            Twins::Within(gap) => out.list.push(Finding::EdgeAlongChain {
+                edge: e.id(),
+                chain: ids,
+                gap,
+                allowed: mm,
+            }),
+            Twins::Open(gap, why) => out.undecided.push(undecided(gap, why)),
+        }
+        Ok::<(), CheckError>(())
+    };
+    if let Some(few) = touched.filter(|t| is_few(body, t))
+        && are_few_about(body, few, stop)?
+    {
+        for (v, [x, y], e) in triangles(body, few, stop)? {
+            stop.check().map_err(|_| CheckError::Cancelled)?;
+            let (Some(at), Some(x), Some(y), Some(e)) =
+                (body.vertex(v), body.edge(x), body.edge(y), body.edge(e))
+            else {
+                continue;
+            };
+            ask(at, [x, y].map(|x| (far_end(x, v), x)), e)?;
+        }
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        return Ok(out);
+    }
     let mut by_pair: BTreeMap<[VertexId; 2], Vec<Edge<'_>>> = BTreeMap::new();
     let mut star: BTreeMap<VertexId, Vec<(VertexId, Edge<'_>)>> = BTreeMap::new();
     for e in body.edges() {
         let [p, q] = e.ends();
-        if p == q || !matches!(e.shape(), EdgeShape::Curve { .. }) {
+        if p == q || !is_drawn(&e) {
             continue;
         }
         by_pair.entry([p.min(q), p.max(q)]).or_default().push(e);
         star.entry(p).or_default().push((q, e));
         star.entry(q).or_default().push((p, e));
     }
-    let mut out = Found::default();
     for (&v, around) in &star {
         stop.check().map_err(|_| CheckError::Cancelled)?;
-        let Some(joint) = body.vertex(v).map(scx_brep::Vertex::point) else {
+        let Some(v) = body.vertex(v) else {
             continue;
         };
         for (i, &(p, x)) in around.iter().enumerate() {
@@ -958,55 +1306,60 @@ pub(crate) fn chains(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Fo
                     continue;
                 };
                 for &e in group {
-                    // The chain from the edge's start: `x` runs from `p`.
-                    let chain = if e.ends()[0] == p { [x, y] } else { [y, x] };
-                    let allowed = reach(e.accuracy(), res)
-                        .max(reach(x.accuracy(), res).min(reach(y.accuracy(), res)));
-                    let limit = Limit::new(allowed, res, &far).drawn(&curves([e, x, y]));
-                    // A copy split away from its ends: the joint proved further than the
-                    // allowance, past its `AtAllowance` width, from both of the edge's
-                    // vertices. A chain one of whose edges closes within that is the edge
-                    // and a face narrowing to a vertex there (a sliver's or a wedge's short
-                    // end), which the vertex and degenerate edge findings read; not asked.
-                    let apart = |w: VertexId| {
-                        body.vertex(w)
-                            .and_then(|w| distance(joint, w.point()))
-                            .and_then(|d| d.exceeds(allowed * (1.0 + NEAR)))
-                            == Some(true)
-                    };
-                    if !(apart(p) && apart(q)) {
-                        continue;
-                    }
-                    let mm = Length::from_mm(allowed);
-                    let ids = chain.map(Edge::id);
-                    let undecided = |gap, why| Undecided::EdgeAlongChain {
-                        edge: e.id(),
-                        chain: ids,
-                        gap,
-                        allowed: mm,
-                        why,
-                    };
-                    if budget.remaining() < 1 || budget.charge(1).is_err() {
-                        if let Some(gap) = Bracket::new(0.0, f64::INFINITY) {
-                            out.undecided.push(undecided(gap, Why::Exhausted));
-                        }
-                        continue;
-                    }
-                    match along(e, chain, joint, limit, budget, stop)? {
-                        Twins::Apart => {}
-                        Twins::Within(gap) => out.list.push(Finding::EdgeAlongChain {
-                            edge: e.id(),
-                            chain: ids,
-                            gap,
-                            allowed: mm,
-                        }),
-                        Twins::Open(gap, why) => out.undecided.push(undecided(gap, why)),
+                    if [x, y, e].iter().any(|e| is_in(touched, &e.id())) {
+                        ask(v, [(p, x), (q, y)], e)?;
                     }
                 }
             }
         }
     }
     stop.check().map_err(|_| CheckError::Cancelled)?;
+    Ok(out)
+}
+
+/// The end of `e` that is not `v`.
+fn far_end(e: Edge<'_>, v: VertexId) -> VertexId {
+    let [p, q] = e.ends();
+    if p == v { q } else { p }
+}
+
+/// The edges of [`star`] that end elsewhere, each with where.
+fn spokes(v: Vertex<'_>) -> impl Iterator<Item = (VertexId, EdgeId)> {
+    let from = v.id();
+    star(v)
+        .map(move |e| (far_end(e, from), e.id()))
+        .filter(move |(to, _)| *to != from)
+}
+
+/// A vertex, two edges that join there in id order, and one between their far ends.
+type Corner = (VertexId, [EdgeId; 2], EdgeId);
+
+/// The corners of each three edges with a curve between three vertices, one of them in `touched`.
+fn triangles(body: &Brep, touched: &[EdgeId], stop: &Stop) -> Result<BTreeSet<Corner>, CheckError> {
+    let mut out = BTreeSet::new();
+    for t in touched
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .filter(is_drawn)
+    {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let [p, q] = t.ends();
+        let (Some(at_p), Some(at_q), true) = (body.vertex(p), body.vertex(q), p != q) else {
+            continue;
+        };
+        let mut from_q: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+        for (to, e) in spokes(at_q) {
+            from_q.entry(to).or_default().push(e);
+        }
+        for (r, s) in spokes(at_p).filter(|(r, _)| *r != q) {
+            for &u in from_q.get(&r).into_iter().flatten() {
+                let t = t.id();
+                for (v, a, b, e) in [(r, s, u, t), (p, t, s, u), (q, t, u, s)] {
+                    out.insert((v, [a.min(b), a.max(b)], e));
+                }
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -1135,7 +1488,7 @@ fn distance(p: Point3, q: Point3) -> Option<Bracket> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::panic, clippy::unwrap_used)]
 
     use super::*;
 
@@ -1164,6 +1517,31 @@ mod tests {
             let one = limit.one_any_way(&mut budget).unwrap();
             assert!(one < limit.any_way(&mut budget), "{at:?}");
         }
+    }
+
+    /// Two circles have a farthest and a nearest place however little their centres are off, and none about one.
+    #[test]
+    fn the_places_straight_out_are_read_at_any_offset() {
+        let circle = |x: f64, r: f64| {
+            let f = scx_num::frame::Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::Y).unwrap();
+            let sense = scx_num::frame::Sense::Forward;
+            Curve::Circle(scx_curve::Circle::new(f, Length::from_mm(r), sense).unwrap())
+        };
+        let over = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+        for x in [1e-200, 1e-15, 9.95e-13, 1.005e-12, 1.0] {
+            let [Some(p), Some(q)] = outmost(&circle(0.0, 3.0), &over, &circle(x, 2.0)).unwrap()
+            else {
+                panic!("{x}");
+            };
+            assert!(
+                (p.x - 3.0).abs() < 1e-14 && (q.x + 3.0).abs() < 1e-14,
+                "{x}"
+            );
+        }
+        let about = outmost(&circle(0.0, 3.0), &over, &circle(0.0, 2.0));
+        assert_eq!(about, Some([None; 2]));
+        let far = outmost(&circle(-1e308, 3.0), &over, &circle(1e308, 2.0));
+        assert_eq!(far, None);
     }
 
     /// The nearest place of the whole line or circle lies past the edge's end, 9.977e-6 off and leaning along an axis 80 km
@@ -1324,5 +1702,204 @@ mod tests {
         let mut read = |d: f64| plain.drawn(&[&off]).read([d, d], Vec3::Y, &mut budget);
         assert_eq!(read(stored), Place::Open);
         assert_eq!(read(T), Place::Two);
+    }
+
+    /// The bodies the scoped searches are held against the full ones on: triangles, blocks touching along
+    /// edges, one of those edges held twice, and that copy cut in two.
+    fn bodies() -> Vec<Brep> {
+        use scx_brep::Document;
+        use scx_testkit::bodies::{Kind, generate};
+        let doc = Document::default();
+        let body = |k, size| generate(k, 1, size).unwrap().draft.finish(&doc).unwrap().0;
+        let mut out: Vec<Brep> = [(Kind::TriSheet, 3), (Kind::Block, 2), (Kind::Cone, 3)]
+            .map(|(k, size)| body(k, size))
+            .into();
+        let touching = body(Kind::Touching, 1);
+        let e = (touching.edges().find(|e| e.fins().len() == 4))
+            .unwrap()
+            .id();
+        let split = [0, 1].into_iter().find_map(|first| {
+            let mut d = touching.edit();
+            let fins = d.adjacency_mut(e).unwrap().fins.clone();
+            let two = |at: usize| [at, at + 1].map(|k| *fins.get((first + k) % 4).unwrap());
+            let geom = d.edge_mut(e).unwrap().clone();
+            let copy = d.add_edge(geom).unwrap();
+            d.adjacency_mut(e).unwrap().fins = two(0).to_vec();
+            d.adjacency_mut(copy).unwrap().fins = two(2).to_vec();
+            for fin in two(2) {
+                let face = d.face_mut(fin.face).unwrap();
+                for u in face.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                    if u.edge == e && u.sense == fin.sense {
+                        u.edge = copy;
+                    }
+                }
+            }
+            Some((d.finish(&doc).ok()?.0, copy))
+        });
+        let (split, copy) = split.unwrap();
+        let EdgeShape::Curve { interval, .. } = split.edge(copy).unwrap().shape() else {
+            unreachable!()
+        };
+        let mut d = split.edit();
+        d.split_edge(copy, interval.mid()).unwrap();
+        out.extend([touching, d.finish(&doc).unwrap().0, split]);
+        out
+    }
+
+    /// Each edge and each two edges changed: the pairs and chains with one of them, of those found in all.
+    #[test]
+    fn the_scoped_edge_searches_find_what_the_full_ones_do() {
+        let stop = Stop::new();
+        let (mut twins, mut along) = (0, 0);
+        for b in bodies() {
+            let ids: Vec<EdgeId> = b.edges().map(Edge::id).collect();
+            let mut free = Budget::unlimited();
+            let pairs = edges(&b, None, &mut free, &stop).unwrap();
+            let chained = chains(&b, None, &mut free, &stop).unwrap();
+            assert!(pairs.undecided.is_empty() && chained.undecided.is_empty());
+            twins += pairs.list.len();
+            along += chained.list.len();
+            // so many changed that every edge is grouped: all of them, and three in four
+            for some in [&ids[..], &ids[ids.len() / 4..]] {
+                assert!(!is_few(&b, some));
+                let got = edges(&b, Some(some), &mut free, &stop).unwrap().list;
+                let one = |f: &&Finding| match f {
+                    Finding::EdgesWithinCoincidence { a, b, .. } => {
+                        [a, b].iter().any(|e| some.contains(e))
+                    }
+                    Finding::EdgeAlongChain { edge, chain, .. } => {
+                        some.contains(edge) || chain.iter().any(|e| some.contains(e))
+                    }
+                    _ => unreachable!(),
+                };
+                let kept = |all: &[Finding]| all.iter().filter(one).copied().collect::<Vec<_>>();
+                assert_eq!(got, kept(&pairs.list));
+                let got = chains(&b, Some(some), &mut free, &stop).unwrap().list;
+                assert_eq!(got, kept(&chained.list));
+            }
+            for (i, &x) in ids.iter().enumerate() {
+                for &y in ids.iter().skip(i).step_by(3) {
+                    let mut some = vec![x, y];
+                    some.dedup();
+                    let has = |all: &[EdgeId]| all.iter().any(|e| some.contains(e));
+                    let of = |all: &[Finding]| -> Vec<Finding> {
+                        let kept = all.iter().filter(|f| match f {
+                            Finding::EdgesWithinCoincidence { a, b, .. } => has(&[*a, *b]),
+                            Finding::EdgeAlongChain { edge, chain, .. } => {
+                                has(&[*edge, chain[0], chain[1]])
+                            }
+                            _ => unreachable!(),
+                        });
+                        kept.copied().collect()
+                    };
+                    let got = edges(&b, Some(&some), &mut free, &stop).unwrap();
+                    assert_eq!(got.list, of(&pairs.list), "{some:?}");
+                    let got = chains(&b, Some(&some), &mut free, &stop).unwrap();
+                    assert_eq!(got.list, of(&chained.list), "{some:?}");
+                }
+            }
+        }
+        assert!(twins > 0 && along > 0, "{twins} {along}");
+    }
+
+    /// The candidates themselves, looked up round the changed edges and picked from all: as many are paid
+    /// for, though none is a finding.
+    #[test]
+    fn the_scoped_edge_searches_ask_the_same_candidates() {
+        let stop = Stop::new();
+        for b in bodies() {
+            let all: Vec<EdgeId> = b.edges().map(Edge::id).collect();
+            let grouped = triangles(&b, &all, &stop).unwrap();
+            for &x in &all {
+                let of = |c: &&Corner| c.1.contains(&x) || c.2 == x;
+                let expected: BTreeSet<Corner> = grouped.iter().filter(of).copied().collect();
+                assert_eq!(triangles(&b, &[x], &stop).unwrap(), expected, "{x}");
+            }
+        }
+    }
+
+    /// Vertices with wide reaches, each and each two of them moved: the pairs with one, of all.
+    #[test]
+    fn the_scoped_vertex_search_finds_what_the_full_one_does() {
+        use scx_brep::Document;
+        use scx_num::cert::{Basis, Recorded};
+        use scx_num::units::Accuracy;
+        use scx_testkit::bodies::{Kind, generate};
+        let stop = Stop::new();
+        for acc in [0.5, 3.0, 40.0] {
+            let mut d = generate(Kind::Block, 1, 2).unwrap().draft;
+            let ids: Vec<VertexId> = d.vertices().map(Vertex::id).collect();
+            for &v in ids.iter().step_by(4) {
+                d.vertex_mut(v).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(acc)).unwrap(),
+                    basis: Basis::Measured,
+                }));
+            }
+            let b = d.finish(&Document::default()).unwrap().0;
+            let mut free = Budget::unlimited();
+            let all = run(&b, None, &mut free, &stop).unwrap().list;
+            assert!(acc < 40.0 || !all.is_empty());
+            for &x in &ids {
+                for &y in ids.iter().filter(|y| **y >= x) {
+                    let mut some = vec![x, y];
+                    some.dedup();
+                    let got = run(&b, Some(&some), &mut free, &stop).unwrap().list;
+                    let kept = all.iter().filter(|f| match f {
+                        Finding::VerticesWithinCoincidence { a, b, .. } => {
+                            some.contains(a) || some.contains(b)
+                        }
+                        _ => unreachable!(),
+                    });
+                    assert_eq!(got, kept.copied().collect::<Vec<_>>(), "{acc} {some:?}");
+                }
+            }
+        }
+    }
+
+    /// The quick answer is that of both extents read whole: for the bodies of the scoped searches with an
+    /// edge cut in two, either way round, and for each two of them.
+    #[test]
+    fn the_extents_are_the_same_where_both_read_whole_are() {
+        let stop = Stop::new();
+        let whole = |b: &Brep| Extent::of(b, &stop).read(&mut Budget::unlimited()).unwrap();
+        let mut told = [0, 0];
+        let mut ask = |now: &Brep, base: &Brep| {
+            let since = now.changed_since(base).unwrap();
+            let shares = since.vertices.len() < now.vertices().len()
+                || since.edges.len() < now.edges().len();
+            let same = shares && whole(now) == whole(base);
+            let mut free = Budget::unlimited();
+            assert_eq!(
+                same_extent((now, base), &since, &mut free, &stop).unwrap(),
+                same
+            );
+            // unpaid, it is not told
+            let got = same_extent((now, base), &since, &mut Budget::new(0), &stop).unwrap();
+            assert!(!got || (same && since.is_empty()));
+            told[usize::from(same)] += 1;
+        };
+        let all = bodies();
+        for (i, b) in all.iter().enumerate() {
+            ask(b, b);
+            for other in all.iter().skip(i + 1) {
+                ask(b, other);
+                ask(other, b);
+            }
+            let doc = scx_brep::Document::default();
+            for e in b.edges() {
+                let EdgeShape::Curve { interval, .. } = e.shape() else {
+                    continue;
+                };
+                // one more vertex and edge, inside the body
+                let mut d = b.edit();
+                if d.split_edge(e.id(), interval.mid()).is_ok()
+                    && let Ok((cut, _)) = d.finish(&doc)
+                {
+                    ask(&cut, b);
+                    ask(b, &cut);
+                }
+            }
+        }
+        assert!(told[0] > 20 && told[1] > 20, "{told:?}");
     }
 }

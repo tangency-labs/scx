@@ -1958,7 +1958,7 @@ fn quotient<const D: usize, const N: usize>(
                     if (i == 0 && j == 0) || i > ou || j > ov {
                         continue;
                     }
-                    let c = Ivl::from(cka * cbj) * wv.get(i, j).unwrap_or(IZ);
+                    let c = wv.get(i, j).unwrap_or(IZ).times_point(cka * cbj);
                     let s = out.get(a - i, b - j).unwrap_or([IZ; D]);
                     for (ve, &se) in v.iter_mut().zip(&s) {
                         *ve = *ve - c * se;
@@ -1992,6 +1992,7 @@ fn point_at(uv: [Ivl; 2], at: [f64; 2]) -> [bool; 2] {
 }
 
 /// `s[i]`, 0 outside.
+#[inline]
 fn get(s: &[Ivl], i: usize) -> Ivl {
     s.get(i).copied().unwrap_or(IZ)
 }
@@ -2039,33 +2040,6 @@ impl Layout {
     }
 }
 
-/// A row-major matrix of `cols` columns over a slice, read and written by signed indices:
-/// 0 outside, a write outside dropped (the pin's `Mat`).
-struct Mat<'a> {
-    s: &'a mut [Ivl],
-    cols: usize,
-}
-
-impl Mat<'_> {
-    fn idx(&self, i: isize, j: isize) -> Option<usize> {
-        let (i, j) = (usize::try_from(i).ok()?, usize::try_from(j).ok()?);
-        (j < self.cols).then_some(i * self.cols + j)
-    }
-
-    fn at(&self, i: isize, j: isize) -> Ivl {
-        self.idx(i, j)
-            .and_then(|k| self.s.get(k))
-            .copied()
-            .unwrap_or(IZ)
-    }
-
-    fn set(&mut self, i: isize, j: isize, x: Ivl) {
-        if let Some(y) = self.idx(i, j).and_then(|k| self.s.get_mut(k)) {
-            *y = x;
-        }
-    }
-}
-
 /// The end of the span `[U[span], U[span + 1]]` that `x` lies more than the span's length past:
 /// `Some(false)` its start, `Some(true)` its end, `None` nearer or within it.
 fn past(knots: &[f64], span: usize, x: f64) -> Option<bool> {
@@ -2076,15 +2050,6 @@ fn past(knots: &[f64], span: usize, x: f64) -> Option<bool> {
     } else {
         (x - hi > length).then_some(true)
     }
-}
-
-/// `knots[i]`, NaN outside.
-fn knot(knots: &[f64], i: isize) -> f64 {
-    usize::try_from(i)
-        .ok()
-        .and_then(|i| knots.get(i))
-        .copied()
-        .unwrap_or(f64::NAN)
 }
 
 /// A2.3 in intervals at the point `x` on the span `k`: every derivative to order `n` (at
@@ -2114,76 +2079,70 @@ pub(crate) fn ders_basis(
     ders: &mut [Ivl],
     work: &mut [Ivl],
 ) {
-    let n = n.min(p) as isize;
+    let n = n.min(p);
     let r1 = work.len();
     let w = p + 1;
     let (ndu, rest) = work.split_at_mut((w * w).min(r1));
     let (left, rest) = rest.split_at_mut(w.min(rest.len()));
     let (right, a) = rest.split_at_mut(w.min(rest.len()));
     let a = a.get_mut(..2 * w).unwrap_or_default();
-    let mut ndu = Mat { s: ndu, cols: w };
-    let mut a = Mat { s: a, cols: w };
-    let mut ders = Mat { s: ders, cols: w };
-    let (k, p) = (k as isize, p as isize);
-    let line = |v: &[Ivl], i: isize| {
-        usize::try_from(i)
-            .ok()
-            .and_then(|i| v.get(i))
-            .copied()
-            .unwrap_or(IZ)
-    };
-    let put = |v: &mut [Ivl], i: isize, y: Ivl| {
-        if let Some(e) = usize::try_from(i).ok().and_then(|i| v.get_mut(i)) {
+    let of = Ivl::from;
+    let uget = |s: &[Ivl], i: usize| s.get(i).copied().unwrap_or(IZ);
+    let uset = |s: &mut [Ivl], i: usize, y: Ivl| {
+        if let Some(e) = s.get_mut(i) {
             *e = y;
         }
     };
-    let of = Ivl::from;
-    ndu.set(0, 0, of(1.0));
+    let kget = |i: usize| knots.get(i).copied().unwrap_or(f64::NAN);
+    uset(ndu, 0, of(1.0));
     for j in 1..=p {
-        put(left, j, x - of(knot(knots, k + 1 - j)));
-        put(right, j, of(knot(knots, k + j)) - x);
+        let lj = x - of(kget(k + 1 - j));
+        let rj = of(kget(k + j)) - x;
+        uset(left, j, lj);
+        uset(right, j, rj);
         let mut saved = IZ;
         for r in 0..j {
-            ndu.set(
-                j,
-                r,
-                of(knot(knots, k + r + 1)) - of(knot(knots, k + 1 - j + r)),
-            );
-            let temp = ndu.at(r, j - 1) / ndu.at(j, r);
-            ndu.set(r, j, saved + line(right, r + 1) * temp);
-            saved = line(left, j - r) * temp;
+            let denom = of(kget(k + r + 1)) - of(kget(k + 1 - j + r));
+            uset(ndu, j * w + r, denom);
+            let temp = uget(ndu, r * w + (j - 1)) / denom;
+            uset(ndu, r * w + j, saved + uget(right, r + 1) * temp);
+            saved = uget(left, j - r) * temp;
         }
-        ndu.set(j, j, saved);
+        uset(ndu, j * w + j, saved);
     }
     for j in 0..=p {
-        ders.set(0, j, ndu.at(j, p));
+        uset(ders, j, uget(ndu, j * w + p));
     }
     for r in 0..=p {
-        let (mut s1, mut s2) = (0_isize, 1_isize);
-        a.set(0, 0, of(1.0));
+        let (mut s1, mut s2) = (0usize, 1usize);
+        uset(a, 0, of(1.0));
         for kk in 1..=n {
             let mut dd = IZ;
-            let rk = r - kk;
             let pk = p - kk;
+            let row_s1 = s1 * w;
+            let row_s2 = s2 * w;
+            let ndu_pk1 = (pk + 1) * w;
             if r >= kk {
-                a.set(s2, 0, a.at(s1, 0) / ndu.at(pk + 1, rk));
-                dd = a.at(s2, 0) * ndu.at(rk, pk);
+                let rk = r - kk;
+                let v = uget(a, row_s1) / uget(ndu, ndu_pk1 + rk);
+                uset(a, row_s2, v);
+                dd = v * uget(ndu, rk * w + pk);
             }
-            let j1 = if rk >= -1 { 1 } else { -rk };
-            let j2 = if r - 1 <= pk { kk - 1 } else { p - r };
+            let j1 = if r + 1 >= kk { 1 } else { kk - r };
+            let j2 = if r <= pk + 1 { kk - 1 } else { p - r };
             for j in j1..=j2 {
-                a.set(
-                    s2,
-                    j,
-                    (a.at(s1, j) - a.at(s1, j - 1)) / ndu.at(pk + 1, rk + j),
-                );
-                dd = dd + a.at(s2, j) * ndu.at(rk + j, pk);
+                let idx_rkj = (r + j) - kk;
+                let v = (uget(a, row_s1 + j) - uget(a, row_s1 + (j - 1)))
+                    / uget(ndu, ndu_pk1 + idx_rkj);
+                uset(a, row_s2 + j, v);
+                dd = dd + v * uget(ndu, idx_rkj * w + pk);
             }
             if r <= pk {
-                a.set(s2, kk, (of(0.0) - a.at(s1, kk - 1)) / ndu.at(pk + 1, r));
-                dd = dd + a.at(s2, kk) * ndu.at(r, pk);
+                let v = (of(0.0) - uget(a, row_s1 + (kk - 1))) / uget(ndu, ndu_pk1 + r);
+                uset(a, row_s2 + kk, v);
+                dd = dd + v * uget(ndu, r * w + pk);
             }
-            ders.set(kk, r, dd);
+            uset(ders, kk * w + r, dd);
             core::mem::swap(&mut s1, &mut s2);
         }
     }
@@ -2196,8 +2155,11 @@ pub(crate) fn ders_basis(
             let x = f as f64;
             Ivl::outward_ulp(x, x)
         };
-        for j in 0..=p {
-            ders.set(kk, j, ders.at(kk, j) * scale);
+        let row = kk * w;
+        if let Some(drow) = ders.get_mut(row..row + w) {
+            for slot in drow {
+                *slot = *slot * scale;
+            }
         }
         f *= (p - kk) as u128;
     }

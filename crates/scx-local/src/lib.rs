@@ -80,6 +80,7 @@ mod nets_back;
 mod notched_bevel;
 pub mod paid;
 mod part;
+mod part_gone;
 pub mod passes;
 mod places;
 mod plug;
@@ -149,13 +150,15 @@ pub use least_gap::LeastGap;
 pub use left_standing::{Goes, say_left_standing};
 pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
-    AtPlate, Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
-    move_faces_alone, move_faces_through, move_faces_unread, move_faces_with, replace_faces_unread,
+    AtPlate, Motion, MoveOptions, MoveRefusal, MoveUnsupported, Moved, PastEnd, TANGENT_ANGLE,
+    clip_end, move_faces, move_faces_alone, move_faces_through, move_faces_unread, move_faces_with,
+    replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use nets_back::NetsRead;
 pub use notched_bevel::{Notched, Unbevelled, pay, went, without_notched_bevels};
 pub use part::{touches_apart, touching_edges};
+pub use part_gone::say_part_gone;
 pub use project_trim::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,
     project_and_trim,
@@ -167,7 +170,9 @@ pub use replace::{
     replace_faces_crossing, replace_faces_given, replace_faces_opened, replace_faces_walled,
     touching_loops_hold,
 };
-pub use runs_on::{Meter, only_a_lip, say_runs_on};
+pub use runs_on::{
+    Along, AlongBy, EndPassed, EndsPassed, Meter, MoveReach, move_reach, only_a_lip, say_runs_on,
+};
 pub use s_joint::{NoRoll, Opening, Rolled, SJoint, edge_look, met as s_joint, wall_used_up};
 pub use seams::ball::{ball_in_one, ball_run_on};
 pub use seams::common_ray;

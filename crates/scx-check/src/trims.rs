@@ -90,9 +90,12 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::domain::Clamp;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Hull2d;
+use scx_num::extent3d::Hull3d;
 use scx_num::fmath::hypot;
 use scx_num::math::EFF_ZERO;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_record::{Record, Writer};
@@ -125,16 +128,11 @@ fn box_diagonal(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, CheckError> {
-    let mut lo = [f64::INFINITY; 2];
-    let mut hi = [f64::NEG_INFINITY; 2];
-    let hold = |p| {
-        let [x, y] = l.map_or(p, |l| map(l, p));
-        lo = [lo[0].min(x), lo[1].min(y)];
-        hi = [hi[0].max(x), hi[1].max(y)];
-    };
+    let mut hull = Hull2d::EMPTY;
+    let hold = |p| hull.add(Point2::from(l.map_or(p, |l| map(l, p))));
     over_points(pts, hold, budget, stop)?;
-    let d = hypot(hi[0] - lo[0], hi[1] - lo[1]);
-    Ok(d.is_finite().then_some(d))
+    let d = hull.finish().map(|b| b.size().length());
+    Ok(d.filter(|d| d.is_finite()))
 }
 
 fn map(l: Metric, [x, y]: [f64; 2]) -> [f64; 2] {
@@ -250,17 +248,13 @@ pub fn sharp_places(
     stop: &Stop,
 ) -> Result<Vec<f64>, CheckError> {
     let mut out = Vec::new();
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    let hold = |p: [f64; 3]| {
-        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-            *l = l.min(x);
-            *h = h.max(x);
-        }
-    };
+    let mut hull = Hull3d::EMPTY;
+    let hold = |p: [f64; 3]| hull.add(Point3::from(p));
     over_points(curve.points(), hold, budget, stop)?;
+    let size = (hull.finish()).map_or(f64::INFINITY, |b| b.size().length());
     let v = |[x, y, z]: [f64; 3]| scx_num::vector3d::Vec3::new(x, y, z);
     let dom = curve.domain();
-    let tol = bounded_radius_tol((v(hi) - v(lo)).length(), dom.max() - dom.min());
+    let tol = bounded_radius_tol(size, dom.max() - dom.min());
     let read = |t, side, _: &mut Budget| {
         if let Ok([_, d1, d2]) = curve.derivs::<3>(t, side)
             && knee::radius3(v(d1), v(d2)) < tol

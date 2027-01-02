@@ -1321,6 +1321,36 @@ fn the_angle_about_an_axis_runs_from_radial_towards_tangent() {
     assert_eq!(scx_bodyq::height_along(p(0.0, 2.0, 5.0), o, z), 5.0);
 }
 
+/// The cross product of two axes has zeros of either sign, and so has a distance along it.
+#[test]
+fn a_point_opposite_the_radial_has_the_angle_pi_about_any_axis() {
+    let o = p(0.0, 0.0, 0.0);
+    let axes = [v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0)];
+    let signed = |a: Vec3| {
+        let back = v(0.0 - a.x, 0.0 - a.y, 0.0 - a.z);
+        [a, back, -a]
+    };
+    for axis in axes.into_iter().flat_map(signed) {
+        for radial in axes.into_iter().flat_map(signed) {
+            if axis.dot(radial) != 0.0 {
+                continue;
+            }
+            for tangent in [axis.cross(radial), radial.cross(axis)] {
+                let angle = |at| scx_bodyq::angle_about(at, o, axis, radial, tangent);
+                assert_eq!(
+                    angle(o - radial * 5.0),
+                    core::f64::consts::PI,
+                    "{axis:?} {radial:?} {tangent:?}"
+                );
+                assert_eq!(angle(o + radial * 5.0), 0.0);
+                // on the axis
+                assert_eq!(angle(o), 0.0);
+                assert_eq!(angle(o - axis * 3.0), 0.0);
+            }
+        }
+    }
+}
+
 #[test]
 fn lines_along_and_circles_round_an_axis_are_told_within_coincidence() {
     let (z, o, n) = (v(0.0, 0.0, 1.0), p(0.0, 0.0, 0.0), near(20.0));

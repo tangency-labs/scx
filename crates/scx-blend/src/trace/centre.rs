@@ -27,9 +27,10 @@
 //! trace here, where the first one failed, so a chain that traces on its edges keeps its net.
 
 use scx_brep::{Brep, EdgeId, FaceId, UvSide};
-use scx_curve::{Curve, Ellipse, ParamShift};
+use scx_curve::{Curve, CurveError, Ellipse, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -495,7 +496,7 @@ pub(super) fn crossing_ball(
 /// (`FilletSolver::rolled_faces`) and meets the other blend in the rolled rail's ball, with no
 /// root search of its own. Taken only where one of the `seams` between the rail's face and
 /// `onto` at the joint is smooth ([`crate::sides`]), as the pin rolls over a smooth far edge
-/// only, and the rail's foot just past the exit lies on `onto` within the seam's accuracy and
+/// only, or a crease the ball swings over within the zone ([`rolls_over`]), and the rail's foot just past the exit lies on `onto` within the seam's accuracy and
 /// the station's bound (the pin's rolled rail classified on the face beyond). `None`
 /// otherwise, as for a crossing the leave does not read.
 ///
@@ -538,6 +539,12 @@ fn rolled_exit(
                 break;
             }
             Err(cause @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(cause),
+            // a slight crease the ball swings over within the zone, as the certified arm takes
+            // it ([`crossing_ball`], row PF12088)
+            Ok(_) if rolls_over(body, blend.size(), e, past.feet().get(k), budget, stop)? => {
+                smooth = body.edge(e);
+                break;
+            }
             // a sharp seam, or one whose sides are not read: the rail does not roll over it
             Ok(_) | Err(_) => {}
         }
@@ -599,6 +606,34 @@ fn rolled_exit(
         None => station(a, budget)?.centre(),
     };
     Ok(Some((a, centre)))
+}
+
+/// Whether a ball of one radius swings over the crease `seam` by at most the body's zone where a
+/// rail's `foot` just past it stands: the bound [`crossing_ball`] holds a certified crossing to
+/// (row `PF7802`). `false` for another size, which states no radius.
+fn rolls_over(
+    body: &Brep,
+    size: &Size,
+    seam: EdgeId,
+    foot: Option<&Point3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (Size::Constant(radius), Some(&foot)) = (size, foot) else {
+        return Ok(false);
+    };
+    let (curve, [lo, hi]) = curve_of(body, seam)?;
+    let Some(over) = Extent1d::new(lo, hi) else {
+        return Ok(false);
+    };
+    let t = match curve.invert_within(foot, Some(&over), budget, stop) {
+        Ok(x) => x.foot().at,
+        Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+        Err(_) => return Ok(false),
+    };
+    let swing = crate::plan::swing_at(body, (seam, t), radius.mm(), budget, stop)?;
+    Ok(swing <= body.resolution().zone().mm())
 }
 
 /// Whether the runs of `chain` meet at each join both of whose runs reach it in one ball, its

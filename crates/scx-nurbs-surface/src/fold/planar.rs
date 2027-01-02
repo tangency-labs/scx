@@ -347,8 +347,8 @@ pub(super) fn flattened(v: Vec3, n: Vec3) -> Vec3 {
 /// The step across the slab from `b` to the nearest point of the segment from `p` to `q`.
 fn toward(b: Vec3, p: Vec3, q: Vec3, n: Vec3) -> Vec3 {
     let (d, e) = (flattened(q - p, n), flattened(p - b, n));
-    let t = (-e.dot(d) / d.length_squared()).clamp(0.0, 1.0);
-    e + d * if t.is_finite() { t } else { 0.0 }
+    let (near, _) = scx_num::line::nearest_on_run(Point3::ORIGIN, e.to_point(), d);
+    near.to_vec()
 }
 
 /// A piece of the boundary of `W` (module docs): the control points of its image, a line with

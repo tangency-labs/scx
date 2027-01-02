@@ -2720,6 +2720,12 @@ fn grid_face(
     // The refinement cap's bound site (PF4324, PF4476): a sampled lattice, thinned or not, is
     // refined by at most the pin's `MAX_REFINE` points where the mode takes the site.
     let (most, basis) = grid.refine_cap();
+    // A disk with V vertices and B boundary sides has 3V-2B-3
+    // interior sides. Cap the estimate conservatively for other trims.
+    // The table may still grow; no decision depends on its capacity.
+    let sites = s.uv.len();
+    let boundary = s.segments.len().min(sites);
+    on.prepare_sides(sites.saturating_sub(boundary.saturating_mul(2) / 3));
     let measure = |c: &Corners| on.measured(c);
     let cap = most.map(|most| Capping {
         most,

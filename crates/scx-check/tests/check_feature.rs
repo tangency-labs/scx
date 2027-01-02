@@ -137,7 +137,7 @@ fn a_feature_check_with_no_pairs_owes_them_all_under_defer() {
         scx_check::check(&b, cx, Scope::Feature).unwrap()
     });
     let edit = with_cx(&b, Proofs::Defer, |cx| {
-        scx_check::check_edit(&b, &base, cx, Scope::Feature).unwrap()
+        scx_check::check_edit(&b, &base, None, cx, Scope::Feature).unwrap()
     });
     assert!(crosses(&plain).is_empty() && crosses(&edit).is_empty());
     assert_eq!(owed(&plain), all_faces(&b));
@@ -182,8 +182,8 @@ fn a_sampled_full_check_keeps_settled_pairs_and_proved_crossings() {
 
 /// The bound site `RadialOrderAtPoint` (row PF4440, as `CrossPairs`): a `Scope::Feature` check
 /// under Defer or Sample reads each edge's radial order at the pin's one point and lists every
-/// edge so read as owed; Prove, and Sample at `Scope::Full`, certify it along each edge and owe
-/// nothing of it. The findings are the same in every mode.
+/// edge so read as owed; Prove, handed what the check of the base found, and Sample at `Scope::Full`, certify it along
+/// each edge they ask and owe nothing of it. The findings are the same in every mode.
 #[test]
 fn the_radial_order_is_read_at_one_point_in_a_feature_check_that_defers() {
     let base = cavity();
@@ -197,7 +197,8 @@ fn the_radial_order_is_read_at_one_point_in_a_feature_check_that_defers() {
     };
     let edit = |proofs: Proofs, scope: Scope| {
         with_cx(&b, proofs, |cx| {
-            scx_check::check_edit(&b, &base, cx, scope).unwrap()
+            let earlier = scx_check::check(&base, cx, scope).unwrap();
+            scx_check::check_edit(&b, &base, Some(&earlier), cx, scope).unwrap()
         })
     };
     let read = b.edges().filter(|e| e.fins().len() >= 2).count();

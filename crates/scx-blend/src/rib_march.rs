@@ -1113,11 +1113,7 @@ impl Pair<'_> {
         stop: &Stop,
     ) -> Result<bool, Miss> {
         let from = end.p;
-        let nearest = |p: Point3| {
-            let share = (p - from).dot(run) / run.dot(run);
-            // no run, no share
-            from + run * if share > 0.0 { share.min(1.0) } else { 0.0 }
-        };
+        let nearest = |p: Point3| scx_num::line::nearest_on_run(p, from, run).0;
         let Some((mut uv, mut p, _)) = self.crossing(cur.uv, cur.p, t, shift) else {
             return Ok(false);
         };

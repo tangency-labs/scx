@@ -12,7 +12,7 @@
 //! | `panel_across` of a curved panel: 0.0 | [`SheetCause::CurvedAcross`] |
 //! | a corner with no zone, or whose bends run alike: no cut | [`Refusal::Corner`] |
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::PI;
 
 use scx_algo::krawczyk::krawczyk_region;
 use scx_num::budget::Budget;
@@ -22,6 +22,7 @@ use scx_num::trig::Trig;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
+use scx_num::wrap_angle;
 
 use crate::bend::{BendMap, JointFrame, Side, Wrap};
 use crate::cross::{Unresolved, crossings, extremes, line_past, part, place_on, portion};
@@ -785,7 +786,7 @@ fn gap_span(a: &Zone, b: &Zone, c: Point2, r: f64) -> Option<[f64; 2]> {
         (d < r).then(|| (fmath::atan2(out.y, out.x), fmath::acos((d / r).max(-1.0))))
     };
     let ((ta, wa), (tb, wb)) = (past(a)?, past(b)?);
-    let tb = ta + (tb - ta + PI).rem_euclid(TAU) - PI;
+    let tb = ta + wrap_angle(tb - ta);
     let (lo, hi) = ((ta - wa).max(tb - wb), (ta + wa).min(tb + wb));
     (hi > lo).then_some([lo, hi])
 }

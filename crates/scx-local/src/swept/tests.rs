@@ -88,11 +88,23 @@ fn a_space_its_walls_carry_past_a_web_is_made_to_the_plane_asked_for() {
         assert!(is_web(&most, zone), "{most:?}");
         let most = most.iter().fold(0.0_f64, |a, h| a.max(h.hi));
 
+        let none = BTreeSet::new();
+        let sides = Sides {
+            ends: &none,
+            level: &none,
+        };
         let mut made = |land: Option<&Landing>| {
             let since = cx.scratch.unreported();
-            let s = space(&body, floor, &to, land, &mut Budget::unlimited(), &mut cx)
-                .unwrap()
-                .unwrap();
+            let s = space(
+                &body,
+                floor,
+                &to,
+                (land, sides),
+                &mut Budget::unlimited(),
+                &mut cx,
+            )
+            .unwrap()
+            .unwrap();
             (s, cx.scratch.take_unreported(since))
         };
         let (plain, once) = made(None);

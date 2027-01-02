@@ -55,7 +55,7 @@ fn contact(mine: Member, theirs: Member) -> Contact {
         tangent: false,
         sampled: [None, None],
         banded: false,
-        off_end: None,
+        off_end: [false; 2],
         placed_by: None,
         closing: false,
         by_section: false,

@@ -400,6 +400,8 @@ impl<'a> Source<'a> {
         let accuracy = Accuracy::new(Length::from_mm(near)).unwrap_or(Accuracy::ZERO);
         let mut rec = Recognize {
             accuracy,
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget,
             stop,

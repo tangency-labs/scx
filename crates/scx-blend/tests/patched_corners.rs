@@ -315,16 +315,17 @@ fn a_cancelled_search_names_nothing() {
 
 /// Too small a budget is told as that, whether it runs out on the setbacks asked (2.5 builds)
 /// or while they are raised (2.2 and 2.3 are refused within it), and never as sizes or as none.
-/// At 1,600 to 3,000 units the work ends while the patch's distance from an edge is measured
+/// At 2,100 to 3,000 units the work ends while the patch's distance from an edge is measured
 /// (row `PF9063`): that is no patch off its edges.
 #[test]
 fn a_search_out_of_budget_names_nothing() {
     let c = case(40.0, false);
     for (asked, blend, limits) in [
         (2.5, ErrorKind::Exhausted, &[2_250, 4_000, 16_000][..]),
-        // 1,502 at least: the look for an ask with no edge takes one an ask, the look for a ledge the rest of
-        // the five that this took less before
-        (2.3, ErrorKind::Refused, &[1_600, 3_000]),
+        // 1,956 at least, all that it reports. It was refused on 1,513 while the check whether a blend cuts
+        // the part told nobody its work (row PF13345): the steps were the same ones. 2,106 since the ends of
+        // its rounds are looked at for an edge where the foot could change support (#2724)
+        (2.3, ErrorKind::Refused, &[2_200, 3_000]),
         (2.2, ErrorKind::Refused, &[4_000, 80_000]),
     ] {
         for &limit in limits {

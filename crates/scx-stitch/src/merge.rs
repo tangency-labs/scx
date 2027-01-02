@@ -29,17 +29,25 @@
 //!    [`Owed::SurfaceCover`](scx_num::cert::Owed::SurfaceCover): the samples are proved, the
 //!    surface between them is not. A pair whose middle already misses (a crease) is not
 //!    reported, as for planes. A face whose drops land past the other's reach is left
-//!    ([`NotOneSurface::Outside`]).
+//!    ([`NotOneSurface::Outside`]). A plane and another kind, and another analytic surface and a
+//!    general one (a net or a procedural surface), are compared only where geometry promotion is
+//!    on ([`Settings::promotes`](scx_brep::op::Settings::promotes)); so with it off no group of
+//!    step 3 holds both.
 //! 3. **Groups.** Pairs that pass, and those that need no proof, are joined in a union-find.
 //!    From the face whose surface the group takes on, each member beside one that has it is
 //!    proved against that surface alone, so a chain of small differences never adds up. A
 //!    member that passes gets that surface and
 //!    its pcurves written afresh (all or nothing; a face the writer refuses keeps its
-//!    surface and is left). A group of planes takes its least plane by geometry; a group
-//!    with no plane takes its first analytic surface, else its first face's, by face id,
-//!    and a member moved onto it has its pcurves projected
+//!    surface and is left). A group with a plane takes its least plane by geometry; a group
+//!    with no plane takes its first analytic surface, else its first face's, by face id.
+//!    A member is proved against it as a pair is (step 2): a plane against a plane by the
+//!    bound, any other by the drop grid. One proved by the grid has its pcurves projected
 //!    ([`Draft::write_pcurves_projecting`], each gap certified) and is reported
-//!    [`MergeReport::covered`]. That surface is first grown over the feet of every member
+//!    [`MergeReport::covered`]. Before a face goes onto a plane its distance from it is also
+//!    enclosed over its whole uv box, not only at the samples; where that does not settle it
+//!    within `approx`, the face is left. On a plane there is no seam and no pole, so a face
+//!    with either is left ([`NotOneSurface::SeamOrPole`]). Where the group has no plane, its
+//!    surface is first grown over the feet of every member
 //!    proved ([`Surface::grown_over`], the pin's `adjust_step_uv_domain` to the union), and
 //!    the faces on it as it was take the grown one with their pcurves as they are; where the
 //!    growth over them all folds, the members that needed it are left
@@ -76,6 +84,7 @@ use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_surface::{Growth, NotNear, Plane, Surface, plane_bound};
@@ -86,6 +95,9 @@ use crate::stitch::same_document;
 
 /// Work charged per edge and per surface or curve test.
 const UNIT: u64 = 1;
+
+/// How many parts of a face are read at most to tell whether it lies on a plane ([`on_plane`]).
+const PARTS: usize = 1024;
 
 /// A merge's result: the body, and what was merged and what was left.
 #[derive(Debug, Clone)]
@@ -126,11 +138,12 @@ pub struct MergeReport {
     pub edges: Vec<EdgeJoin>,
     /// The candidates left as they are, with why.
     pub left: Vec<MergeLeft>,
-    /// The faces moved onto a group's surface that is not a plane, in the order made.
+    /// The faces moved onto a group's surface by the drop grid, in the order made: all but a
+    /// plane moved onto a plane.
     pub covered: Vec<Covered>,
 }
 
-/// A face [`merge_faces`] moved onto another face's surface that is not a plane.
+/// A face [`merge_faces`] moved onto another face's surface, the two not both planes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Covered {
@@ -138,9 +151,11 @@ pub struct Covered {
     pub face: FaceId,
     /// The face whose surface it took.
     pub onto: FaceId,
-    /// The largest distance found between the face's samples and that surface.
+    /// On a plane, a distance no point of the face is farther from it than, enclosed over the
+    /// whole face. On another surface, the largest found between the face's samples and it.
     pub max: Length,
-    /// [`Basis::Sampled`], owed [`Owed::SurfaceCover`](scx_num::cert::Owed::SurfaceCover).
+    /// [`Basis::Sampled`], owed [`Owed::SurfaceCover`](scx_num::cert::Owed::SurfaceCover): on a
+    /// plane for the side the face turns to it between the samples, not for the distance.
     pub basis: Basis,
 }
 
@@ -195,8 +210,12 @@ pub enum NotOneSurface {
     /// The other surface grown over the domain the face needs folds past its own domain, or
     /// that is not proved (the pin's fold rule).
     Folds,
-    /// The nearest-point search of a drop failed inside.
+    /// The nearest-point search of a drop failed inside, or the face's distance from the plane
+    /// of its group could not be enclosed well enough to tell.
     Undecided,
+    /// The group's surface is a plane, and the face has this edge, which no face on a plane
+    /// has: a seam, a slit there, or one collapsed at a pole.
+    SeamOrPole(EdgeId),
 }
 
 /// Why two lines that meet are not made one curve.
@@ -300,8 +319,12 @@ fn merged_on(
     for (&(a, b), &edge) in &pairs {
         budget.charge(UNIT)?;
         cx.stop.check()?;
+        let by_grid = match [a, b].map(|f| class(body, f)) {
+            [Some(Class::Plane), Some(Class::Plane)] => false,
+            [of_a, of_b] => of_a == of_b || cx.promotes(),
+        };
         let proved = match plane_pair(body, a, b, approx, &mut boxes) {
-            Err(NotOneSurface::Kind) if !both_planes(body, a, b) => {
+            Err(NotOneSurface::Kind) if by_grid => {
                 cover_pair(body, a, b, approx, budget, cx.stop)?.map(|_| ())
             }
             r => r,
@@ -475,11 +498,21 @@ fn plane_against(
     }
 }
 
-/// Whether both faces lie on planes.
-fn both_planes(body: &Brep, a: FaceId, b: FaceId) -> bool {
-    [a, b].iter().all(|&f| {
-        body.face(f)
-            .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+/// What a face is stored on. Reading it as of another class is geometry promotion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Plane,
+    /// A cylinder, cone, sphere or torus.
+    Analytic,
+    /// A net or a procedural surface.
+    General,
+}
+
+fn class(body: &Brep, f: FaceId) -> Option<Class> {
+    body.face(f).map(|f| match f.surface() {
+        Surface::Plane(_) => Class::Plane,
+        Surface::Nurbs(_) | Surface::Procedural(_) => Class::General,
+        _ => Class::Analytic,
     })
 }
 
@@ -541,6 +574,110 @@ fn cover_against(
     }
 }
 
+/// [`on_plane`] over a box that holds all of face `f` ([`scx_brep::Face::uv_reach_by`]). The uv box
+/// [`cover_against`] samples is cut to the surface's domain, and a face may run on past an open end,
+/// or past the cut of a closed net, by less than is told from rounding.
+fn face_on_plane(
+    body: &Brep,
+    f: FaceId,
+    plane: &Plane,
+    approx: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<f64, NotOneSurface>, StitchError> {
+    let Some(face) = body.face(f) else {
+        return Ok(Err(NotOneSurface::NoBox));
+    };
+    let mut paid = |n| {
+        stop.check()?;
+        budget.charge(n)?;
+        Ok::<_, StitchError>(())
+    };
+    // The boundary is paid for first: the reach reads it untold.
+    if face.uv_box_by(&mut paid)?.is_none() {
+        return Ok(Err(NotOneSurface::NoBox));
+    }
+    match face.uv_reach_by(paid)? {
+        Some(uv) => on_plane(face.surface(), uv, plane, approx, budget, stop),
+        None => Ok(Err(NotOneSurface::NoBox)),
+    }
+}
+
+/// Whether every point of `surface` over `uv` is within `approx` of `plane`: no point is farther
+/// than the distance given. The height over the plane is enclosed ([`Surface::range_along`]), never
+/// sampled; a part whose enclosure does not settle it is halved, its two directions in turn.
+/// [`NotOneSurface::Apart`] where a whole part is proved farther, [`NotOneSurface::Undecided`]
+/// where [`PARTS`] parts do not settle it.
+///
+/// Each part is paid by what it reads ([`Surface::box_work`]) before it is read.
+fn on_plane(
+    surface: &Surface,
+    uv: Extent2d,
+    plane: &Plane,
+    approx: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<f64, NotOneSurface>, StitchError> {
+    let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let foot = Ivl::from(n.x) * Ivl::from(o.x)
+        + Ivl::from(n.y) * Ivl::from(o.y)
+        + Ivl::from(n.z) * Ivl::from(o.z);
+    // The unit normal's own rounding.
+    let (within, past) = (
+        approx * (1.0 - 8.0 * f64::EPSILON),
+        approx * (1.0 + 8.0 * f64::EPSILON),
+    );
+    let mut most = 0.0_f64;
+    // The widest first: where the face passes the limit, the parts along that line never settle, and
+    // one wholly past it is found before they are gone into.
+    let mut parts = VecDeque::from([(uv, true)]);
+    let mut read = 0;
+    while let Some((part, across_u)) = parts.pop_front() {
+        stop.check()?;
+        budget.charge(UNIT)?;
+        if read == PARTS {
+            return Ok(Err(NotOneSurface::Undecided));
+        }
+        read += 1;
+        budget.charge(surface.box_work(part) as u64)?;
+        if let Some(height) = surface.range_along(n, part).map(|r| r - foot) {
+            if height.mag() <= within {
+                most = most.max(height.mag());
+                continue;
+            }
+            if height.mig() > past {
+                return Ok(Err(NotOneSurface::Apart(Length::from_mm(height.mig()))));
+            }
+        }
+        let Some([a, b]) = halves(part, across_u).or_else(|| halves(part, !across_u)) else {
+            return Ok(Err(NotOneSurface::Undecided));
+        };
+        parts.extend([(a, !across_u), (b, !across_u)]);
+    }
+    Ok(Ok(most))
+}
+
+/// `part` in two at its middle in u, or in v; `None` where no number lies between its ends.
+fn halves(part: Extent2d, across_u: bool) -> Option<[Extent2d; 2]> {
+    let (lo, hi) = (part.min(), part.max());
+    let (from, to) = if across_u { (lo.x, hi.x) } else { (lo.y, hi.y) };
+    let mid = from.midpoint(to);
+    if !(from < mid && mid < to) {
+        return None;
+    }
+    Some(if across_u {
+        [
+            Extent2d::from_bounds(lo.x, lo.y, mid, hi.y)?,
+            Extent2d::from_bounds(mid, lo.y, hi.x, hi.y)?,
+        ]
+    } else {
+        [
+            Extent2d::from_bounds(lo.x, lo.y, hi.x, mid)?,
+            Extent2d::from_bounds(lo.x, mid, hi.x, hi.y)?,
+        ]
+    })
+}
+
 /// One round of step 3.
 #[derive(Default)]
 struct Round {
@@ -581,9 +718,30 @@ impl Round {
     }
 }
 
+/// The first edge of face `f` that no face on a plane has: one it uses both ways (a seam), or a
+/// collapsed one. A unit of the budget for each use, paid before it is read.
+fn seam_or_pole(
+    body: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, StitchError> {
+    let mut met = BTreeSet::new();
+    for used in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+        budget.charge(UNIT)?;
+        stop.check()?;
+        let e = used.edge();
+        if !met.insert(e.id()) || matches!(e.shape(), EdgeShape::Collapsed) {
+            return Ok(Some(e.id()));
+        }
+    }
+    Ok(None)
+}
+
 /// Step 3 for one group: each member moved onto the group's surface where it is proved on it
 /// and beside one that is there, else left. A group with a plane takes its least plane by
-/// geometry (not by id, so the result does not depend on the order the body was built in).
+/// geometry (not by id, so the result does not depend on the order the body was built in),
+/// whatever its other members are: a plane has no end, so it is never grown.
 #[allow(clippy::too_many_arguments)]
 fn settle(
     draft: &mut Draft,
@@ -619,8 +777,31 @@ fn settle(
     let rep_surface = Surface::Plane(rep);
     let settled = Round::spread(&round.near, rep_id, stop, |m| {
         budget.charge(UNIT)?;
-        if body.face(m).is_some_and(|f| *f.surface() == rep_surface) {
+        let own = body.face(m).map(scx_brep::Face::surface);
+        if own == Some(&rep_surface) {
             return Ok(true);
+        }
+        if !matches!(own, Some(Surface::Plane(_))) {
+            let proved = match seam_or_pole(body, m, budget, stop)? {
+                Some(edge) => Err(NotOneSurface::SeamOrPole(edge)),
+                None => match cover_against(body, m, &rep_surface, approx, budget, stop)? {
+                    // The samples say nothing of the face between them: a net of short spans
+                    // rises there and comes back.
+                    Ok(_) => face_on_plane(body, m, &rep, approx, budget, stop)?,
+                    Err(why) => Err(why),
+                },
+            };
+            let moved = match proved {
+                Ok(max) => {
+                    let on = (&rep_surface, rep_id, max);
+                    move_covered(draft, m, on, approx, doc, budget, stop, report)?
+                }
+                Err(why) => Err(why),
+            };
+            if let Err(why) = moved {
+                round.left.insert(m, why);
+            }
+            return Ok(moved.is_ok());
         }
         if let Err(why) = plane_against(body, m, &rep_surface, approx, boxes) {
             round.left.insert(m, why);
@@ -656,12 +837,9 @@ fn cover_group(
     report: &mut MergeReport,
 ) -> Result<(), StitchError> {
     let surface = |m: FaceId| body.face(m).map(|f| f.surface().clone());
-    let analytic = |m: &FaceId| {
-        surface(*m).is_some_and(|s| !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)))
-    };
     let Some(rep_id) = members
         .iter()
-        .find(|m| analytic(m))
+        .find(|&&m| class(body, m) == Some(Class::Analytic))
         .or_else(|| members.first())
         .copied()
     else {
@@ -721,25 +899,12 @@ fn cover_group(
         let Some(&(max, _)) = proved.get(&m) else {
             return Ok(false);
         };
-        budget.charge(UNIT)?;
-        let old = draft.face(m).ok_or_else(defect)?.surface().clone();
-        draft.edit_face(m, |rec| rec.surface = onto.clone());
-        if let Err(e) =
-            draft.write_pcurves_projecting(m, &doc, Length::from_mm(approx), budget, stop)
-        {
-            draft.edit_face(m, |rec| rec.surface = old);
-            round.left.insert(m, NotOneSurface::Pcurves(e));
+        let on = (&onto, rep_id, max);
+        if let Err(why) = move_covered(draft, m, on, approx, doc, budget, stop, report)? {
+            round.left.insert(m, why);
             return Ok(false);
         }
         moved = true;
-        report.covered.push(Covered {
-            face: m,
-            onto: rep_id,
-            max: Length::from_mm(max),
-            basis: Basis::Sampled {
-                owed: scx_num::cert::Owed::SurfaceCover,
-            },
-        });
         Ok(true)
     })?;
     // The group's surface grown, once a face is moved onto it: the faces on it as it was
@@ -752,6 +917,38 @@ fn cover_group(
     }
     round.settled.extend(settled);
     Ok(())
+}
+
+/// Face `m` moved onto a surface it is proved on ([`cover_against`], on a plane [`on_plane`] too),
+/// given with the face it is of and the distance to report: its pcurves projected, the move reported. All or nothing: a
+/// face the writer refuses stays as it was, with why.
+#[allow(clippy::too_many_arguments)]
+fn move_covered(
+    draft: &mut Draft,
+    m: FaceId,
+    (surface, onto, max): (&Surface, FaceId, f64),
+    approx: f64,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+    report: &mut MergeReport,
+) -> Result<Result<(), NotOneSurface>, StitchError> {
+    budget.charge(UNIT)?;
+    let old = draft.face(m).ok_or_else(defect)?.surface().clone();
+    draft.edit_face(m, |rec| rec.surface = surface.clone());
+    if let Err(e) = draft.write_pcurves_projecting(m, &doc, Length::from_mm(approx), budget, stop) {
+        draft.edit_face(m, |rec| rec.surface = old);
+        return Ok(Err(NotOneSurface::Pcurves(e)));
+    }
+    report.covered.push(Covered {
+        face: m,
+        onto,
+        max: Length::from_mm(max),
+        basis: Basis::Sampled {
+            owed: scx_num::cert::Owed::SurfaceCover,
+        },
+    });
+    Ok(Ok(()))
 }
 
 /// A key that orders planes by their frame.
@@ -1079,7 +1276,206 @@ fn flip_edge_uses(draft: &mut Draft, edge: EdgeId, faces: &[FaceId]) {
 
 #[cfg(test)]
 mod tests {
+    use scx_num::frame::Frame;
+    use scx_testkit::bodies::made;
+
     use super::*;
+
+    /// A bar's wall has a seam and a ball a seam and two poles; a bar's caps have neither.
+    #[test]
+    fn a_face_with_a_seam_or_a_pole_is_told_from_one_without() {
+        let (doc, one) = (Document::default(), Length::from_mm(1.0));
+        let bar = made::cylinder(&Frame::WORLD, one, one, &doc).unwrap().body;
+        let ball = made::sphere(&Frame::WORLD, one, &doc).unwrap().body;
+        let found = |b: &Brep| -> Vec<(bool, Option<bool>)> {
+            let of = |f: scx_brep::Face<'_>| {
+                let edge = seam_or_pole(b, f.id(), &mut Budget::unlimited(), &Stop::new());
+                let edge = edge.unwrap().and_then(|e| b.edge(e));
+                let collapsed = edge.map(|e| matches!(e.shape(), EdgeShape::Collapsed));
+                (matches!(f.surface(), Surface::Plane(_)), collapsed)
+            };
+            b.faces().map(of).collect()
+        };
+        let mut of_bar = found(&bar);
+        of_bar.sort_unstable();
+        assert_eq!(of_bar, [(false, Some(false)), (true, None), (true, None)]);
+        assert_eq!(found(&ball), [(false, Some(true))]);
+    }
+
+    /// Each use read for a seam is paid for first, and the stop is read at each.
+    #[test]
+    fn the_look_for_a_seam_pays_for_each_use() {
+        let (doc, one) = (Document::default(), Length::from_mm(1.0));
+        let bar = made::cylinder(&Frame::WORLD, one, one, &doc).unwrap().body;
+        let flat = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_));
+        for f in bar.faces() {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let seam = seam_or_pole(&bar, f.id(), &mut budget, &stop).unwrap();
+            assert_eq!(seam.is_none(), flat(&f));
+            let used = budget.used();
+            assert!(used >= if flat(&f) { f.uses().count() as u64 } else { 2 });
+            let exact = seam_or_pole(&bar, f.id(), &mut Budget::new(used), &stop);
+            assert_eq!(exact.unwrap(), seam);
+            let short = seam_or_pole(&bar, f.id(), &mut Budget::new(used - 1), &stop);
+            assert!(matches!(short, Err(StitchError::Exhausted { .. })));
+            stop.set();
+            let stopped = seam_or_pole(&bar, f.id(), &mut Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(StitchError::Cancelled)));
+        }
+    }
+
+    /// The level net over x and y in 0..1 with `spans` spans each way, at the height `at(i, j)` of each point.
+    fn heights(spans: usize, at: impl Fn(usize, usize) -> f64) -> Surface {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let step = |k: usize| k as f64 / spans as f64;
+        let inner = (1..spans).map(step);
+        let knots: Vec<f64> = [0.0; 2].into_iter().chain(inner).chain([1.0; 2]).collect();
+        let knots = || scx_nurbs::KnotVector::new(1, knots.clone()).unwrap();
+        let n = spans + 1;
+        let points = (0..n * n).map(|k| [step(k / n), step(k % n), at(k / n, k % n)]);
+        let points = Net::new(n, n, points.collect()).unwrap();
+        let net = NurbsSurface::new(knots(), knots(), points, None).unwrap();
+        Surface::Nurbs(std::sync::Arc::new(net))
+    }
+
+    /// One point of a net is off the plane by 3/4, 5/4 or all of what is allowed, wherever it is in the net.
+    #[test]
+    fn the_distance_from_a_plane_is_told_wherever_a_net_leaves_it() {
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let plane = Plane::new(Frame::WORLD);
+        let approx = 1e-5;
+        for up in [1.0, -1.0] {
+            for place in [[0, 0], [3, 2], [7, 8], [8, 8]] {
+                let told = |part: f64| {
+                    let high = up * part * approx;
+                    let s = heights(8, |i, j| if [i, j] == place { high } else { 0.0 });
+                    let budget = &mut Budget::unlimited();
+                    on_plane(&s, uv, &plane, approx, budget, &Stop::new()).unwrap()
+                };
+                let near = told(0.75).unwrap();
+                assert!((0.75 * approx..=approx).contains(&near), "{near}");
+                let far = told(1.25);
+                let Err(NotOneSurface::Apart(d)) = far else {
+                    panic!("{place:?}: {far:?}");
+                };
+                assert!(d.mm() > approx && d.mm() <= 1.25 * approx, "{d:?}");
+                // no reading tells which side of the limit it is on, so the parts run out
+                assert_eq!(told(1.0), Err(NotOneSurface::Undecided));
+            }
+        }
+    }
+
+    /// The flat ring from a quarter of its turn to 1/64 past the cut of its net, which rises by `rise` on that 1/64, its
+    /// knots from `base` on.
+    fn ring_past_its_cut(base: f64, rise: f64) -> (Brep, FaceId) {
+        use scx_brep::iso_face::{box_loops, iso_sheet};
+        use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+        use std::sync::Arc;
+        let net = |knots: &[f64], ring: &[[f64; 3]]| {
+            let (first, last) = (knots[0], knots[knots.len() - 1]);
+            let u = [&[first], knots, &[last]].concat();
+            let u = scx_nurbs::KnotVector::new(1, u).unwrap();
+            let v = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let across = |&[x, y, z]: &[f64; 3]| [1.0, 2.0].map(|r| [r * x, r * y, z]);
+            let points = Net::new(ring.len(), 2, ring.iter().flat_map(across).collect()).unwrap();
+            NurbsSurface::new(u, v, points, None).unwrap()
+        };
+        let past = 1.0 / 64.0;
+        let [e, n, w, s] =
+            [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]].map(|[x, y]| [x, y, 0.0]);
+        let out = [1.0, 0.1, rise];
+        let at = |t: f64| base + t;
+        let held = net(
+            &[0.25, 0.5, 0.75, 1.0, 1.0 + past].map(at),
+            &[n, w, s, e, out],
+        );
+        let wall = net(
+            &[0.0, past, 0.25, 0.5, 0.75, 1.0].map(at),
+            &[e, out, n, w, s, e],
+        );
+        let wall = wall.with_period(ParamAxis::U).unwrap();
+        let (doc, budget) = (Document::default(), &mut Budget::unlimited());
+        let over = Extent2d::from_bounds(at(0.25), 0.0, at(1.0 + past), 1.0).unwrap();
+        let on = Surface::Nurbs(Arc::new(held.clone()));
+        let (sheet, id) =
+            iso_sheet(&on, &held, box_loops(&over).unwrap(), false, budget, doc).unwrap();
+        let mut d = sheet.into_draft();
+        d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(wall));
+        (d.finish(&doc).map_err(|u| u.cause).unwrap().0, id)
+    }
+
+    /// With the knots at 2^45 the uv box takes the 1/64 past the cut for a rounding. The distance from the plane is
+    /// told of it all the same, paid for and with the stop asked.
+    #[test]
+    fn what_a_face_has_past_the_cut_of_a_closed_net_counts() {
+        let plane = Plane::new(Frame::WORLD);
+        for base in [0.0, f64::from(1 << 15) * f64::from(1 << 30)] {
+            // in parts of what is allowed: the strip read to its middle alone would pass the last, and tell half of
+            // the second
+            for part in [0.0, 0.5, 1.2] {
+                let rise = part * 1e-5;
+                let (body, f) = ring_past_its_cut(base, rise);
+                let ask = |budget: &mut Budget, stop: &Stop| {
+                    face_on_plane(&body, f, &plane, 1e-5, budget, stop)
+                };
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let told = ask(&mut budget, &stop).unwrap();
+                match told {
+                    Ok(most) => assert!(part < 1.0 && most >= rise, "{base}, {part}: {most}"),
+                    Err(_) => assert!(part > 1.0, "{base}, {part}: {told:?}"),
+                }
+                let face = body.face(f).unwrap();
+                let end = face.uv_box().unwrap().x_max();
+                assert_eq!(end < base + 1.0 + 1.0 / 64.0, base > 0.0, "{end}");
+                let used = budget.used();
+                assert_eq!(ask(&mut Budget::new(used), &stop).unwrap(), told);
+                for short in [0, 1, used / 2, used - 1] {
+                    let got = ask(&mut Budget::new(short), &stop);
+                    assert!(matches!(got, Err(StitchError::Exhausted { .. })), "{short}");
+                }
+                stop.set();
+                let got = ask(&mut Budget::unlimited(), &stop);
+                assert!(matches!(got, Err(StitchError::Cancelled)), "{got:?}");
+            }
+        }
+    }
+
+    /// Each part read is paid for first and the stop is read at each. A net of four times the spans each way pays
+    /// for its own numbers, not for more parts.
+    #[test]
+    fn the_distance_from_a_plane_is_paid_for() {
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let plane = Plane::new(Frame::WORLD);
+        let ask = |s: &Surface, budget: &mut Budget, stop: &Stop| {
+            on_plane(s, uv, &plane, 1e-5, budget, stop)
+        };
+        for spans in [8, 32] {
+            let flat = heights(spans, |_, _| 0.0);
+            let mut budget = Budget::unlimited();
+            let most = ask(&flat, &mut budget, &Stop::new()).unwrap().unwrap();
+            assert!(most < 1e-15, "{most}");
+            assert_eq!(budget.used(), 1 + flat.box_work(uv) as u64);
+        }
+        let s = heights(8, |i, j| if [i, j] == [3, 2] { 1.01e-5 } else { 0.0 });
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let whole = ask(&s, &mut budget, &stop).unwrap();
+        assert!(matches!(whole, Err(NotOneSurface::Apart(_))), "{whole:?}");
+        let used = budget.used();
+        assert!(used > 3 * s.box_work(uv) as u64, "{used}");
+        assert_eq!(ask(&s, &mut Budget::new(used), &stop).unwrap(), whole);
+        for short in [used - 1, used / 2, 0] {
+            let got = ask(&s, &mut Budget::new(short), &stop);
+            assert!(
+                matches!(got, Err(StitchError::Exhausted { .. })),
+                "{short}: {got:?}"
+            );
+        }
+        stop.set();
+        let mut budget = Budget::unlimited();
+        let got = ask(&s, &mut budget, &stop);
+        assert!(matches!(got, Err(StitchError::Cancelled)), "{got:?}");
+        assert_eq!(budget.used(), 0);
+    }
 
     /// A stop set while one member is proved ends the walk before the next is asked for.
     #[test]

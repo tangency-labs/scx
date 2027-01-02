@@ -2,7 +2,8 @@
 //! Two dense solvers for small systems that are not square: every solution of `A x = b`
 //! ([`affine_solutions`], elimination with complete pivoting) and the least squares solution
 //! of an overdetermined one ([`least_squares`], Householder QR; [`triangular_factor`] its
-//! triangle, for several over one matrix). The two solves follow solidcore's
+//! triangle, for several over one matrix; [`shortest_solution`] the shortest solution of an
+//! underdetermined one by the same factors). The first two solves follow solidcore's
 //! (`blend_setback.rs`, `affine_solutions` and `least_squares`). The square solves are
 //! [`crate::matrix`]'s, and [`cholesky_factor`] is the factor of a symmetric positive definite
 //! matrix.
@@ -275,6 +276,54 @@ pub fn triangular_factor(a: &Matrix) -> Option<Matrix> {
         out
     };
     Matrix::from_row_major(n, n, out).ok()
+}
+
+/// The shortest solution of `Aᵀ x = b`, with the triangle it was found by ([`shortest_solution`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shortest {
+    /// The triangle `R` of `A`, as [`triangular_factor`] gives it.
+    pub triangle: Matrix,
+    /// The shortest `x`. `None` where a diagonal entry of `R` is 0 or a value of `x` is not finite.
+    pub solution: Option<Vec<f64>>,
+}
+
+/// The `x` of least length with `Aᵀ x = b`, by the Householder factors `A = Q R`: `Rᵀ z = b`, and
+/// `x = Q z`. `Q` is applied as the reflections it was found as, so `x` is, but for the rounding of
+/// the factors, the shortest solution of equations within rounding of those given, also where they
+/// almost repeat each other. `None` where [`triangular_factor`] gives none, for a `b` not as long as
+/// `A` has columns, and where a value of `b` is not finite. The entries may have any size, as in
+/// [`least_squares`].
+#[must_use]
+pub fn shortest_solution(a: &Matrix, b: &[f64]) -> Option<Shortest> {
+    let (m, n) = (a.num_rows(), a.num_columns());
+    if m < n || n == 0 || b.len() != n || !finite(b) {
+        return None;
+    }
+    let plain = in_products_range(a.as_slice());
+    if !plain && !finite(a.as_slice()) {
+        return None;
+    }
+    let mut system = Reduction::new(columns_of(a, &[]), m, n);
+    if plain
+        && system.reflect()?
+        && let Some(x) = system.shortest(b)
+    {
+        let triangle = Matrix::from_row_major(n, n, system.triangle(|x| x)?).ok()?;
+        let solution = finite(&x).then_some(x);
+        return Some(Shortest { triangle, solution });
+    }
+    let mut system = system.widened();
+    system.reflect()?;
+    let out = system.triangle(Wide::double)?;
+    if !finite(&out) {
+        return None;
+    }
+    let triangle = Matrix::from_row_major(n, n, out).ok()?;
+    let x = system.shortest(b);
+    let solution = x
+        .map(|x| x.into_iter().map(Wide::double).collect::<Vec<_>>())
+        .filter(|x| finite(x));
+    Some(Shortest { triangle, solution })
 }
 
 /// The columns of `a` one after the other, and `last` after them.
@@ -633,6 +682,47 @@ impl<T: Reduced> Reduction<T> {
         x
     }
 
+    /// The shortest `x` whose products with the columns as they were are `b`, after
+    /// [`Self::reflect`]: `None` where a diagonal entry is 0 or a value leaves the numbers' range.
+    fn shortest(&self, b: &[f64]) -> Option<Vec<T>> {
+        let mut x: Vec<T> = b.iter().map(|&b| T::from(b)).collect();
+        x.resize(self.height, T::ZERO);
+        let columns = || self.columns.chunks_exact(self.height).take(self.count);
+        // `Rᵀ z = b`, from the first
+        for (i, (column, &d)) in columns().zip(&self.diagonal).enumerate() {
+            let (before, here) = x.split_at_mut_checked(i)?;
+            let here = here.first_mut()?;
+            let mut value = *here;
+            for (&r, &z) in column.iter().zip(&*before) {
+                let product = r * z;
+                if !(r.is_zero() || z.is_zero() || product.holds()) {
+                    return None;
+                }
+                value = value - product;
+            }
+            let z = value / d;
+            if d.is_zero() || !(value.is_zero() || z.holds()) || !z.products_hold() {
+                return None;
+            }
+            *here = z;
+        }
+        // `x = Q z`: the reflections from the last to the first
+        for (k, column) in columns().enumerate().rev() {
+            let v = column.get(k..)?;
+            let mut mirror = Mirror {
+                to: T::ZERO,
+                square: v.iter().map(|&v| v * v).sum(),
+                smallest: T::ONE,
+                others: 0,
+            };
+            // (of `x` no least size is known, so its values are looked at)
+            if !reflect_others(&mut mirror, v, &mut x, k, T::ZERO)? {
+                return None;
+            }
+        }
+        Some(x)
+    }
+
     /// The triangle that [`Self::reflect`] left, square, by rows, zero below its diagonal.
     fn triangle(&self, double: impl Fn(T) -> f64) -> Option<Vec<f64>> {
         let n = self.count;
@@ -703,6 +793,7 @@ fn finite(x: &[f64]) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+    use crate::fmath;
     use crate::rational::scale_by_pow2;
 
     fn matrix(rows: usize, cols: usize, data: &[f64]) -> Matrix {
@@ -1078,5 +1169,59 @@ mod tests {
         for a in [&[f64::MAX; 2][..], &[1.0, f64::MAX, 1.0, f64::MAX]] {
             assert_eq!(triangular_factor(&matrix(2, a.len() / 2, a)), None);
         }
+    }
+
+    #[test]
+    fn the_shortest_solution_is_the_same_at_any_size() {
+        // `x + 2 y + 2 z = 9` and `2 x + y - 2 z = 0`: the shortest is (1, 2, 2)
+        let a = matrix(3, 2, &[1.0, 2.0, 2.0, 1.0, 2.0, -2.0]);
+        let b = [9.0, 0.0];
+        let want = [1.0, 2.0, 2.0];
+        let found = shortest_solution(&a, &b).expect("factors");
+        assert_eq!(Some(found.triangle), triangular_factor(&a));
+        let x = found.solution.expect("a solution");
+        for (x, want) in x.iter().zip(want) {
+            assert!((x - want).abs() < 1e-14, "{x} {want}");
+        }
+        // the coefficients and the sums by powers of two, in doubles and past their products
+        for (by, of) in [
+            (300, 0),
+            (-340, 0),
+            (-600, 0),
+            (700, 0),
+            (0, 800),
+            (-500, -900),
+        ] {
+            let (by, of) = (fmath::powi(2.0, by), fmath::powi(2.0, of));
+            let scaled: Vec<f64> = a.as_slice().iter().map(|a| a * by).collect();
+            let found = shortest_solution(&matrix(3, 2, &scaled), &b.map(|b| b * of));
+            let scaled = found.expect("factors").solution.expect("a solution");
+            for (got, x) in scaled.iter().zip(&x) {
+                // (a value below the doubles' range may be lost to 0)
+                let want = x * (of / by);
+                assert!(
+                    (got - want).abs() <= want.abs() * 1e-15,
+                    "{by} {of}: {got} {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_shortest_solution_without_full_rank() {
+        let found = shortest_solution(&matrix(3, 2, &[1.0, 0.0, 2.0, 0.0, 3.0, 0.0]), &[1.0, 1.0]);
+        assert_eq!(found.expect("factors").solution, None);
+        assert_eq!(
+            shortest_solution(&matrix(1, 2, &[1.0, 2.0]), &[1.0, 1.0]),
+            None
+        );
+        assert_eq!(
+            shortest_solution(&matrix(2, 1, &[1.0, 2.0]), &[1.0, 1.0]),
+            None
+        );
+        assert_eq!(
+            shortest_solution(&matrix(2, 1, &[1.0, 2.0]), &[f64::NAN]),
+            None
+        );
     }
 }

@@ -405,9 +405,8 @@ fn a_meter_round_the_blend_reads_the_walks() {
     let (cost, made) = metered_whole("the mitres' look-up", 200, |cx, budget| {
         mitres(&filled_first.done, &all, cx, budget)
     });
-    let (found, work) = made.unwrap();
-    assert_eq!(work, cost);
-    assert!(work > filled_first.done.changes.edges.created.len() as u64);
+    let found = made.unwrap();
+    assert!(cost > filled_first.done.changes.edges.created.len() as u64);
     // on this block some of the wall edge is left, listed before the mitre
     let of_wall = &found[&used.vertex];
     assert_eq!((of_wall.len(), of_wall[0]), (2, used.wall));

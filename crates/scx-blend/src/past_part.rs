@@ -309,7 +309,7 @@ pub(crate) fn runs_past_part(
 ) -> Result<Option<Vec<bool>>, InsertError> {
     let mut budget = cx.budget();
     let past = read_all((drawn, without), aboves, each, asks, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     past
 }
 

@@ -55,6 +55,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, VertexI
 use scx_curve::Curve;
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -64,6 +65,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use crate::balance::nested;
 use crate::cliff::outward_at;
 use crate::crease::{CreaseError, solids};
 use crate::insert::reported;
@@ -522,7 +524,7 @@ impl LowTop {
             })
             .flat_map(|p| [p, p - n * self.height])
             .collect::<Vec<_>>();
-        let column = bounds(&around);
+        let column = Extent3d::hull(around);
         picked
             .iter()
             .filter(|(e, _)| !mine.contains(e))
@@ -545,13 +547,16 @@ impl LowTop {
                 let Some(size) = asks.get(*i).map(|a| a.size.scale().mm()) else {
                     return false;
                 };
-                let other = bounds(&points);
+                // a corner that is not finite is not told apart from anything
+                let (Some(column), Some(other)) = (column, Extent3d::hull(points)) else {
+                    return false;
+                };
                 // twice each: a blend reaches further than its size where its faces meet at a slant
                 let clear = 2.0 * (most + size);
-                let ([a, b], [c, d]) = (column, other);
-                let apart =
-                    |hi: [f64; 3], lo: [f64; 3]| hi.into_iter().zip(lo).any(|(h, l)| h + clear < l);
-                apart(b, c) || apart(d, a)
+                let apart = |hi: Point3, lo: Point3| {
+                    (hi.to_array().into_iter().zip(lo.to_array())).any(|(h, l)| h + clear < l)
+                };
+                apart(column.max(), other.min()) || apart(other.max(), column.min())
             })
     }
 
@@ -757,20 +762,6 @@ fn middle_of(start: Point2, end: Point2, arc: Option<(Point2, bool)>) -> Option<
     };
     let l = m.length();
     (l > 0.0).then(|| c + m * (r / l))
-}
-
-/// The corners of the box about `points`, by the axes.
-fn bounds(points: &[Point3]) -> [[f64; 3]; 2] {
-    points.iter().fold(
-        [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]],
-        |[lo, hi], p| {
-            let q = [p.x, p.y, p.z];
-            [
-                [lo[0].min(q[0]), lo[1].min(q[1]), lo[2].min(q[2])],
-                [hi[0].max(q[0]), hi[1].max(q[1]), hi[2].max(q[2])],
-            ]
-        },
-    )
 }
 
 /// An edge of a loop with its ends in the loop's order.
@@ -1056,7 +1047,11 @@ pub(crate) fn build(
                 .map(|(k, m)| (m.face, Stands::Blend(k))),
         )
         .collect();
-    let mut tool = boolean(&slab, &first.done.body, BooleanOp::Subtract, cx).map_err(cut)?;
+    let mut left_over = cx.budget();
+    let mut joined = |a: &Brep, b: &Brep, how: BooleanOp, cx: &mut Cx<'_>| {
+        nested(&mut left_over, cx, |cx| boolean(a, b, how, cx).map_err(cut))
+    };
+    let mut tool = joined(&slab, &first.done.body, BooleanOp::Subtract, cx)?;
     let mut work = first.done.report.work + tool.report.work;
     let mut stands = stood(&tool, &BTreeMap::new(), &own);
     if low.kept {
@@ -1073,16 +1068,16 @@ pub(crate) fn build(
                 .into_iter()
                 .map(|f| (f, Stands::Turn(j)))
                 .collect();
-            let beside = boolean(&tool.body, &wedge, BooleanOp::Subtract, cx).map_err(cut)?;
-            let within = boolean(&wedge, &ball.body, BooleanOp::Subtract, cx).map_err(cut)?;
+            let beside = joined(&tool.body, &wedge, BooleanOp::Subtract, cx)?;
+            let within = joined(&wedge, &ball.body, BooleanOp::Subtract, cx)?;
             let sides = stood(&beside, &stands, &BTreeMap::new());
             let turn = stood(&within, &BTreeMap::new(), &round);
-            tool = boolean(&beside.body, &within.body, BooleanOp::Union, cx).map_err(cut)?;
+            tool = joined(&beside.body, &within.body, BooleanOp::Union, cx)?;
             work += beside.report.work + within.report.work + tool.report.work;
             stands = stood(&tool, &sides, &turn);
         }
     }
-    let left = boolean(body, &tool.body, BooleanOp::Subtract, cx).map_err(cut)?;
+    let left = joined(body, &tool.body, BooleanOp::Subtract, cx)?;
     work += left.report.work;
     if solids(&left.body) != solids(body) {
         let edge = low.edges().into_iter().next().ok_or_else(none)?;
@@ -1276,6 +1271,11 @@ fn on_part(e: InsertError, on: &BTreeMap<EdgeId, EdgeId>, low: &LowTop) -> Inser
     use scx_num::error::ErrorKind;
     if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) {
         return e;
+    }
+    if e.end_unread()
+        && let Some(edge) = on.values().next()
+    {
+        return e.end_on_part(*edge);
     }
     if let InsertError::TooLarge { edge, fits, .. } = e
         && let Some(edge) = on.get(&edge)

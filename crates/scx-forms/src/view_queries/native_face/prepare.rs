@@ -543,7 +543,7 @@ fn close_native_uv(
         let delta: [Ivl; 3] = zip(end, point, Ivl::sub_ulp);
         let squared = delta
             .into_iter()
-            .fold(ivl::ZERO, |sum, value| sum.add_ulp(ivl::square(value)));
+            .fold(ivl::ZERO, |sum, value| sum.add_ulp(value.square_ulp()));
         let distance = ivl::sqrt(Ivl::new(squared.lo.max(0.0), squared.hi));
         if !distance.is_finite() || distance.hi > radius.lo {
             return Err(bad(
@@ -556,7 +556,7 @@ fn close_native_uv(
     let uu = dot_bounds(du, du);
     let vv = dot_bounds(dv, dv);
     let uv_dot = dot_bounds(du, dv);
-    let det = uu.mul_ulp(vv).sub_ulp(ivl::square(uv_dot));
+    let det = uu.mul_ulp(vv).sub_ulp(uv_dot.square_ulp());
     if !det.is_finite() || det.lo <= 0.0 {
         return Err(bad(
             "raw Form join plane metric is singular or cannot be certified",
@@ -639,7 +639,7 @@ fn close_nurbs_native_uv(
         *rect = rect.map(|value| value.clamp(natural[0], natural[1]));
     }
     let center = vector_bounds(native.point.to_array());
-    let radius_squared = ivl::square(radius);
+    let radius_squared = radius.square_ulp();
     let mut chart = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
     spend(budget, native.tiles.len())?;
     for tile in native.tiles {
@@ -674,7 +674,7 @@ fn close_nurbs_native_uv(
             let bounds = chart.bounds(part, budget)?;
             let squared = zip(bounds, center, Ivl::sub_ulp)
                 .into_iter()
-                .fold(ivl::ZERO, |sum, x| sum.add_ulp(ivl::square(x)));
+                .fold(ivl::ZERO, |sum, x| sum.add_ulp(x.square_ulp()));
             if squared.is_finite() && squared.hi <= radius_squared.lo {
                 continue;
             }
@@ -751,7 +751,7 @@ pub(super) fn preimage_cover(
             return Ok(None);
         }
         let diameter = bounds.into_iter().fold(ivl::ZERO, |sum, b| {
-            sum.add_ulp(ivl::square(ivl::at(b.hi).sub_ulp(ivl::at(b.lo))))
+            sum.add_ulp(ivl::at(b.hi).sub_ulp(ivl::at(b.lo)).square_ulp())
         });
         if diameter.hi <= radius_squared.lo {
             break;
@@ -784,7 +784,7 @@ pub(super) fn preimage_cover(
 fn ball_misses_box(bounds: [Ivl; 3], center: [Ivl; 3], radius_squared: Ivl) -> bool {
     let squared = zip(bounds, center, Ivl::sub_ulp)
         .into_iter()
-        .fold(ivl::ZERO, |sum, v| sum.add_ulp(ivl::square(v)));
+        .fold(ivl::ZERO, |sum, v| sum.add_ulp(v.square_ulp()));
     squared.is_finite() && squared.lo > radius_squared.hi
 }
 

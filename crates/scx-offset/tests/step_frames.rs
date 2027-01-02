@@ -111,6 +111,8 @@ fn a_tread_offset_past_its_top_builds_the_same_step_in_every_frame() {
                     .report
                     .warnings
                     .iter()
+                    // So close to the end that no point tells what is left there.
+                    .filter(|w| w.kind != WarningKind::EndNotDecided)
                     .partition(|w| matches!(w.kind, WarningKind::LeftStanding { .. }));
                 let passed = if dist < 0.0 { tread } else { topf };
                 let off = |w: &scx_brep::op::Warning| match w.kind {

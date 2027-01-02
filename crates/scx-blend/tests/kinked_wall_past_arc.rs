@@ -412,6 +412,18 @@ fn a_bend_just_over_the_least_radius_is_written_with_it() {
     );
 }
 
+/// Row PF11615: rounds whose cut touches a knot line of the round's net at a knot, by the arc's
+/// end. One piece of the net there holds an arc round that corner some `4e-8` long, and the
+/// pieces' arcs were linked past it only where it had no length to the bit: 11 of 300 sizes
+/// from 0.042 up were refused (`RibTrace`), others a hair away built. The first is the size of
+/// a table's round, `0.04 + 0.0035`, one step of the last place over `0.0435`.
+#[test]
+fn a_cut_touching_a_knot_line_at_the_arc_s_end_is_one_curve() {
+    let at = |i: u32| 0.042 + 1e-5 * f64::from(i);
+    let sizes = [0.04 + 0.0035, 0.0435, at(1), at(31), at(171), at(184)];
+    holds(5.0, &[(-2e-3, &sizes, true)], &[Frame::WORLD]);
+}
+
 /// The far cuts of the same row, bends of `1.29e-4` and `1.43e-4`: a point halving a span of
 /// `1.1e-5` was left at the middle of its chord, `1.2e-7` off the curve, and the bend beside it
 /// read `4.7e-5`.

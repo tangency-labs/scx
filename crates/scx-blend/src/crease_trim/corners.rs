@@ -35,7 +35,7 @@ use super::{
     Chord, Creased, Cut, SHARES, Shares, between_ends, chord_wall, end_face, ends_of, in_order,
     mid, recorded, sheet, started, triangle, triangle_by,
 };
-use crate::balance::{Share, on_balance};
+use crate::balance::on_balance;
 use crate::crease::{Owned, oriented, own_tools};
 use crate::flat::{Halt, pay, pay_boundary, plane_bound_over, reach_paid};
 use crate::plan::{Character, character};
@@ -250,7 +250,7 @@ pub(crate) fn corners_trim(
     let Some(at) = recorded(&at, &offs, cx) else {
         return Ok(None);
     };
-    crate::room::room(&at, &changes, &made, &[], budget, cx)?;
+    crate::room::room(&at, &made, &[], budget, cx)?;
     Ok(Some((at, changes, made, Vec::new())))
 }
 
@@ -319,7 +319,7 @@ fn taken_away(
     for (k, r) in regions.iter().enumerate() {
         cx.stop.check()?;
         budget.charge(1)?;
-        let done = match crate::set_aside::cut_of(&at, &picks, &r.solid, Some(budget), cx) {
+        let done = match crate::set_aside::cut_of(&at, &picks, &r.solid, budget, cx) {
             Ok(Some(done)) => done,
             Ok(None) => return Err(InsertError::InTheWay { edge: r.edge }),
             Err(e) if crate::carry_on::stops(e.kind()) => {
@@ -481,17 +481,7 @@ fn region(
     let Some(shares) = unfolded(&chords, budget, cx.stop)? else {
         return Ok(None);
     };
-    let Some(lofted) = sheet(
-        body,
-        &runs,
-        stations,
-        &corners,
-        shares,
-        (tol, Share::One),
-        budget,
-        cx,
-    )?
-    else {
+    let Some(lofted) = sheet(body, &runs, stations, &corners, shares, tol, budget, cx)? else {
         return Ok(None);
     };
     let [Some(first), Some(last)] = [chords.first(), chords.last()] else {
@@ -660,7 +650,7 @@ fn cut_off(
     ] else {
         return Ok(None);
     };
-    between_ends(whole, all, [a, b], Share::One, budget, cx)
+    between_ends(whole, all, [a, b], budget, cx)
 }
 
 /// The one of the two planes that cuts all within the box `over` as both do: nowhere in it does a point

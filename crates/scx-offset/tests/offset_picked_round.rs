@@ -238,6 +238,12 @@ fn a_picked_round_changes_its_radius_with_the_move_and_stays_tangent() {
             .iter()
             .map(|w| w.kind)
             .collect();
+        // A round made larger goes on over its sides, by more than the reading of a face that keeps its
+        // axis can tell.
+        let warnings: Vec<_> = warnings
+            .into_iter()
+            .filter(|&k| k != WarningKind::EndNotDecided)
+            .collect();
         assert_eq!(warnings, sampled, "d {d}");
         // the round made again at `r`, on the axis `r` from the top and the side
         round(&m, r, Point3::new(0.0, r, 40.0 - r), Vec3::X);

@@ -931,7 +931,7 @@ pub(crate) fn front_pieces(
         &mut budget,
         cx.stop,
     )
-    .map_err(SweepSolidError::Planar)?;
+    .map_err(crate::sweep_turn::of_read)?;
     crate::sweep_turn::unpinched(out)
 }
 

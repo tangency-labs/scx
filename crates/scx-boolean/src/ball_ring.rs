@@ -29,6 +29,7 @@ use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{BallAtPlane, ball_at_plane};
 use scx_surface::{Plane, Sphere, Surface};
@@ -797,7 +798,7 @@ fn dip(c: &Circle, p: &Plane, near: f64, reach: f64) -> Option<SeamAtPlane> {
 /// coarse to put each place within `reach` of where it is, or to tell the two apart (review 1275G):
 /// from about 1e9 on for `r` 11.
 fn lifted(mid: f64, (half, own): (f64, f64), near: f64, r: f64, reach: f64) -> Option<[f64; 2]> {
-    let mid = near + (mid - near + PI).rem_euclid(TAU) - PI;
+    let mid = near + wrap_angle(mid - near);
     let at = [mid - half, mid + half];
     let off = own + lift_error(near, mid);
     (r * off <= reach && at[1] - at[0] > 2.0 * off).then_some(at)
