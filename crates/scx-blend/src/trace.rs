@@ -33,8 +33,8 @@ use scx_surface::Surface;
 use scx_surface::blend::{
     Blend, BlendError, ChordError, EndTurn, ExactRound, ExtensionClip, ExtensionLimit, FeetNear,
     Folding, JointEnd, JointRefused, Law, Measure, Narrowing, NetJoint, RailError, RailJoint,
-    RailKnot, RailSpan, Section, Side, Size as DefSize, Spine, Station, StationError, Support,
-    TangentClose, ValleyLune, rail_curve_closed,
+    RailKnot, RailSpan, Section, SectionError, SectionMemo, Side, Size as DefSize, Spine, Station,
+    StationError, Support, TangentClose, ValleyLune, rail_curve_closed,
 };
 
 use crate::TraceError;
@@ -8044,7 +8044,7 @@ fn run<R: Reach>(
             }
             let from = joined.take().unwrap_or_else(|| Spine::from(curve.clone()));
             let size = asked.scale().mm();
-            let held = matches!(section, Section::Chord).then_some(tol);
+            let held = (section == Section::Chord || asked.held_law(section)).then_some(tol);
             let on = spine_past(body, e, &from, [ta, tb], end, n, size, true, None, held, s)?;
             joined = Some(or_kept(on, from, s, e.named(), j)?);
         }
@@ -8213,7 +8213,14 @@ fn run<R: Reach>(
             let mut each = Vec::with_capacity(2);
             for part in EdgePieces::from(*e).iter() {
                 each.push(crate::chamfer_section::held_constant(
-                    body, part, &reading, asked, stand_in, tol, budget, stop,
+                    body,
+                    part,
+                    &reading,
+                    (asked, section),
+                    stand_in,
+                    tol,
+                    budget,
+                    stop,
                 )?);
             }
             match each[..] {
@@ -13331,6 +13338,21 @@ fn chord_clear_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), TraceError> {
+    // a conic leaves each face along it: what it owes is that the two tangents meet ahead of the
+    // feet, or there is no conic tangent to both
+    if let Section::Conic(_) = blend.section() {
+        budget.charge(1).map_err(TraceError::Exhausted)?;
+        stop.check().map_err(|_| TraceError::Stopped)?;
+        let near = (blend.feet_from(t, uv)).map_err(|cause| TraceError::Station { edge, cause })?;
+        return match blend.section_near(&near, &mut SectionMemo::new()) {
+            Err(SectionError::NoWedge { .. }) => Err(TraceError::Size {
+                edge,
+                cause: SizeError::ConicFolds { edge },
+            }),
+            // any other cause is the net's to name, which reads the same section
+            Ok(_) | Err(_) => Ok(()),
+        };
+    }
     let crossed = blend
         .chord_crosses(t, uv, tol, budget, stop)
         .map_err(|cause| match cause {

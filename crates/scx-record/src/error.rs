@@ -176,7 +176,8 @@ pub enum ReadCause {
     LawMap(Unmapped),
     /// A value spelled in a form its writer never picks for it: a rational NURBS record in
     /// the homogeneous form whose homogeneous points are also each point times its weight,
-    /// rounded, which the writer spells by its points. [`ErrorKind::Refused`]: each value has
+    /// rounded, which the writer spells by its points; or a conic chamfer's size with ends it narrows
+    /// to, which only a straight one has. [`ErrorKind::Refused`]: each value has
     /// one spelling.
     NonCanonical {
         /// The record ([`Tag::RECORD`](crate::Tag::RECORD) of its kind).

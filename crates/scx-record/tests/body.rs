@@ -23,7 +23,8 @@ use scx_brep::{
 };
 use scx_num::error::ErrorKind;
 use scx_record::{Limits, ReadCause, ReadError, WrittenBy, decode, encode, write_text};
-use scx_surface::Surface;
+use scx_surface::blend::{Rho, Section, Size};
+use scx_surface::{Definition, Surface};
 use scx_testkit::bodies::Kind;
 
 mod common;
@@ -1832,5 +1833,85 @@ fn a_body_of_version_41_reads_its_held_face_and_its_debts() {
             "text"
         );
         assert_eq!(slots(&dec(&again).unwrap()), slots(&b));
+    }
+}
+
+/// Issue 5046: a conic chamfer of 6 on a bar's slanted cut, as 0.13.0 wrote it (format 42, the one
+/// offset both faces have for the whole edge, [`Size::Constant`]) and as format 43 does (its distances, held along the edge). Each reads
+/// with the size, the section and the ids it was written with and is written back as it was, so the
+/// old one keeps its shape. No earlier version wrote the new pair: under its header it is refused. Nor
+/// does any version write a conic that narrows to an end: it is refused, its ends not dropped.
+#[test]
+fn a_conic_chamfer_reads_by_the_size_its_version_wrote() {
+    let mm = |x| Length::from_mm(x);
+    let old: (&[u8], &str) = (
+        include_bytes!("data/body_v42_conic_offsets.bin"),
+        include_str!("data/body_v42_conic_offsets.txt"),
+    );
+    let new: (&[u8], &str) = (
+        include_bytes!("data/body_v43_held_conic.bin"),
+        include_str!("data/body_v43_held_conic.txt"),
+    );
+    for (v, (bytes, text), size) in [
+        (42_u16, old, Size::Constant(mm(4.263_774_022_342_945))),
+        (43, new, Size::Chords([mm(6.0); 2])),
+    ] {
+        assert_eq!(bytes[4..6], v.to_le_bytes());
+        assert!(text.starts_with(&format!("SCXB {v} ")));
+        for b in [dec(bytes).unwrap(), dec_text(text).unwrap()] {
+            let blends: Vec<_> = (b.faces())
+                .filter_map(|f| match f.surface() {
+                    Surface::Procedural(p) => match p.definition() {
+                        Definition::Blend(x) => Some((f, x.base().blend().clone())),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            let [(face, blend)] = &blends[..] else {
+                panic!("{v}: {} blends", blends.len());
+            };
+            assert_eq!(*blend.size(), size, "{v}");
+            assert_eq!(blend.section(), Section::Conic(Rho::new(0.5).unwrap()));
+            let edges: Vec<u32> = (face.record().loops.iter().flat_map(|l| &l.uses))
+                .map(|u| u.edge.raw())
+                .collect();
+            let counts = [b.face_slots(), b.edge_slots(), b.vertex_slots()];
+            assert_eq!((face.id().raw(), counts), (14, [15, 27, 18]), "{v}");
+            assert_eq!(edges, [23, 26, 24, 25], "{v}");
+            assert!(encode(&b).unwrap() == common::current(bytes), "{v}: binary");
+            let now = write_text(&b).unwrap();
+            assert!(now == common::current_text(text), "{v}: text");
+        }
+    }
+    let mut before = new.0.to_vec();
+    before[4..6].copy_from_slice(&42_u16.to_le_bytes());
+    let text = new.1.replacen("SCXB 43 ", "SCXB 42 ", 1);
+    for e in [dec(&before).unwrap_err(), dec_text(&text).unwrap_err()] {
+        assert!(matches!(e.cause, ReadCause::BadTag { .. }), "{e:?}");
+    }
+    let plain: Vec<u8> = [6.0_f64, 6.0]
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+    let at: Vec<usize> = (1..new.0.len() - 16)
+        .filter(|&i| new.0[i - 1] == 7 && new.0[i..i + 16] == plain)
+        .collect();
+    let [at] = at[..] else {
+        panic!("the size stands once: {at:?}");
+    };
+    assert_eq!(new.1.matches("chords_led 6 6 conic").count(), 1);
+    for (code, ends) in [(0, "lower"), (1, "upper"), (2, "both")] {
+        let mut bytes = new.0.to_vec();
+        bytes[at - 1] = 8;
+        bytes.insert(at + 16, code);
+        let size = format!("chords_narrowing 6 6 {ends} conic");
+        let text = new.1.replacen("chords_led 6 6 conic", &size, 1);
+        for e in [dec(&bytes).unwrap_err(), dec_text(&text).unwrap_err()] {
+            let cause = ReadCause::NonCanonical {
+                record: "blend_size",
+            };
+            assert_eq!(e.cause, cause, "{ends}");
+        }
     }
 }

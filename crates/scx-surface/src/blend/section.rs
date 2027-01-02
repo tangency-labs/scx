@@ -6,7 +6,8 @@
 //! - [`Section::Circle`]: the ball's arc, a rational quadratic through the feet with its
 //!   apex where the tangents meet (two arcs past 120°).
 //! - [`Section::Conic`]: the quadratic with the same ends and apex and the middle weight
-//!   `rho / (1 - rho)`.
+//!   `rho / (1 - rho)`. Between feet held from the edge ([`Size::Chords`]) the apex is where the
+//!   faces' tangents in the station's plane meet.
 //! - [`Section::Smooth`]: the Gⁿ section of the pin's generator (`super::section::form`), of
 //!   degree `3n + 1`, from the feet's jets to order `n` (`super::section::feet`), so that it
 //!   meets each support with contact of order `n + 1`. Its weight is the equal-area root
@@ -28,7 +29,7 @@ use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
 use super::{
-    Blend, FeetNear, Fullness, SavedFullness, Section, SectionError, SmoothOrder, Station,
+    Blend, FeetNear, Fullness, SavedFullness, Section, SectionError, SmoothOrder, Station, station,
 };
 
 mod absorbed;
@@ -320,6 +321,7 @@ impl Blend {
             Section::Conic(rho) => {
                 let wedge = Wedge::of(station);
                 let apex = match station.offsets {
+                    _ if self.size().from_edge() => self.held_apex(station)?,
                     [r1, r2] if r1 != r2 => wedge.apex_of_tangents()?,
                     _ => wedge.apex(wedge.a, wedge.b)?.0,
                 };
@@ -328,6 +330,34 @@ impl Blend {
                 Ok(plain(bezier(&points, Some(vec![1.0, k, 1.0]))?))
             }
             Section::Smooth { order, fullness } => smooth(self, station, order, fullness, memo),
+        }
+    }
+}
+
+impl Blend {
+    /// Where the faces' tangents in the station's plane at feet held from the edge meet
+    /// ([`Size::Chords`](super::Size::Chords)). No centre stands off both faces there, and a face's
+    /// normal may lean out of the plane. [`SectionError::NoWedge`] where the two do not meet ahead
+    /// of both feet, on the way back to the edge: a conic between them would leave a face backwards.
+    fn held_apex(&self, station: &FeetNear) -> Result<Vec3, SectionError> {
+        let (c, d, [m1, m2]) = station::edge_section(self, station.t, station.uv)
+            .ok_or(SectionError::NoJet { support: None })?;
+        let [f1, f2] = station.feet.map(vec);
+        // along the face's section at the foot, towards the edge
+        let back = |f: Vec3, m: Vec3| {
+            let t = d.cross(m);
+            if t.dot(c - f) < 0.0 { -t } else { t }
+        };
+        let (t1, t2) = (back(f1, m1), back(f2, m2));
+        let ahead = |from: Vec3, t: Vec3, to: Vec3, other: Vec3| {
+            let across = d.cross(other);
+            (to - from).dot(across) / t.dot(across)
+        };
+        let (s1, s2) = (ahead(f1, t1, f2, t2), ahead(f2, t2, f1, t1));
+        if s1 > 0.0 && s2 > 0.0 && s1.is_finite() && s2.is_finite() {
+            Ok(f1 + t1 * s1)
+        } else {
+            Err(SectionError::NoWedge { cos: m1.dot(m2) })
         }
     }
 }

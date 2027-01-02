@@ -230,6 +230,9 @@ fn one_writer(
         .ok_or_else(|| ReadError::new(at, ReadCause::NonCanonical { record }))
 }
 
+/// The versions that wrote a conic between feet held from the edge ([`Size::from_edge`]).
+const HELD_CONIC: Written = Written::since(43);
+
 impl SideTag {
     /// The versions that wrote this tag. The one-lead tags are refused by their own cause
     /// ([`take_one_lead`]).
@@ -993,7 +996,17 @@ fn take_blend<R: Source>(r: &mut R) -> Result<(Blend, Option<usize>), ReadError>
     let spine = Curve::take(r)?;
     let at = r.at();
     let (size, narrows) = take_size(r, supports)?;
+    let section_at = r.at();
     let section = take_section(r, supports)?;
+    if size.from_edge() && matches!(section, Section::Conic(_)) {
+        let written = HELD_CONIC.check(r, SectionTag::Conic, section_at)?;
+        one_writer(supports, written, SectionTag::RECORD, section_at)?;
+        // only a chord narrows ([`Blend::narrowing_to`]): the ends would be dropped without a word
+        if narrows != [false; 2] {
+            let record = SizeTag::RECORD;
+            return Err(ReadError::new(at, ReadCause::NonCanonical { record }));
+        }
+    }
     Blend::new([a.support, b.support], spine, size, section)
         .map(|blend| (blend.narrowing_to(narrows), unsided))
         .map_err(|e| ReadError::new(at, ReadCause::Blend(Box::new(e))))

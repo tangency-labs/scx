@@ -611,15 +611,16 @@ pub enum Size {
     /// spine's point, in the station's plane, along support 1 and support 2, and the chord
     /// runs between the feet. No point stands off both supports: on a support that bends in
     /// the section the offsets that would hold these feet can fold or change sign, so the
-    /// feet are solved alone. Only a [`Section::Chord`] takes it.
+    /// feet are solved alone. A [`Section::Chord`] or a [`Section::Conic`] takes it: the conic
+    /// lies in the station's plane, tangent there to each support at its foot.
     Chords([Length; 2]),
     /// A chamfer's distance and angle, held at every station (row `PF9077`): the foot on support
     /// `on` stands `distance` from the spine's point along its face's section, as a foot of
     /// [`Size::Chords`] does, and the chord leaves it at `angle` (radians) to that section's
     /// tangent there, from the side of the edge. The other foot is where the chord meets the
     /// other support. Between planes of wedge `w` it stands `d sin a / sin(w + a)` from the edge.
-    /// The supports' sides are the wedge's: the angle opens towards them. Only a
-    /// [`Section::Chord`] takes it.
+    /// The supports' sides are the wedge's: the angle opens towards them. A [`Section::Chord`] or
+    /// a [`Section::Conic`] between the same feet takes it, as [`Size::Chords`].
     Angled {
         /// The distance along support `on`.
         distance: Length,
@@ -1055,7 +1056,8 @@ impl Blend {
     ///
     /// [`BlendError::SizeNotPositive`] for a size that is not finite and above zero, and
     /// [`BlendError::OffsetsNeedChord`] for [`Size::Offsets`] with a section other than a
-    /// chord or a conic, or [`Size::Setbacks`] with a section other than a chord.
+    /// chord or a conic, [`Size::Chords`] and [`Size::Angled`] alike, or [`Size::Setbacks`] with a
+    /// section other than a chord.
     pub fn new(
         supports: [Support; 2],
         spine: impl Into<Spine>,
@@ -1094,11 +1096,14 @@ impl Blend {
             });
         }
         // a conic between two offsets' feet is the pin's two-distance fillet (row `PF1391`):
-        // tangent to each support at its foot, so it needs no ball; held setbacks keep the
-        // chord alone (the pin builds the conic only where the wedge is the same all along)
+        // tangent to each support at its foot, so it needs no ball, nor does one between feet held
+        // from the edge; held setbacks keep the chord alone (the pin builds the conic only where
+        // the wedge is the same all along)
         let takes = match size {
-            Size::Offsets(_) => matches!(section, Section::Chord | Section::Conic(_)),
-            Size::Setbacks(_) | Size::Chords(_) | Size::Angled { .. } => section == Section::Chord,
+            Size::Offsets(_) | Size::Chords(_) | Size::Angled { .. } => {
+                matches!(section, Section::Chord | Section::Conic(_))
+            }
+            Size::Setbacks(_) => section == Section::Chord,
             _ => true,
         };
         if !takes {
@@ -1170,11 +1175,15 @@ impl Blend {
     /// is refused ([`Blend::chord_crosses`]), never narrowed. The caller reads the ends off
     /// the faces before it traces anything, never off a distance that did not fit.
     ///
-    /// Only [`Size::Chords`] narrows. A distance and angle ([`Size::Angled`]) is held throughout,
+    /// Only [`Size::Chords`] on a [`Section::Chord`] narrows: the limit is where the chord touches a
+    /// face. A distance and angle ([`Size::Angled`]) is held throughout,
     /// and it and every other size name no end here, whatever `ends` says.
     #[must_use]
     pub const fn narrowing_to(mut self, ends: [bool; 2]) -> Self {
-        let narrows = matches!(self.size, Size::Chords(_));
+        let narrows = matches!(
+            (&self.size, self.section),
+            (Size::Chords(_), Section::Chord)
+        );
         self.narrows = [narrows && ends[0], narrows && ends[1]];
         self
     }
@@ -1394,15 +1403,16 @@ impl Blend {
     /// rim's round link, 12 times on a leaning wall's top link between two planes whose
     /// foot rolls off the round). Every net of it is the sampled fit
     /// ([`Blend::to_nurbs`]); between two planes, with no seam, each foot's distance is
-    /// a straight line's and the series is exact.
+    /// a straight line's and the series is exact. A conic between such feet is always the fit.
     #[must_use]
     pub fn held_along(&self) -> bool {
         let plane = |s: &Surface| matches!(s, Surface::Plane(_));
         self.size.from_edge()
-            && self
-                .supports
-                .iter()
-                .any(|s| !plane(s.surface()) || s.lead().is_some())
+            && (self.section != Section::Chord
+                || self
+                    .supports
+                    .iter()
+                    .any(|s| !plane(s.surface()) || s.lead().is_some()))
     }
 
     /// The distance of the chamfer held from the edge whose foot on support `k` is `p`, that
@@ -1646,8 +1656,9 @@ pub enum BlendError {
         /// The support given.
         on: usize,
     },
-    /// [`Size::Offsets`] was asked with a section other than [`Section::Chord`] or
-    /// [`Section::Conic`], or [`Size::Setbacks`] with one other than [`Section::Chord`].
+    /// [`Size::Offsets`], [`Size::Chords`] or [`Size::Angled`] was asked with a section other than
+    /// [`Section::Chord`] or [`Section::Conic`], or [`Size::Setbacks`] with one other than
+    /// [`Section::Chord`].
     OffsetsNeedChord {
         /// The section asked.
         section: Section,

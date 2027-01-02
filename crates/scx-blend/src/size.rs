@@ -1081,15 +1081,17 @@ impl Size {
         }
     }
 
-    /// Whether the size on `section` is a chamfer of distances on the chord profile, which
+    /// Whether the size on `section` is a chamfer of distances on the chord or a conic, which
     /// is held at every station: each foot the asked distance from the edge along its face's
     /// section in the plane square to the edge ([`DefSize::Chords`]), on every link of every
     /// chain alike (row `PF1992`, Brett's ruling D70 = B, D59); or a distance and an angle,
     /// held at every station alike ([`DefSize::Angled`], row `PF9077`, the pin's #37347).
-    /// Explicit offsets and a two-distance conic keep their wedge's offsets.
+    /// A conic's feet are the chord's: one pair of offsets for the whole edge, read at its middle,
+    /// took up to 44 % too much off where the faces' sections vary along it (issue #5046).
+    /// Explicit offsets keep their wedge's.
     #[must_use]
     pub fn held_law(&self, section: Section) -> bool {
-        section == Section::Chord
+        matches!(section, Section::Chord | Section::Conic(_))
             && matches!(
                 self,
                 Self::Chamfer(
@@ -1100,9 +1102,9 @@ impl Size {
 
     /// A chamfer's setbacks in the trace's support order, `faces`, to be held at every
     /// station where the trace holds them ([`DefSize::Setbacks`]; module docs), else `None`: a radius, a chord width,
-    /// or a law. A distance and angle on the chord profile ([`Size::held_law`]) gives its
+    /// or a law. A distance and angle on the chord or a conic ([`Size::held_law`]) gives its
     /// setbacks at the wedge `wedge`, or its distance for both where the angle leaves no room
-    /// there: they are its reach, its law is [`Held::size`]. On a conic it is `None`.
+    /// there: they are its reach, its law is [`Held::size`].
     ///
     /// # Errors
     ///

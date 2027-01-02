@@ -1507,13 +1507,14 @@ pub(crate) enum Constant {
 ///
 /// # Errors
 ///
-/// As [`measured`]: [`SizeError::ChamferThroughFace`] for distances past the face in the way.
+/// As [`measured`]: [`SizeError::ChamferThroughFace`] for distances whose chord runs through a face,
+/// [`SizeError::ConicFolds`] for a conic's angle whose line misses the other face.
 #[allow(clippy::too_many_arguments)] // the link, its size, and what holds it
 pub(crate) fn held_constant<'s>(
     body: &'s Brep,
     e: EdgeId,
     r: &Reading,
-    size: &Size,
+    (size, section): (&Size, Profile),
     stand_in: impl Fn(FaceId) -> Option<&'s StandIn>,
     tol: f64,
     budget: &mut Budget,
@@ -1531,15 +1532,24 @@ pub(crate) fn held_constant<'s>(
         budget,
         stop,
     )?;
-    let Some(face) = m.through(Profile::Chord) else {
+    let conic = matches!(section, Profile::Conic(_));
+    // a conic is not its feet's chord: a face in the chord's way is not in its
+    let Some(face) = m.through(section).filter(|_| !conic) else {
         let Some(c) = m.curved() else {
-            return Ok(match m.exact() {
-                Some(x) if x.misses() => Constant::Straight,
-                _ => Constant::None,
-            });
+            return match m.exact() {
+                Some(x) if x.misses() && conic => Err(TraceError::Size {
+                    edge: e,
+                    cause: SizeError::ConicFolds { edge: e },
+                }),
+                Some(x) if x.misses() => Ok(Constant::Straight),
+                _ => Ok(Constant::None),
+            };
         };
-        // offsets that belong to nearer feet too do not hold the distances asked
-        let held = !m.twinned() && all_run_as(body, e, r, stand_in, &c, tol, budget, stop)?;
+        // offsets that belong to nearer feet too do not hold the distances asked, and a conic's
+        // centre on a face gives that foot no normal
+        let held = !m.twinned()
+            && (!conic || scx_surface::blend::conic_offsets_hold(c.offsets))
+            && all_run_as(body, e, r, stand_in, &c, tol, budget, stop)?;
         return Ok(if held {
             Constant::Offsets(c)
         } else {
@@ -1850,14 +1860,20 @@ pub(crate) fn on_chain(
         // other sizes ([`Constant::Straight`]), and says so
         // perf: such an ask reads its links' sections here and once more in its run
         for ((m, e), size) in measured.iter().zip(edges).zip(sizes) {
-            if section == Profile::Chord
-                && matches!(size, Size::Chamfer(Chamfer::DistanceAngle { .. }))
+            if matches!(size, Size::Chamfer(Chamfer::DistanceAngle { .. }))
                 && let Measure::Exact {
                     exact,
                     curved: None,
                 } = link(body, *e, m, size, rims, tol, budget, stop)?
                 && exact.misses()
             {
+                // the conic of the straight section's offsets would be another round
+                if section != Profile::Chord {
+                    return Err(TraceError::Size {
+                        edge: *e,
+                        cause: SizeError::ConicFolds { edge: *e },
+                    });
+                }
                 notes.extend(exact.note(tol));
             }
         }

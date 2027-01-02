@@ -1401,7 +1401,7 @@ fn mirrored(
     // two chamfers held to one size along the face they share: a plane between them whatever
     // their faces are
     if ask.size.held_law(ask.section) && other.size.held_law(other.section) {
-        if ask.size != other.size {
+        if ask.size != other.size || ask.section != other.section {
             return None;
         }
         let ways = [edge, turned.pieces().single()?].map(|e| Way::read(body, e, v, tol));

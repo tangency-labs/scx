@@ -1362,6 +1362,25 @@ pub(super) fn heading_at(blend: &Blend, t: f64) -> Vec3 {
     heading(blend, t).1
 }
 
+/// The edge's point at `t`, the direction its station's plane is square to, and the supports' unit
+/// normals at the feet `uv` turned into that plane: what a conic between feet held from the edge
+/// ([`Size::Chords`]) is drawn from. `None` where a support has no normal there, or one along the
+/// edge.
+pub(super) fn edge_section(
+    blend: &Blend,
+    t: f64,
+    uv: [Point2; 2],
+) -> Option<(Vec3, Vec3, [Vec3; 2])> {
+    let (c, d) = heading(blend, t);
+    let [s1, s2] = blend.supports();
+    let [u1, u2] = uv;
+    let normal = |s: &Support, uv| {
+        let m = foot(&jet_at(s.surface(), uv)?, s.side().sign()).m;
+        unit(m - d * (m.dot(d) / d.dot(d)))
+    };
+    Some((c, d, [normal(s1, u1)?, normal(s2, u2)?]))
+}
+
 /// Whether the station at `t` is a known tangent run-out ([`wedge_accepts`]' zero-width end):
 /// the sections leave the spine's point in line (the turn of their unsensed tangents within
 /// its bound, [`turn`]) and a turn is resolved at a station near it along the spine on some

@@ -612,8 +612,9 @@ enum Layout {
     Arc,
     TwoArcs,
     /// A conic of middle weight `k`; `apart` where the centre stands off the supports by
-    /// unequal offsets (the pin's two-distance fillet, row `PF1391`), whose apex is read
-    /// from the feet's normals alone ([`apex_of_tangents`]).
+    /// unequal offsets (the pin's two-distance fillet, row `PF1391`), or there is none (feet held
+    /// from the edge, [`Size::Chords`]): its apex is read from the feet's normals alone
+    /// ([`apex_of_tangents`]).
     Conic {
         k: f64,
         apart: bool,
@@ -1776,16 +1777,19 @@ fn section_controls(
     side: Approach,
     memo: &mut SectionMemo,
 ) -> Result<Vec<Hom<f64>>, NetError> {
-    let feet = station_feet(blend, s, side);
-    if let Some(c) = controls(layout, &feet, Vec3::new(0.0, 0.0, 0.0)) {
-        return Ok(c);
-    }
-    // the ball's great circle, which `section_near` reads, is not the touch circle
-    if matches!(feet.circle, Circle::Unknown) {
-        return Err(NetError::Station(StationError::Undecided {
-            t: s.t,
-            residual: None,
-        }));
+    // feet held from the edge have no centre to read a conic's normals from
+    if layout == Layout::Chord || !blend.size().from_edge() {
+        let feet = station_feet(blend, s, side);
+        if let Some(c) = controls(layout, &feet, Vec3::new(0.0, 0.0, 0.0)) {
+            return Ok(c);
+        }
+        // the ball's great circle, which `section_near` reads, is not the touch circle
+        if matches!(feet.circle, Circle::Unknown) {
+            return Err(NetError::Station(StationError::Undecided {
+                t: s.t,
+                residual: None,
+            }));
+        }
     }
     let curve = blend.section_near(s, memo).map_err(NetError::Section)?;
     let c = curve.curve();
@@ -2166,11 +2170,18 @@ fn system_series(
         let g = o1 - o2;
         ([g.x, g.y, g.z, (o1 - c).dot(d)], (o1 + o2) * Ser::lift(0.5))
     };
+    // a conic between feet held from the edge lies in the station's plane, and its apex is read
+    // from the normals' parts there, whatever their lengths ([`apex_of_tangents`])
+    let m = if blend.size().from_edge() && blend.section() != Section::Chord {
+        [m1, m2].map(|m| m - d * (m.dot(d) / d.dot(d)))
+    } else {
+        [m1, m2]
+    };
     let feet = Feet {
         f: [p1, p2],
         c,
         r,
-        m: [m1, m2],
+        m,
         vanishes: blend.vanishes(),
         // the centre's tangent, its series one coefficient short of the centre's
         circle: Circle::of(blend, || {
@@ -4399,6 +4410,10 @@ fn closing_controls(
         let feet = station::points_at(blend, c.at(t)).ok_or(no)?;
         return Ok(feet.map(|f| hom(f, 1.0)).to_vec());
     }
+    // no conic between feet held from the edge closes ([`Blend::narrowing_to`])
+    if blend.size().from_edge() {
+        return Err(no);
+    }
     let f = station::feet_at(blend, t, c.at(t)).ok_or(no)?;
     let [c1, c2] = f.centres;
     let [r1, _] = f.radii;
@@ -4818,7 +4833,8 @@ impl Blend {
             Section::Circle => Layout::Arc,
             Section::Conic(rho) => Layout::Conic {
                 k: rho.get() / (1.0 - rho.get()),
-                apart: matches!(self.size(), Size::Offsets([a, b]) if a != b),
+                apart: self.size().from_edge()
+                    || matches!(self.size(), Size::Offsets([a, b]) if a != b),
             },
             Section::Smooth { order, fullness } => {
                 let order = super::section::order_of(order);

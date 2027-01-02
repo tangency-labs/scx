@@ -192,6 +192,10 @@ pub(crate) const ROOM: usize = 1024;
 ///   its great-arc section (`HoldSection::GreatCircle`) so faces saved under versions 41–42 read
 ///   back with their original shape and stay great-arc when rewritten; kind 18 is refused under
 ///   headers older than 43.
+///   Also of 43: a chamfer held from its edge (size tags 7 and 11, `Size::Chords` and `Size::Angled`) may have
+///   a conic section (#5046). Earlier versions wrote such a size with a chord alone, and a conic between
+///   two fixed offsets (tag 2), which reads as it was written. The layout is the same, and the pair is
+///   refused under their headers.
 pub const FORMAT_VERSION: u16 = 43;
 
 /// The first format version whose binary form holds an [`Owed`]'s code in two bytes.
