@@ -490,27 +490,188 @@ fn a_cylinder_s_trims_are_never_measured_short() {
                         .fold(0., f64::max);
                     let gap = |goal: f64| {
                         let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
-                        let aim = scx_surface::Aim::near(goal);
-                        scx_surface::pcurve_edge_gap(
-                            wall.surface(),
-                            q,
-                            &moved,
-                            on,
-                            aim,
-                            &mut budget,
-                            &stop,
-                        )
-                        .map(|b| b.upper())
+                        let edge = (q, &moved, on);
+                        trim_gap(wall.surface(), edge, goal, &mut budget, &stop)
                     };
                     let at = format!("{curve:?} off {off} at {far}");
                     let over = gap(1.02 * seen + 4. * round).unwrap();
-                    assert!(over >= seen - round, "{over} under {seen}: {at}");
+                    assert!(over >= seen, "{over} under {seen}: {at}");
                     assert!(over <= 1.02 * seen + 4. * round, "{over} for {seen}: {at}");
                     let goal = 0.98 * seen - 4. * round;
-                    assert!(gap(goal).is_err() || gap(goal).unwrap() > goal, "{at}");
+                    assert!(gap(goal).is_none(), "{at}");
                 }
             }
         }
     }
     assert!(kinds.iter().all(|&n| n > 0), "{kinds:?}");
+}
+
+/// The largest distance seen between an edge and its image, at 2,001 places.
+fn seen(s: &Surface, q: &Curve2, c: &Curve, on: &Extent1d) -> f64 {
+    (0..=2000)
+        .map(|i| on.min() + (on.max() - on.min()) * f64::from(i) / 2000.)
+        .map(|t| (s.point(q.point(t)) - c.point(t)).length())
+        .fold(0., f64::max)
+}
+
+/// The wall of `b` with its loop moved `k` whole periods round the chart, the edges as they were.
+fn lifted(b: &Brep, k: f64) -> Brep {
+    let wall = b.faces().next().unwrap();
+    assert!(matches!(wall.surface(), Surface::Cylinder(_)));
+    let mut d = b.edit();
+    let face = d.face_mut(wall.id()).unwrap();
+    let surface = face.surface.clone();
+    for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+        u.geom = scx_brep::pcurve::moved_by_periods(&surface, &u.geom, [k, 0.]).unwrap();
+        u.bound = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(0.9 * A)).unwrap(),
+            basis: Basis::Measured,
+        }));
+    }
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// #5129: a loop many periods round the chart has its `u` rounded at that size, 3.5e-9 mm at a
+/// million periods and 1.2e-6 at a thousand million. The bound holds that: it is never under the
+/// distance seen, with nothing added to either.
+#[test]
+fn a_wall_lifted_by_many_periods_is_not_measured_short() {
+    for rim in [Rim::Split(0.), Rim::Round { slanted: true }] {
+        let made = sheets(rim, HIGH);
+        for k in [0., 1., -1., 999., 1e6, -1e6, 1e9] {
+            let b = lifted(&made, k);
+            let wall = b.faces().next().unwrap();
+            for u in wall.uses() {
+                let (
+                    UseGeom::Pcurve { curve: q, .. },
+                    EdgeShape::Curve {
+                        curve,
+                        interval: on,
+                    },
+                ) = (u.geom(), u.edge().shape())
+                else {
+                    panic!("a wall's edge is a curve with its image");
+                };
+                let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+                let edge = (q, curve, on);
+                let bound = trim_gap(wall.surface(), edge, 0.25 * A, &mut budget, &stop);
+                let (bound, far) = (bound.unwrap(), seen(wall.surface(), q, curve, on));
+                assert!(bound >= far, "{bound} under {far} at {k}: {q:?}");
+            }
+            if k.abs() <= 1e6 {
+                assert_eq!(cleared(&b), matches!(rim, Rim::Split(_)), "at {k}");
+            }
+        }
+    }
+}
+
+/// The same for a spline that is no circle, rising along the wall over a quarter of it: on its own
+/// chart, far from the origin, and where the wall has been moved with its edge and the image still
+/// stands in the old chart.
+#[test]
+fn a_rising_spline_lifted_by_many_periods_is_not_measured_short() {
+    let on = Extent1d::new(0., 1.).unwrap();
+    let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+    for o in [Point3::ORIGIN, Point3::new(9e6, -6.3e6, 2.7e6)] {
+        let frame = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        let wall =
+            |f| Surface::Cylinder(Cylinder::new(f, Length::from_mm(6.), Sense::Forward).unwrap());
+        let points = [[6., 0., 0.], [6., 4., 1.], [3., 6., 1.5], [0., 6., 3.]]
+            .map(|[x, y, z]| [o.x + x, o.y + y, o.z + z]);
+        let weights = Some(vec![1., 1., 4. / 3., 2.]);
+        let c = NurbsCurve::new(knots.clone(), points.to_vec(), weights).unwrap();
+        let c = Curve::Nurbs(c.into());
+        let here = wall(frame);
+        let ends = [[0., 0.], [1.5 * TAU, 3.]].map(|[u, v]| Point2::new(u, v));
+        let chart = here.chart().unwrap();
+        let image = scx_curve::OnChart::new(c.clone(), chart, on, ends).unwrap();
+        let map = Affine::translation(Vec3::new(3., -2., 5.))
+            * Affine::rotation(o, Vec3::new(1., 2., -1.5), 0.9).unwrap();
+        let (there, _) = here.transformed(&map).unwrap();
+        let (carried, _) = c.transformed(&map).unwrap();
+        for k in [0., 1., -1., 999., 1e6, 1e9] {
+            let q = Curve2::OnChart(Arc::new(image.shifted([k, 0.]).unwrap()));
+            for (surface, curve) in [(&here, &c), (&there, &carried)] {
+                let far = seen(surface, &q, curve, &on);
+                let bound = |goal| {
+                    let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+                    trim_gap(surface, (&q, curve, &on), goal, &mut budget, &stop)
+                };
+                let wide = bound(1e-3).unwrap_or_else(|| panic!("no bound at {k}, {o:?}"));
+                assert!(wide >= far, "{wide} under {far} at {k}, {o:?}");
+                // 8.7e-6 off at a thousand million periods, which is no gap under 2.5e-6
+                let near = bound(2.5e-6);
+                assert!(
+                    near.is_none_or(|b| b >= far),
+                    "{near:?} under {far} at {k}, {o:?}"
+                );
+                if o == Point3::ORIGIN {
+                    assert_eq!(near.is_some(), k < 1e9, "at {k}");
+                }
+            }
+        }
+    }
+}
+
+/// The largest `u` is bounded for each kind of image a cylinder's edge has: several turns long, with
+/// poles further out than its ends, or whole periods away.
+#[test]
+fn no_image_reaches_past_its_largest_u() {
+    use scx_curve::{AngleLine2, AngleWave2, Line2, OnChart, arcs::Arcs};
+    use scx_num::vector2d::Vec2;
+    let turn = TAU * 6.;
+    let arcs = Arcs::turn(turn);
+    let at = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    // the space curve's poles and the trim's own lie well outside what they reach at their ends
+    let bulge = |points: Vec<[f64; 2]>| {
+        let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        Curve2::Nurbs(
+            NurbsCurve::new(knots, points, Some(vec![1., 5., 1.]))
+                .unwrap()
+                .into(),
+        )
+    };
+    let wall = Cylinder::new(Frame::WORLD, Length::from_mm(6.), Sense::Forward).unwrap();
+    let chart = Surface::Cylinder(wall).chart().unwrap();
+    let rim = Circle::new(Frame::WORLD, Length::from_mm(6.), Sense::Forward).unwrap();
+    for k in [0., 1., -1., 999., -1e6, 1e9] {
+        let far = k * turn;
+        let mut all = vec![(
+            Curve2::Line(Line2::new(Point2::new(far, 1.), Vec2::new(-2., 1.)).unwrap()),
+            at(-3., 40.),
+        )];
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for start in [0.4, -7.] {
+                let start = start + k * TAU;
+                let line = AngleLine2::new(arcs, AngleAxis::U, start, sense, 1., 0.5).unwrap();
+                let wave = AngleWave2::new(arcs, start, sense, 1., 2., -1.).unwrap();
+                all.push((Curve2::AngleLine(line), at(-9., 20.)));
+                all.push((Curve2::AngleWave(wave), at(-9., 20.)));
+            }
+        }
+        for poles in [[0., 90., 1.], [0., -90., 1.]] {
+            all.push((bulge(poles.map(|u| [far + u, 1.]).to_vec()), at(0., 1.)));
+        }
+        for (a, b) in [(0.1, TAU - 0.1), (-9., 20.)] {
+            let ends = [a, b].map(|t| Point2::new(far + 6. * t, 0.));
+            let on = at(a, b);
+            let image = OnChart::new(Curve::Circle(rim), chart, on, ends).unwrap();
+            all.push((Curve2::OnChart(Arc::new(image)), on));
+        }
+        for (q, on) in all {
+            let bound = largest_u(&q, &on).unwrap();
+            let most = (0..=2000)
+                .map(|i| on.min() + (on.max() - on.min()) * f64::from(i) / 2000.)
+                .map(|t| q.point(t).x.abs())
+                .fold(0., f64::max);
+            // the bound is a rounded number too: two parts in 2^52
+            assert!(
+                bound * (1. + 2. * f64::EPSILON) >= most,
+                "{bound} under {most}: {q:?}"
+            );
+        }
+    }
 }
