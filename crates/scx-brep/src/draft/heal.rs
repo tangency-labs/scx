@@ -3023,19 +3023,36 @@ fn join_chain_uses(
 }
 
 /// Whether two pcurves are one curve: equal, or two lines with the same direction whose
-/// origins differ by rounding only (the two fins of a seam, each written on its own).
+/// origins differ by rounding only (the two fins of a seam, each written on its own), or two
+/// lines in angle and height that differ so in `start` and `other` alone (two arcs of a circle
+/// on a wall, written over its seam). Those stay as near all along the joined edge: at the same
+/// `sense` and `rate` the angles are `start`'s difference apart at every parameter, the other
+/// coordinates `other`'s.
 fn same_pcurve(a: &Curve2, b: &Curve2) -> bool {
     if a == b {
         return true;
     }
-    let (Curve2::Line(l), Curve2::Line(m)) = (a, b) else {
-        return false;
-    };
-    let (p, q) = (l.origin(), m.origin());
-    let scale = 1.0 + p.x.abs().max(p.y.abs()).max(q.x.abs()).max(q.y.abs());
-    l.direction() == m.direction()
-        && (p.x - q.x).abs() <= RUN_ON * scale
-        && (p.y - q.y).abs() <= RUN_ON * scale
+    match (a, b) {
+        (Curve2::Line(l), Curve2::Line(m)) => {
+            let (p, q) = (l.origin(), m.origin());
+            let scale = 1.0 + p.x.abs().max(p.y.abs()).max(q.x.abs()).max(q.y.abs());
+            l.direction() == m.direction()
+                && (p.x - q.x).abs() <= RUN_ON * scale
+                && (p.y - q.y).abs() <= RUN_ON * scale
+        }
+        (Curve2::AngleLine(l), Curve2::AngleLine(m)) => {
+            // an angle and a uv value: each at its own size
+            let near = |x: f64, y: f64| (x - y).abs() <= RUN_ON * (1.0 + x.abs().max(y.abs()));
+            l.arcs() == m.arcs()
+                && l.axis() == m.axis()
+                && l.sense() == m.sense()
+                && l.rate() == m.rate()
+                && l.offset() == m.offset()
+                && near(l.start(), m.start())
+                && near(l.other(), m.other())
+        }
+        _ => false,
+    }
 }
 
 /// The pcurve of two uses, `a` then `b` along the edge, when they are one curve (or two lifts
@@ -3110,7 +3127,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use std::sync::Arc;
 
-    use scx_curve::{Circle, Curve, Curve2, Line2};
+    use scx_curve::arcs::Arcs;
+    use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line2};
     use scx_num::cert::{Basis, Recorded};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
@@ -3121,7 +3139,7 @@ mod tests {
     use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
     use scx_surface::{Cylinder, Surface};
 
-    use super::{link, run_on, step_between};
+    use super::{RUN_ON, joined_geom, link, run_on, step_between};
     use crate::id::{EdgeId, ShellId};
     use crate::record::{EdgeUse, FaceRecord, UseGeom};
 
@@ -3320,6 +3338,81 @@ mod tests {
             Surface::Nurbs(n) => NurbsSurface::clone(&n),
             _ => unreachable!(),
         }
+    }
+
+    /// The two images joined as the first's curve over both, or not at all.
+    fn one_image(a: AngleLine2, b: AngleLine2) -> bool {
+        let over = |from, to| Extent1d::new(from, to).unwrap();
+        let image = |l, interval| UseGeom::Pcurve {
+            curve: Curve2::AngleLine(l),
+            interval,
+        };
+        let (first, then, whole) = (over(0.0, 0.75), over(0.75, 1.5), over(0.0, 1.5));
+        let joined = joined_geom(&image(a, first), &image(b, then), whole);
+        assert!(joined.as_ref().is_none_or(|g| *g == image(a, whole)));
+        // the intervals have to run on all the same
+        let apart = image(b, over(0.8, 1.5));
+        assert!(joined_geom(&image(a, first), &apart, whole).is_none());
+        joined.is_some()
+    }
+
+    /// Two images of one circle on a wall, written on either side of its seam, start a last digit
+    /// apart: they are one. As for lines, `start` and `other` may each differ by the rounding
+    /// [`RUN_ON`] allows at their size, and by no more.
+    #[test]
+    fn images_on_a_wall_are_one_where_they_differ_by_rounding_only() {
+        let arcs = Arcs::turn(5.0 * core::f64::consts::PI);
+        let line = |axis, start, sense, other, rate| {
+            AngleLine2::new(arcs, axis, start, sense, other, rate).unwrap()
+        };
+        for axis in [AngleAxis::U, AngleAxis::V] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                for rate in [0.0, 2.5] {
+                    let at = |start, other| line(axis, start, sense, other, rate);
+                    let [a, b] = [-0.392_699_081_698_724_2, -0.392_699_081_698_724_6];
+                    assert!(a != b && one_image(at(a, 20.0), at(b, 20.0)));
+                    assert!(one_image(at(0.0, 0.0), at(-0.0, -0.0)));
+                    for (start, other) in [(0.0, 0.0), (-0.4, 20.0), (300.0, -4000.0)] {
+                        let it = at(start, other);
+                        for (by, one) in [(0.9, true), (-0.9, true), (1.1, false), (-1.1, false)] {
+                            let off = |x: f64| x + by * RUN_ON * (1.0 + x.abs());
+                            for moved in [at(off(start), other), at(start, off(other))] {
+                                assert_eq!(one_image(it, moved), one, "{it:?} {moved:?}");
+                                assert_eq!(one_image(moved, it), one, "{moved:?} {it:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Images on other arcs, along the other axis, turning the other way, climbing at another rate
+    /// or about another middle are two, by however little these differ.
+    #[test]
+    fn images_on_a_wall_that_differ_in_more_than_their_place_are_two() {
+        let span = 5.0 * core::f64::consts::PI;
+        let (u, v) = (AngleAxis::U, AngleAxis::V);
+        let (on, back) = (Sense::Forward, Sense::Reversed);
+        let line = |span, axis, sense, rate| {
+            AngleLine2::new(Arcs::turn(span), axis, 0.3, sense, 2.0, rate).unwrap()
+        };
+        let it = line(span, u, on, 2.5);
+        assert!(one_image(it, it));
+        for other in [
+            line(span.next_up(), u, on, 2.5),
+            line(span, v, on, 2.5),
+            line(span, u, back, 2.5),
+            line(span, u, on, 2.5_f64.next_up()),
+        ] {
+            assert!(!one_image(it, other) && !one_image(other, it), "{other:?}");
+        }
+        let arc = |middle| {
+            let arcs = Arcs::mobius(1.0).unwrap();
+            AngleLine2::on_arc(arcs, middle, u, 0.3, on, 2.0).unwrap()
+        };
+        assert!(one_image(arc(0.5), arc(0.5)));
+        assert!(!one_image(arc(0.5), arc(0.5_f64.next_up())));
     }
 
     /// The gap a period's proof allows where the copies of a net meet is part of the way across

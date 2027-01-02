@@ -61,7 +61,8 @@
 //!    faces, which run the same way and whose far end of the second lies within
 //!    `Resolution::approx` of the first's line, are made one curve (the second takes the
 //!    first's line over the interval that runs on, its faces' pcurves written afresh) and
-//!    joined by the draft. Other curves are joined only when `==`.
+//!    joined by the draft. Other curves are joined only when `==`. A whole run of either is
+//!    joined, a full circle in arcs down to one edge with one vertex.
 //!
 //! The solid is unchanged to within the resolution: a face moves by at most `approx` onto
 //! its group's surface (zero for planes that are the same to the bit), and an edge by at
@@ -76,7 +77,7 @@ use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, FaceMerge,
-    FaceRecord, PcurveWriteError, Refusal, VertexId, Why,
+    FaceRecord, PcurveWriteError, VertexId, Why,
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -996,8 +997,9 @@ fn seg(draft: &Draft, e: EdgeId, protected: &BTreeSet<EdgeId>) -> Option<Seg> {
 }
 
 /// The runs of line edges that meet at vertices nothing else ends at, bound by the same two
-/// faces and lying on one line within `approx`, made one curve and joined; then every pair
-/// of equal curves meeting so, joined. Each join is the draft's.
+/// faces and lying on one line within `approx`, made one curve; then these and the runs of
+/// equal curves meeting so, joined. The joins are the draft's ([`Draft::join_edges_among`]), all
+/// of them on one reading of the edges that follows each join.
 fn join_edges(
     draft: &mut Draft,
     protected: &BTreeSet<EdgeId>,
@@ -1026,7 +1028,8 @@ fn join_edges(
             }
         };
     let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
-    let mut interior: BTreeSet<VertexId> = BTreeSet::new();
+    // The vertices to join at.
+    let mut joints: BTreeSet<VertexId> = BTreeSet::new();
     for &e in &ids {
         stop.check()?;
         if seen.contains(&e) {
@@ -1086,45 +1089,36 @@ fn join_edges(
                 continue;
             }
         }
-        for &v in verts.iter().skip(1).take(edges.len() - 1) {
-            interior.insert(v);
-            join_at(draft, v, protected, report, doc);
-        }
+        joints.extend(verts.iter().skip(1).take(edges.len() - 1));
     }
     // Equal curves that are not lines (two arcs of one circle).
     for (&v, es) in &star {
         budget.charge(UNIT)?;
         let [e1, e2] = es.as_slice() else { continue };
-        if interior.contains(&v) || protected.contains(e1) || protected.contains(e2) {
+        if protected.contains(e1) || protected.contains(e2) {
             continue;
         }
-        let (Some(a), Some(b)) = (draft.edge(*e1), draft.edge(*e2)) else {
-            continue;
-        };
-        if matches!(&a.geometry().shape, EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_)))
-            && matches!((&a.geometry().shape, &b.geometry().shape), (EdgeShape::Curve { curve: c, .. }, EdgeShape::Curve { curve: d, .. }) if c == d)
+        let a = draft.edge(*e1).ok_or_else(defect)?;
+        let b = draft.edge(*e2).ok_or_else(defect)?;
+        if let (EdgeShape::Curve { curve: c, .. }, EdgeShape::Curve { curve: d, .. }) =
+            (&a.geometry().shape, &b.geometry().shape)
+            && !matches!(c, Curve::Line(_))
+            && c == d
         {
-            join_at(draft, v, protected, report, doc);
+            joints.insert(v);
         }
     }
-    Ok(())
-}
-
-fn join_at(
-    draft: &mut Draft,
-    v: VertexId,
-    protected: &BTreeSet<EdgeId>,
-    report: &mut MergeReport,
-    doc: Document,
-) {
-    match draft.join_edges_at(v, protected, &doc) {
-        Ok(j) => report.edges.push(j),
-        Err(Refusal::Left(why)) => report.left.push(MergeLeft::Kept {
-            at: Entity::Vertex(v),
-            why,
-        }),
-        Err(_) => {}
+    if joints.is_empty() {
+        return Ok(());
     }
+    let healed = draft.join_edges_among(&joints, &doc);
+    report.edges.extend(healed.edges);
+    let left = healed.left.into_iter();
+    report.left.extend(left.map(|l| MergeLeft::Kept {
+        at: l.at,
+        why: l.why,
+    }));
+    Ok(())
 }
 
 /// One run of line edges `edges` (each between its two neighbours' vertices, `verts[j]` to
